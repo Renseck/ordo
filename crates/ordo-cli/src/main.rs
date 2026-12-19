@@ -6,6 +6,7 @@ mod approve;
 mod ctx;
 mod driver;
 mod exit;
+mod pipeline;
 mod read;
 mod runs;
 mod term;

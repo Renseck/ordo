@@ -8,7 +8,7 @@ use std::time::Instant;
 use ordo_config::check::{BlockError, check_block};
 use ordo_exec::process::sha256_hex;
 use ordo_model::ProjectConfig;
-use ordo_model::record::{PolicyOutcome, RunState, TreeKind};
+use ordo_model::record::{PolicyOutcome, RunState};
 use ordo_store::ProjectStore;
 use ordo_store::locks::ConsoleLock;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::driver::{
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::runs::{self, event, now};
 use crate::term::{self, Line, Term};
-use crate::trees::tree_kind;
+use crate::trees::{print_trees, tree_kind};
 
 /// `ordo approve [<sub-id>]`.
 pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
@@ -283,33 +283,7 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
     if let Source::Ref { name, commit, .. } = &project.source {
         println!("definitions: {name} at {commit}");
     }
-    for t in &p.trees {
-        match t.tree {
-            TreeKind::None => println!("tree: none; only the step text is pinned"),
-            TreeKind::Git => println!(
-                "tree: {} HEAD {} policy {:?}{}{}",
-                t.workdir.as_deref().unwrap_or("?"),
-                t.head.as_deref().unwrap_or("?"),
-                t.policy.unwrap_or(PolicyOutcome::Refuse),
-                t.error
-                    .as_deref()
-                    .map(|e| format!("; {e}"))
-                    .unwrap_or_default(),
-                if t.dirty_ignore.is_empty() {
-                    String::new()
-                } else {
-                    format!("; ignoring {:?}", t.dirty_ignore)
-                },
-            ),
-        }
-    }
-    for t in p.trees.iter().filter(|t| !t.gitlinks.is_empty()) {
-        println!(
-            "gitlinks of {} (submodules are not pinned, D61): {}",
-            t.executor,
-            t.gitlinks.join(", ")
-        );
-    }
+    print_trees(&p.trees);
     let mut locks = b.locks.clone();
     locks.extend(e.locks.iter().cloned());
     println!(

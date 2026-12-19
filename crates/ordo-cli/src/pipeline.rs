@@ -1,0 +1,768 @@
+//! Pipeline runs before execution (spec 11.1; D28, D29, D31): the approval document of a
+//! pipeline with its inputs, the line-mode view of it, and the approve-step document. Everything
+//! the run executes is prepared here, in memory, before the human approves: the step texts are
+//! templates whose only open lines are the nonce and the `::set` values of earlier steps (D28).
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the operator client uses it from P1-T14")
+)]
+#![cfg_attr(test, allow(dead_code))]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use ordo_config::check::lints;
+use ordo_config::display::{lock_names, render};
+use ordo_config::pipeline::script_text;
+use ordo_exec::env::resolve_program;
+use ordo_exec::process::sha256_hex;
+use ordo_exec::template::Template;
+use ordo_model::pipeline::{ApproveStep, FinallyWhen, Pipeline, RunStep, Step};
+use ordo_model::project::{Executor, ReleaseMode};
+use ordo_model::record::{ApprovalLint, PolicyOutcome, StepRecord, TreeRecord};
+use ordo_store::ProjectStore;
+use serde_json::{Value, json};
+
+use crate::ctx::{Project, Source, var};
+use crate::driver::internal;
+use crate::exit::{Exit, Fail};
+use crate::runs;
+use crate::trees::{Trees, print_trees, tree_kind};
+
+/// Why a pipeline run is refused before approval: the run ends `rejected` with `reason`.
+#[derive(Debug)]
+pub struct Refused {
+    /// The exit code.
+    pub exit: Exit,
+    /// The run's reason code (`invalid`, `policy-<kind>`).
+    pub reason: String,
+    /// What to tell the human.
+    pub message: String,
+}
+
+impl Refused {
+    fn invalid(message: impl Into<String>) -> Refused {
+        Refused {
+            exit: Exit::Invalid,
+            reason: runs::INVALID.to_owned(),
+            message: message.into(),
+        }
+    }
+
+    fn policy(kind: &str, message: impl Into<String>) -> Refused {
+        Refused {
+            exit: Exit::Policy,
+            reason: format!("{}{kind}", runs::POLICY_PREFIX),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<Fail> for Refused {
+    fn from(f: Fail) -> Refused {
+        let reason = match f.exit {
+            Exit::Policy => format!("{}refused", runs::POLICY_PREFIX),
+            _ => runs::INVALID.to_owned(),
+        };
+        Refused {
+            exit: f.exit,
+            reason,
+            message: f.message,
+        }
+    }
+}
+
+/// Where the run comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// `ordo start` in the operator's terminal.
+    Start,
+    /// A start request an agent queued (section 7.4).
+    Request {
+        /// The queue entry.
+        sub: String,
+        /// The sha256 of the request as queued.
+        sha256: String,
+        /// Its context.
+        context: Option<String>,
+        /// Who submitted it, as claimed.
+        submitted_by: Option<String>,
+    },
+}
+
+/// An executor as the run uses it.
+pub struct ExecPrep {
+    /// The executor table as loaded.
+    pub executor: Executor,
+    /// Its program, resolved on PATH.
+    pub program: Option<PathBuf>,
+    /// The sha256 of the table.
+    pub snapshot_sha256: String,
+    table: Value,
+}
+
+/// A run step, prepared.
+pub struct RunPrep {
+    /// The step as defined.
+    pub step: RunStep,
+    /// The step text with its open lines (D28).
+    pub template: Template,
+    /// The step text as approved: the template with its placeholder comments.
+    pub text: String,
+    /// The step's own lock names, rendered (step locks; executor locks are added at run time).
+    pub locks: Vec<String>,
+    /// Lint findings on the script.
+    pub lints: Vec<ApprovalLint>,
+}
+
+/// What a prepared step is.
+pub enum Kind {
+    /// A run step.
+    Run(Box<RunPrep>),
+    /// An approve step.
+    Approve(ApproveStep),
+}
+
+/// A step of the run, in run order: main steps, then finally steps.
+pub struct PStep {
+    /// `steps/<n>/`, 1-based, continuing into finally steps.
+    pub n: u32,
+    /// The stage, for main steps.
+    pub stage: Option<String>,
+    /// The step id.
+    pub id: String,
+    /// Finally steps: when they run.
+    pub finally: Option<FinallyWhen>,
+    /// The step.
+    pub kind: Kind,
+}
+
+impl PStep {
+    /// The run step, if it is one.
+    pub fn run(&self) -> Option<&RunPrep> {
+        match &self.kind {
+            Kind::Run(r) => Some(r),
+            Kind::Approve(_) => None,
+        }
+    }
+}
+
+/// Everything the approval view shows and the run uses, in memory.
+pub struct PPrepared {
+    /// The pipeline as loaded.
+    pub pipeline: Pipeline,
+    /// The pipeline file, relative to the definitions tree.
+    pub path: String,
+    /// The run id.
+    pub run_id: String,
+    /// The title, rendered.
+    pub title: String,
+    /// The input values, rendered, by name.
+    pub inputs: BTreeMap<String, String>,
+    /// The inputs the agent fixed in its request (D35).
+    pub fixed: BTreeSet<String>,
+    /// The pipeline-level locks, rendered.
+    pub run_locks: Vec<String>,
+    /// Main steps, then finally steps.
+    pub steps: Vec<PStep>,
+    /// How many of `steps` are main steps.
+    pub main: usize,
+    /// Executors by name.
+    pub executors: BTreeMap<String, ExecPrep>,
+    /// Lint findings, every step's, prefixed with the step id.
+    pub lints: Vec<ApprovalLint>,
+    /// The trees as checked at approval.
+    pub trees: Vec<TreeRecord>,
+    /// The trees, for the re-checks.
+    pub checked: Trees,
+    /// The definitions commit, with a ref (D31).
+    pub commit: Option<String>,
+    /// Whether output needs a release before the agent reads it.
+    pub release_required: bool,
+    /// Where the run comes from.
+    pub origin: Origin,
+    /// The approval document's sha256.
+    pub doc_sha256: String,
+}
+
+/// The `(step, name)` pairs a step receives (D28): the declared `sets` of the main run steps
+/// before it, in run order; a finally step receives those of every main run step.
+pub fn slots_for(main: &[&Step], before: usize) -> Vec<(String, String)> {
+    main.iter()
+        .take(before)
+        .filter_map(|s| s.as_run())
+        .flat_map(|r| r.sets.iter().map(|n| (r.id.clone(), n.clone())))
+        .collect()
+}
+
+fn exec_prep(name: &str, project: &Project) -> Result<ExecPrep, Refused> {
+    let executor = project
+        .config
+        .executors
+        .get(name)
+        .cloned()
+        .ok_or_else(|| Refused::invalid(format!("executor {name} is not defined")))?;
+    let program = resolve_program(
+        &executor.program,
+        var("PATH").as_deref(),
+        var("PATHEXT").as_deref(),
+    );
+    let table = serde_json::to_value(&executor).map_err(|e| Refused {
+        exit: Exit::Internal,
+        reason: runs::INVALID.to_owned(),
+        message: e.to_string(),
+    })?;
+    let snapshot_sha256 = sha256_hex(table.to_string().as_bytes());
+    Ok(ExecPrep {
+        executor,
+        program,
+        snapshot_sha256,
+        table,
+    })
+}
+
+fn allowed_locks(config: &ordo_model::ProjectConfig) -> &[String] {
+    config
+        .resources
+        .as_ref()
+        .map(|r| r.allowed.as_slice())
+        .unwrap_or_default()
+}
+
+struct Ctx<'a> {
+    project: &'a Project,
+    run_id: &'a str,
+    inputs: &'a BTreeMap<String, String>,
+}
+
+fn run_prep(
+    c: &Ctx,
+    step: &RunStep,
+    executor: &Executor,
+    slots: &[(String, String)],
+) -> Result<RunPrep, Refused> {
+    let script = script_text(step, &c.project.defs.scripts);
+    let values = ordo_exec::preamble::Values {
+        run_id: c.run_id.to_owned(),
+        step_id: step.id.clone(),
+        nonce: String::new(),
+        artifacts: None,
+        artifact_paths: Vec::new(),
+        inputs: c
+            .inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        vars: Vec::new(),
+    };
+    let template = Template::new(
+        executor.dialect,
+        &values,
+        slots,
+        executor.init.as_deref(),
+        script,
+    )
+    .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))?;
+    let text = template.static_text();
+    let allowed = allowed_locks(&c.project.config);
+    let locks = lock_names(&step.locks, c.inputs, c.run_id, allowed)
+        .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))?;
+    let lints = lints(&c.project.config, script)
+        .into_iter()
+        .map(|mut l| {
+            l.message = format!("{}: {}", step.id, l.message);
+            l
+        })
+        .collect();
+    Ok(RunPrep {
+        step: step.clone(),
+        template,
+        text,
+        locks,
+        lints,
+    })
+}
+
+/// Builds the approval document of a pipeline run with every input given: the step texts,
+/// the tree checks with HEAD equality (D31), the lints and the document hash. A refusal says
+/// how the run ends (`invalid`, exit 10; `policy-<kind>`, exit 11).
+pub fn prepare(
+    project: &Project,
+    store: &ProjectStore,
+    id: &str,
+    inputs: BTreeMap<String, String>,
+    fixed: BTreeSet<String>,
+    origin: Origin,
+) -> Result<PPrepared, Refused> {
+    let loaded = project
+        .defs
+        .pipelines
+        .get(id)
+        .ok_or_else(|| Refused::invalid(format!("pipeline {id} is not defined")))?;
+    let pipeline = loaded.pipeline.clone();
+    let missing = ordo_config::inputs::missing(&pipeline, &inputs);
+    if !missing.is_empty() {
+        return Err(Refused::invalid(format!(
+            "no value for input(s): {}",
+            missing.join(", ")
+        )));
+    }
+    let suffix =
+        ordo_store::files::random_hex(2).map_err(|e| Refused::from(internal("random")(e)))?;
+    let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let c = Ctx {
+        project,
+        run_id: &run_id,
+        inputs: &inputs,
+    };
+    let title = render(&pipeline.title, &inputs, &run_id).map_err(Refused::invalid)?;
+    let allowed = allowed_locks(&project.config);
+    let run_locks = lock_names(&pipeline.locks, &inputs, &run_id, allowed)
+        .map_err(|e| Refused::invalid(format!("locks: {e}")))?;
+    let main: Vec<(&str, &Step)> = pipeline
+        .stages
+        .iter()
+        .flat_map(|s| s.steps.iter().map(move |st| (s.id.as_str(), st)))
+        .collect();
+    let main_steps: Vec<&Step> = main.iter().map(|(_, s)| *s).collect();
+    let main_count = main.len();
+    let mut executors = BTreeMap::new();
+    let mut order = Vec::new();
+    let mut steps = Vec::new();
+    let all = main
+        .iter()
+        .map(|(stage, s)| (Some(*stage), *s))
+        .chain(pipeline.finally.iter().map(|s| (None, s)));
+    for (i, (stage, step)) in all.enumerate() {
+        let n = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let before = if stage.is_some() { i } else { main.len() };
+        let (kind, finally) = match step {
+            Step::Approve(a) => (Kind::Approve(a.clone()), None),
+            Step::Run(r) => {
+                if !executors.contains_key(&r.executor) {
+                    executors.insert(r.executor.clone(), exec_prep(&r.executor, project)?);
+                    order.push(r.executor.clone());
+                }
+                let e = &executors[&r.executor].executor;
+                let prep = run_prep(&c, r, e, &slots_for(&main_steps, before))?;
+                (Kind::Run(Box::new(prep)), r.when)
+            }
+        };
+        steps.push(PStep {
+            n,
+            stage: stage.map(str::to_owned),
+            id: step.id().to_owned(),
+            finally,
+            kind,
+        });
+    }
+    let config = &project.config;
+    let checked = Trees::check(&order, config, store, &config.policy.definitions)?;
+    let trees = checked.records();
+    if let Some(tree) = trees
+        .iter()
+        .find(|t| t.policy == Some(PolicyOutcome::Refuse))
+    {
+        let kind = tree_kind(tree);
+        return Err(Refused::policy(
+            kind,
+            format!(
+                "executor {}: refused by policy.definitions: {kind}",
+                tree.executor
+            ),
+        ));
+    }
+    let commit = match &project.source {
+        Source::Ref { commit, .. } => Some(commit.clone()),
+        Source::Worktree => None,
+    };
+    if let Some(message) = commit.as_deref().and_then(|c| checked.head_mismatch(c)) {
+        return Err(Refused::policy("head", message));
+    }
+    let lints = steps
+        .iter()
+        .filter_map(PStep::run)
+        .flat_map(|r| r.lints.iter().cloned())
+        .collect();
+    let release_required =
+        pipeline.release.unwrap_or(config.policy.release.default) == ReleaseMode::Required;
+    let mut p = PPrepared {
+        pipeline,
+        path: loaded.path.clone(),
+        run_id,
+        title,
+        inputs,
+        fixed,
+        run_locks,
+        steps,
+        main: main_count,
+        executors,
+        lints,
+        trees,
+        checked,
+        commit,
+        release_required,
+        origin,
+        doc_sha256: String::new(),
+    };
+    p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
+    Ok(p)
+}
+
+/// The approval document (spec 11.1): canonical JSON; its sha256 is what the human types.
+pub fn document(p: &PPrepared, project: &Project) -> Value {
+    let definitions = match &project.source {
+        Source::Worktree => json!({ "source": "worktree" }),
+        Source::Ref {
+            name,
+            commit,
+            blobs,
+        } => json!({ "source": "ref", "ref": name, "commit": commit, "blobs": blobs }),
+    };
+    let request = match &p.origin {
+        Origin::Start => Value::Null,
+        Origin::Request {
+            sub,
+            sha256,
+            context,
+            submitted_by,
+        } => json!({ "submission": sub, "sha256": sha256, "context": context,
+                     "submitted_by": submitted_by }),
+    };
+    let executors: BTreeMap<&String, Value> = p
+        .executors
+        .iter()
+        .map(|(name, e)| {
+            (
+                name,
+                json!({ "table": e.table, "snapshot_sha256": e.snapshot_sha256,
+                        "verified": false, "program": e.program }),
+            )
+        })
+        .collect();
+    let steps: Vec<Value> = p.steps.iter().map(step_json).collect();
+    json!({
+        "kind": "pipeline",
+        "run": p.run_id,
+        "pipeline": p.pipeline.id,
+        "path": p.path,
+        "definitions": definitions,
+        "title": p.title,
+        "inputs": p.inputs,
+        "fixed": p.fixed,
+        "request": request,
+        "locks": p.run_locks,
+        "executors": executors,
+        "steps": steps,
+        "lints": p.lints,
+        "trees": p.trees,
+        "release_required": p.release_required,
+    })
+}
+
+fn step_json(s: &PStep) -> Value {
+    match &s.kind {
+        Kind::Approve(a) => json!({ "n": s.n, "stage": s.stage, "id": s.id, "type": "approve",
+                                    "show": a.show }),
+        Kind::Run(r) => json!({ "n": s.n, "stage": s.stage, "id": s.id, "type": "run",
+                                "finally": s.finally, "step": r.step, "step_text": r.text,
+                                "locks": r.locks }),
+    }
+}
+
+/// Prints the approval view of a pipeline run (spec 11.1): everything the document holds, in
+/// readable form, ending with the document sha256.
+pub fn show(p: &PPrepared, project: &Project) {
+    let rule = "-".repeat(72);
+    println!("{rule}\n{}: {}", p.pipeline.id, p.title);
+    println!("pipeline file: {}", p.path);
+    match &project.source {
+        Source::Ref { name, commit, .. } => println!("definitions: {name} at {commit}"),
+        Source::Worktree => println!("definitions: the working tree (no ref)"),
+    }
+    if let Origin::Request {
+        sub,
+        context,
+        submitted_by,
+        ..
+    } = &p.origin
+    {
+        println!("request: {sub}");
+        if let Some(c) = context {
+            println!("context: {c}");
+        }
+        if let Some(by) = submitted_by {
+            println!("submitted by: {by}");
+        }
+    }
+    for (name, value) in &p.inputs {
+        let fixed = if p.fixed.contains(name) {
+            "  (fixed by the request)"
+        } else {
+            ""
+        };
+        println!("input {name} = {value:?}{fixed}");
+    }
+    for (name, e) in &p.executors {
+        let program = e.program.as_ref().map_or_else(
+            || "DOES NOT RESOLVE".to_owned(),
+            |x| x.display().to_string(),
+        );
+        let x = &e.executor;
+        println!(
+            "executor: {name} ({:?}, {:?}, {:?}, {:?} hand-off) program {program}; unverified (the check arrives in P1b)",
+            x.dialect, x.os, x.target, x.handoff
+        );
+    }
+    print_trees(&p.trees);
+    println!(
+        "run locks: {}",
+        if p.run_locks.is_empty() {
+            "none".into()
+        } else {
+            p.run_locks.join(", ")
+        }
+    );
+    for s in &p.steps {
+        show_step(s, p, &rule);
+    }
+    for l in &p.lints {
+        let at = l
+            .line
+            .map(|n| format!(" (script line {n})"))
+            .unwrap_or_default();
+        println!("LINT {}: {}{at}", l.severity.to_uppercase(), l.message);
+    }
+    println!(
+        "release: {}",
+        if p.release_required {
+            "required before the agent reads output"
+        } else {
+            "none"
+        }
+    );
+    println!("{rule}\ndocument sha256: {}", p.doc_sha256);
+}
+
+fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
+    let place = match (&s.stage, s.finally) {
+        (Some(stage), _) => format!("stage {stage}"),
+        (None, Some(FinallyWhen::Always)) => "finally, always".to_owned(),
+        (None, _) => "finally, offered after a failure or cancel".to_owned(),
+    };
+    let r = match &s.kind {
+        Kind::Approve(a) => {
+            println!(
+                "{rule}\nstep {} {} ({place}): approve; shows {:?}",
+                s.n, s.id, a.show
+            );
+            return;
+        }
+        Kind::Run(r) => r,
+    };
+    let st = &r.step;
+    let mut locks = r.locks.clone();
+    if let Some(e) = p.executors.get(&st.executor) {
+        locks.extend(e.executor.locks.iter().cloned());
+    }
+    println!(
+        "{rule}\nstep {} {} ({place}): run on {}{}; timeout {}; rc expected {}",
+        s.n,
+        s.id,
+        st.executor,
+        if st.tty { ", tty" } else { "" },
+        st.timeout.as_deref().unwrap_or("none"),
+        st.rc
+    );
+    if !locks.is_empty() {
+        println!("step locks: {}", locks.join(", "));
+    }
+    if !st.sets.is_empty() {
+        println!("sets: {}", st.sets.join(", "));
+    }
+    for g in &st.gates {
+        let spec = serde_json::to_string(g).unwrap_or_default();
+        let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
+        println!("gate: {spec}{waivable}");
+    }
+    if let Some(n) = &st.no_gates {
+        println!("no gates: {n}");
+    }
+    println!("step text:\n{rule}");
+    print!("{}", r.text);
+}
+
+/// The approve-step document (D29): canonical JSON of the run id, the step id, the run's
+/// approval-document sha256 and the items `show` names, from the records of earlier steps.
+/// `output(n)` gives a step's stored `out.raw`; it is re-hashed first, and when it no longer
+/// matches the record or cannot be read the item carries `changed` instead of text.
+pub fn step_document(
+    run_id: &str,
+    step: &ApproveStep,
+    doc_sha256: &str,
+    records: &[StepRecord],
+    output: &dyn Fn(u32) -> Option<Vec<u8>>,
+) -> Value {
+    let mut items = Vec::new();
+    for item in &step.show {
+        let Some((id, what)) = item.rsplit_once('.') else {
+            continue;
+        };
+        let Some(r) = records.iter().find(|r| r.id == id) else {
+            items.push(json!({ "item": item, "missing": "the step did not run" }));
+            continue;
+        };
+        let value = match what {
+            "gates" => json!(
+                r.gates
+                    .iter()
+                    .map(|g| json!({ "name": g.name, "resolved": g.resolved,
+                                     "actual": g.actual, "result": g.result }))
+                    .collect::<Vec<_>>()
+            ),
+            "infos" => json!(r.infos),
+            "output" => {
+                let bytes = output(r.n).filter(|b| sha256_hex(b) == r.output.out.sha256);
+                let Some(bytes) = bytes else {
+                    items.push(json!({ "item": item, "changed": OUTPUT_CHANGED }));
+                    continue;
+                };
+                let normalised = ordo_exec::normalise::normalise(&bytes);
+                json!({ "text": normalised.lines.join("\n"), "sha256": r.output.out.sha256 })
+            }
+            _ => Value::Null,
+        };
+        items.push(json!({ "item": item, "value": value }));
+    }
+    json!({ "run": run_id, "step": step.id, "run_sha256": doc_sha256, "show": items })
+}
+
+/// What an approve-step document says of an output that no longer matches its record (D29).
+pub const OUTPUT_CHANGED: &str = "output changed or unreadable since the step ran";
+
+/// Whether an approve-step document has an item whose stored output changed: then there is no
+/// hash to type, only decline or cancel.
+pub fn output_changed(doc: &Value) -> bool {
+    doc["show"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|i| i.get("changed").is_some())
+}
+
+/// Prints an approve-step document for the operator (who sees everything, D29) and returns
+/// its sha256.
+pub fn show_step_document(doc: &Value) -> String {
+    let rule = "-".repeat(72);
+    println!(
+        "{rule}\napprove step {}",
+        doc["step"].as_str().unwrap_or_default()
+    );
+    for item in doc["show"].as_array().into_iter().flatten() {
+        let name = item["item"].as_str().unwrap_or_default();
+        if let Some(m) = item["missing"].as_str().or(item["changed"].as_str()) {
+            println!("{name}: {m}");
+            continue;
+        }
+        let value = &item["value"];
+        if let Some(text) = value["text"].as_str() {
+            println!(
+                "{name} (sha256 {}):\n{text}",
+                value["sha256"].as_str().unwrap_or_default()
+            );
+            continue;
+        }
+        println!("{name}: {value}");
+    }
+    let sha = sha256_hex(doc.to_string().as_bytes());
+    println!("{rule}\nstep document sha256: {sha}");
+    sha
+}
+
+/// The stored `out.raw` of step `n` of `run`.
+pub fn stored_output(store: &ProjectStore, run: &str) -> impl Fn(u32) -> Option<Vec<u8>> {
+    let dir = store.run_dir(run).join("steps");
+    move |n| std::fs::read(dir.join(n.to_string()).join("out.raw")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use ordo_model::pipeline::{ApproveStep, Step};
+    use ordo_model::record::StepRecord;
+
+    use super::{slots_for, step_document};
+
+    fn run_step(id: &str, sets: &[&str]) -> Step {
+        let value = serde_json::json!({
+            "id": id, "executor": "x", "script": "true", "no_gates": "n", "sets": sets,
+        });
+        let step: ordo_model::pipeline::RunStep =
+            serde_json::from_value(value).unwrap_or_else(|e| panic!("{e}"));
+        Step::Run(Box::new(step))
+    }
+
+    #[test]
+    fn a_step_receives_the_sets_of_earlier_main_steps_only() {
+        let a = run_step("a", &["x", "y"]);
+        let gate = Step::Approve(ApproveStep {
+            id: "ok".into(),
+            show: Vec::new(),
+        });
+        let b = run_step("b", &["z"]);
+        let main = vec![&a, &gate, &b];
+        assert!(slots_for(&main, 0).is_empty());
+        let pair = |s: &str, n: &str| (s.to_owned(), n.to_owned());
+        assert_eq!(slots_for(&main, 2), vec![pair("a", "x"), pair("a", "y")]);
+        assert_eq!(
+            slots_for(&main, 3),
+            vec![pair("a", "x"), pair("a", "y"), pair("b", "z")]
+        );
+    }
+
+    const OUT: &[u8] = b"one\r\ntwo\n";
+
+    fn record(id: &str, n: u32) -> StepRecord {
+        let out = ordo_exec::process::sha256_hex(OUT);
+        let text = format!(
+            r#"{{"n":{n},"stage":null,"id":"{id}","type":"run","executor":"x","handoff":"stdin","handoff_sha256":null,"handoff_encoding":null,"io":"pipe","text":"","started":null,"ended":null,"rc_expected":0,"rc":0,"killed":false,"outcome":"passed","reason":null,"locks":[],"normaliser":1,"no_gates":null,"gates":[],"parsed":{{}},"infos":[{{"name":"count","value":"3"}}],"vars":[],"warnings":[],"redactions":{{}},"lossy_chars":0,"artifacts":[],"output":{{"out":{{"bytes":9,"lines":2,"sha256":"{out}"}},"err":{{"bytes":0,"lines":0,"sha256":""}}}}}}"#
+        );
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn the_approve_step_document_holds_what_show_names_d29() {
+        let step = ApproveStep {
+            id: "ok".into(),
+            show: vec![
+                "plan.output".into(),
+                "plan.infos".into(),
+                "gone.gates".into(),
+            ],
+        };
+        let records = vec![record("plan", 1)];
+        let output = |n: u32| {
+            assert_eq!(n, 1);
+            Some(OUT.to_vec())
+        };
+        let doc = step_document("r-1", &step, "f00d", &records, &output);
+        assert!(!super::output_changed(&doc));
+        assert_eq!(doc["run"], "r-1");
+        assert_eq!(doc["step"], "ok");
+        assert_eq!(doc["run_sha256"], "f00d");
+        assert_eq!(doc["show"][0]["value"]["text"], "one\ntwo");
+        assert_eq!(
+            doc["show"][0]["value"]["sha256"],
+            ordo_exec::process::sha256_hex(OUT)
+        );
+        assert_eq!(doc["show"][1]["value"][0]["value"], "3");
+        assert_eq!(doc["show"][2]["missing"], "the step did not run");
+        let again = step_document("r-1", &step, "f00d", &records, &output);
+        assert_eq!(doc.to_string(), again.to_string());
+        for changed in [Some(b"one\n".to_vec()), None] {
+            let doc = step_document("r-1", &step, "f00d", &records, &|_| changed.clone());
+            assert_eq!(doc["show"][0]["changed"], super::OUTPUT_CHANGED);
+            assert!(doc["show"][0].get("value").is_none());
+            assert!(super::output_changed(&doc));
+        }
+    }
+}

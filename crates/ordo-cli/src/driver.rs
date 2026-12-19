@@ -13,13 +13,14 @@ use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::process::{Control, End, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
+use ordo_gate::compare::Resolve;
 use ordo_model::project::{Executor, FileHandoff, Handoff, ReleaseMode, Target};
 use ordo_model::record::{
     Approval, ApprovalLint, Definition, DefinitionSource, ExecutorRecord, GateRecord, GateResult,
     Io, NameValue, ObligationsRecord, RunKind, RunRecord, RunState, StepOutcome, StepRecord,
     StepType, TreeRecord, Waiver, Warning,
 };
-use ordo_model::{ProjectConfig, Submission};
+use ordo_model::{GateSpec, ProjectConfig, Submission};
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all};
 use serde_json::{Value, json};
@@ -207,52 +208,105 @@ impl ordo_gate::compare::Resolve for NoRefs {
 }
 
 /// The step's record as it ran, gates evaluated.
-struct Ran {
-    record: StepRecord,
-    end: StepEnd,
+pub struct Ran {
+    /// The step's record (outcome and reason are set by the caller from the engine).
+    pub record: StepRecord,
+    /// How it ended, for the engine.
+    pub end: StepEnd,
+    /// The `::set` values exported to later steps.
+    #[expect(
+        dead_code,
+        reason = "read by the pipeline driver, which follows in P1a"
+    )]
+    pub exported: Vec<(String, String)>,
+    /// The gates' actual values as the step reported them, before redaction, by gate name:
+    /// later references resolve from these, never from the redacted record (section 10.4).
+    #[expect(
+        dead_code,
+        reason = "read by the pipeline driver, which follows in P1a"
+    )]
+    pub actuals: BTreeMap<String, String>,
 }
 
-fn spec_for(p: &Prepared) -> StepSpec {
+/// One run step to execute: everything comes from the in-memory approved copy.
+pub struct Job<'a> {
+    /// 1-based step number (`steps/<n>/`).
+    pub n: u32,
+    /// The stage (pipelines).
+    pub stage: Option<String>,
+    /// The step id.
+    pub id: String,
+    /// The executor's name.
+    pub name: &'a str,
+    /// The executor table.
+    pub executor: &'a Executor,
+    /// The executor's program, resolved.
+    pub program: Option<PathBuf>,
+    /// The run id.
+    pub run_id: &'a str,
+    /// The final step text.
+    pub text: String,
+    /// The step's nonce.
+    pub nonce: String,
+    /// Whether it runs in a PTY.
+    pub tty: bool,
+    /// Its timeout.
+    pub timeout: Option<std::time::Duration>,
+    /// The expected rc.
+    pub rc_expected: i32,
+    /// Contract gates.
+    pub gates: &'a [GateSpec],
+    /// Declared `sets` (pipelines); `None` for a block.
+    pub sets: Option<&'a [String]>,
+    /// The no-gates reason.
+    pub no_gates: Option<String>,
+    /// References over the run.
+    pub refs: &'a dyn Resolve,
+    /// The locks it holds.
+    pub locks: Vec<String>,
+}
+
+fn spec_for(job: &Job) -> StepSpec {
     let lookup = |k: &str| var(k);
-    let e = &p.executor;
+    let e = job.executor;
     StepSpec {
-        program: p
+        program: job
             .program
             .clone()
             .unwrap_or_else(|| PathBuf::from(&e.program)),
         args: e.args.clone(),
         handoff: e.handoff,
         file: e.file.clone(),
-        run_id: p.run_id.clone(),
-        step_n: 1,
+        run_id: job.run_id.to_owned(),
+        step_n: job.n,
         env: child_env(e.env.as_ref(), &lookup),
         cwd: e
             .workdir
             .clone()
             .filter(|_| e.argv_prefix.is_none())
             .map(PathBuf::from),
-        text: p.text.clone(),
-        timeout: p
-            .block
-            .timeout
-            .as_deref()
-            .and_then(|t| parse_duration(t).ok()),
+        text: job.text.clone(),
+        timeout: job.timeout,
     }
 }
 
-fn run_the_step(
-    p: &Prepared,
+/// Runs one step and evaluates it (spec 9, 10.2): streams redacted to `steps/<n>/`, gates with
+/// references resolved, `::set` per the step's declared `sets`.
+pub fn run_job(
+    job: &Job,
     config: &ProjectConfig,
     store: &ProjectStore,
-    locks: Vec<String>,
     term: &mut Term,
 ) -> Result<Ran, Fail> {
-    let dir = store.run_dir(&p.run_id).join("steps").join("1");
+    let dir = store
+        .run_dir(job.run_id)
+        .join("steps")
+        .join(job.n.to_string());
     let mut streams =
         StepStreams::create(&dir, redact_rules(config)?).map_err(internal("streams"))?;
-    let spec = spec_for(p);
+    let spec = spec_for(job);
     let started = now();
-    let (run, io): (StepRun, Io) = if p.block.tty {
+    let (run, io): (StepRun, Io) = if job.tty {
         let io = if cfg!(windows) {
             Io::Conpty
         } else {
@@ -269,23 +323,33 @@ fn run_the_step(
     };
     let ended = now();
     let normalised = ordo_exec::normalise::normalise(streams.stdout());
-    let parsed = ordo_gate::contract::parse(&normalised.lines, &p.nonce);
-    let eval = ordo_gate::eval::evaluate(&p.block.gates, p.block.rc, run.rc, &parsed, &NoRefs);
+    let parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
+    let eval = ordo_gate::eval::evaluate_step(
+        job.gates,
+        job.rc_expected,
+        run.rc,
+        &parsed,
+        job.refs,
+        job.sets,
+    );
     let mut failed = Vec::new();
     let mut gates = Vec::new();
-    for (o, spec) in eval.gates.iter().zip(&p.block.gates) {
+    for (o, spec) in eval.gates.iter().zip(job.gates) {
         let pass = o.passed();
         if !pass {
             failed.push(FailedGate {
                 name: spec.name.clone(),
-                waivable: spec.is_waivable(),
+                waivable: spec.is_waivable() && waivable_reason(o.reason),
             });
         }
         gates.push(GateRecord {
             name: spec.name.clone(),
             source: "contract".into(),
             declared: o.declared.clone(),
-            resolved: o.resolved.clone(),
+            resolved: o
+                .resolved
+                .as_ref()
+                .and_then(|r| redact_spec(r, streams.rules_mut())),
             actual: o.actual.as_deref().map(|a| streams.rules_mut().value(a)),
             result: if pass {
                 GateResult::Pass
@@ -336,37 +400,44 @@ fn run_the_step(
         });
         eprintln!("ordo: {m}");
     }
-    if let Some((code, name)) = &eval.bad_value {
+    for (code, name) in eval.bad_value.iter().chain(&eval.set_failure) {
         warnings.push(Warning {
             code: (*code).into(),
             detail: format!("::set {name}"),
         });
     }
-    let text = streams.rules_mut().value(&p.text);
+    let text = streams.rules_mut().value(&job.text);
+    let exported = eval.exported.clone();
+    let actuals = eval
+        .gates
+        .iter()
+        .zip(job.gates)
+        .filter_map(|(o, spec)| Some((spec.name.clone(), o.actual.clone()?)))
+        .collect();
     let record = StepRecord {
-        n: 1,
-        stage: None,
-        id: STEP_ID.into(),
+        n: job.n,
+        stage: job.stage.clone(),
+        id: job.id.clone(),
         step_type: StepType::Run,
-        executor: p.name.clone(),
-        handoff: p.executor.handoff,
+        executor: job.name.to_owned(),
+        handoff: job.executor.handoff,
         handoff_sha256: run.handoff_sha256.clone(),
-        handoff_encoding: match p.executor.handoff {
-            Handoff::File => p.executor.file.as_ref().map(FileHandoff::encoding),
+        handoff_encoding: match job.executor.handoff {
+            Handoff::File => job.executor.file.as_ref().map(FileHandoff::encoding),
             Handoff::Stdin => None,
         },
         io,
         text,
         started: Some(started),
         ended: Some(ended),
-        rc_expected: p.block.rc,
+        rc_expected: job.rc_expected,
         rc: run.rc,
         killed: run.killed,
         outcome: None,
         reason: None,
-        locks,
+        locks: job.locks.clone(),
         normaliser: ordo_exec::normalise::VERSION,
-        no_gates: p.block.no_gates.clone(),
+        no_gates: job.no_gates.clone(),
         gates,
         parsed: BTreeMap::new(),
         infos,
@@ -379,12 +450,149 @@ fn run_the_step(
     };
     let end = StepEnd {
         cause,
-        remote: p.executor.target == Target::Remote,
+        remote: job.executor.target == Target::Remote,
         rc_ok: eval.rc_ok,
         failed,
-        bad_value: eval.bad_value.as_ref().map(|(code, _)| *code),
+        bad_value: eval
+            .bad_value
+            .as_ref()
+            .or(eval.set_failure.as_ref())
+            .map(|(code, _)| *code),
     };
-    Ok(Ran { record, end })
+    Ok(Ran {
+        record,
+        end,
+        exported,
+        actuals,
+    })
+}
+
+/// A resolved operand as the record keeps it: every string operand through the redaction
+/// rules, like the actual value (section 10.4). `None` when it cannot be rebuilt.
+fn redact_spec(spec: &GateSpec, rules: &mut Rules) -> Option<GateSpec> {
+    fn walk(v: &mut Value, rules: &mut Rules) {
+        match v {
+            Value::String(s) => *s = rules.value(s),
+            Value::Array(items) => items.iter_mut().for_each(|i| walk(i, rules)),
+            Value::Object(map) => map.values_mut().for_each(|i| walk(i, rules)),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(spec).ok()?;
+    if let Some(map) = value.as_object_mut() {
+        for (_, operand) in map.iter_mut().filter(|(k, _)| k.as_str() != "name") {
+            walk(operand, rules);
+        }
+    }
+    serde_json::from_value(value).ok()
+}
+
+/// The record of a step that ended before anything was spawned (`cause`: the step-started
+/// event could not be written, or the text could not be filled): its text redacted, no
+/// process fields filled in.
+pub fn unspawned(
+    job: &Job,
+    config: &ProjectConfig,
+    cause: Cause,
+    detail: &str,
+) -> Result<Ran, Fail> {
+    let mut rules = redact_rules(config)?;
+    let record = StepRecord {
+        n: job.n,
+        stage: job.stage.clone(),
+        id: job.id.clone(),
+        step_type: StepType::Run,
+        executor: job.name.to_owned(),
+        handoff: job.executor.handoff,
+        handoff_sha256: None,
+        handoff_encoding: None,
+        io: Io::Pipe,
+        text: rules.value(&job.text),
+        started: None,
+        ended: None,
+        rc_expected: job.rc_expected,
+        rc: None,
+        killed: false,
+        outcome: None,
+        reason: None,
+        locks: Vec::new(),
+        normaliser: ordo_exec::normalise::VERSION,
+        no_gates: job.no_gates.clone(),
+        gates: Vec::new(),
+        parsed: BTreeMap::new(),
+        infos: Vec::new(),
+        vars: Vec::new(),
+        warnings: vec![Warning {
+            code: cause_code(cause).into(),
+            detail: rules.value(detail),
+        }],
+        redactions: rules.counts().clone(),
+        lossy_chars: 0,
+        artifacts: Vec::new(),
+        output: Default::default(),
+    };
+    eprintln!("ordo: step {}: {}: {detail}", job.id, cause_code(cause));
+    Ok(Ran {
+        record,
+        end: StepEnd {
+            cause,
+            remote: job.executor.target == Target::Remote,
+            rc_ok: false,
+            failed: Vec::new(),
+            bad_value: None,
+        },
+        exported: Vec::new(),
+        actuals: BTreeMap::new(),
+    })
+}
+
+/// D41: only failures where a value was present are offered for a waiver.
+fn waivable_reason(reason: Option<ordo_gate::compare::Reason>) -> bool {
+    use ordo_gate::compare::Reason;
+    matches!(
+        reason,
+        Some(Reason::Mismatch | Reason::NotAnInt | Reason::NotATime)
+    )
+}
+
+fn block_job<'a>(
+    p: &'a Prepared,
+    locks: Vec<String>,
+    refs: &'a dyn Resolve,
+) -> Result<Job<'a>, Fail> {
+    Ok(Job {
+        n: 1,
+        stage: None,
+        id: STEP_ID.into(),
+        name: &p.name,
+        executor: &p.executor,
+        program: p.program.clone(),
+        run_id: &p.run_id,
+        text: p.text.clone(),
+        nonce: p.nonce.clone(),
+        tty: p.block.tty,
+        timeout: step_timeout(p.block.timeout.as_deref())?,
+        rc_expected: p.block.rc,
+        gates: &p.block.gates,
+        sets: None,
+        no_gates: p.block.no_gates.clone(),
+        refs,
+        locks,
+    })
+}
+
+/// A step's timeout. One that does not parse is an internal error, never "no timeout" (the
+/// load checks refuse it first).
+pub fn step_timeout(text: Option<&str>) -> Result<Option<std::time::Duration>, Fail> {
+    text.map(|t| {
+        parse_duration(t).map_err(|e| {
+            Fail::new(
+                Exit::Internal,
+                format!("timeout {t:?} does not parse at run time: {e}"),
+            )
+        })
+    })
+    .transpose()
 }
 
 fn cause_code(c: Cause) -> &'static str {
@@ -501,8 +709,12 @@ pub fn execute(
                 Some(Input::TreesChecked { changed })
             }
             Action::StartStep => {
-                let _ = journal("step-started", json!({ "n": 1 }));
-                let r = run_the_step(&p, config, store, locks.clone(), term)?;
+                let job = block_job(&p, locks.clone(), &NoRefs)?;
+                // The event is written before the spawn; without it nothing is spawned (12.1).
+                let r = match journal("step-started", json!({ "n": 1 })) {
+                    Ok(()) => run_job(&job, config, store, term)?,
+                    Err(e) => unspawned(&job, config, Cause::Journal, &e.to_string())?,
+                };
                 let end = r.end.clone();
                 print_gates(&r.record);
                 ran = Some(r);
@@ -734,6 +946,44 @@ mod tests {
             fail.message.contains("policy.redact.broken"),
             "{}",
             fail.message
+        );
+    }
+
+    #[test]
+    fn a_timeout_that_does_not_parse_is_an_internal_error_never_none() {
+        assert_eq!(
+            super::step_timeout(Some("90s")).ok().flatten(),
+            Some(std::time::Duration::from_secs(90))
+        );
+        assert_eq!(super::step_timeout(None).ok().flatten(), None);
+        let Err(fail) = super::step_timeout(Some("soon")) else {
+            panic!("an unparsable timeout became a duration or none");
+        };
+        assert_eq!(fail.exit, Exit::Internal);
+    }
+
+    #[test]
+    fn a_resolved_operand_is_redacted_but_the_gate_name_is_not() {
+        let rule =
+            ordo_exec::redact::Rule::new("tok", "tok-[a-z]+").unwrap_or_else(|e| panic!("{e}"));
+        let mut rules = ordo_exec::redact::Rules::new(vec![rule]);
+        let spec: ordo_model::gate::GateSpec =
+            serde_json::from_str(r#"{"name":"tok-name","eq":"tok-abc","ne":"tok-x"}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        let Some(out) = super::redact_spec(&spec, &mut rules) else {
+            panic!("the spec was not rebuilt");
+        };
+        assert_eq!(out.name, "tok-name");
+        assert_eq!(out.eq.as_deref(), Some("[REDACTED:tok]"));
+        assert!(
+            !serde_json::to_string(&out)
+                .unwrap_or_default()
+                .contains("tok-abc")
+        );
+        assert!(
+            !serde_json::to_string(&out)
+                .unwrap_or_default()
+                .contains("tok-x")
         );
     }
 }

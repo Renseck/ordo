@@ -7,7 +7,7 @@ use ordo_exec::env::{child_env, os_minimum, resolve_program};
 use ordo_exec::git::{Git, Global, Place, native};
 use ordo_model::ProjectConfig;
 use ordo_model::project::{Executor, TreePolicy};
-use ordo_model::record::{TreeKind, TreeRecord};
+use ordo_model::record::{PolicyOutcome, TreeKind, TreeRecord};
 use ordo_store::ProjectStore;
 
 use crate::ctx::var;
@@ -137,6 +137,38 @@ struct Involved {
     name: String,
     executor: Executor,
     probe: Option<Probe>,
+}
+
+/// Prints the approval view's lines for checked trees: HEAD, policy, errors, ignored globs and
+/// gitlinks (D61).
+pub fn print_trees(trees: &[TreeRecord]) {
+    for t in trees {
+        match t.tree {
+            TreeKind::None => println!("tree: none; only the step text is pinned"),
+            TreeKind::Git => println!(
+                "tree: {} HEAD {} policy {:?}{}{}",
+                t.workdir.as_deref().unwrap_or("?"),
+                t.head.as_deref().unwrap_or("?"),
+                t.policy.unwrap_or(PolicyOutcome::Refuse),
+                t.error
+                    .as_deref()
+                    .map(|e| format!("; {e}"))
+                    .unwrap_or_default(),
+                if t.dirty_ignore.is_empty() {
+                    String::new()
+                } else {
+                    format!("; ignoring {:?}", t.dirty_ignore)
+                },
+            ),
+        }
+    }
+    for t in trees.iter().filter(|t| !t.gitlinks.is_empty()) {
+        println!(
+            "gitlinks of {} (submodules are not pinned, D61): {}",
+            t.executor,
+            t.gitlinks.join(", ")
+        );
+    }
 }
 
 /// The trees of a run, as checked at approval.
