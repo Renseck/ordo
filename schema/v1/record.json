@@ -1,0 +1,1395 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunRecord",
+  "description": "The whole record.",
+  "type": "object",
+  "properties": {
+    "approvals": {
+      "description": "Approvals.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Approval"
+      }
+    },
+    "created": {
+      "description": "Created (UTC, RFC 3339).",
+      "type": "string"
+    },
+    "definition": {
+      "description": "The definition.",
+      "$ref": "#/$defs/Definition"
+    },
+    "duration_ms": {
+      "description": "Monotonic duration.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "ended": {
+      "description": "Ended.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "executors": {
+      "description": "Executor snapshots.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ExecutorRecord"
+      }
+    },
+    "finally": {
+      "description": "Finally steps (P1).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StepRecord"
+      }
+    },
+    "inputs": {
+      "description": "Inputs (P1).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "description": "The run kind.",
+      "$ref": "#/$defs/RunKind"
+    },
+    "obligations": {
+      "description": "Obligations (P1).",
+      "$ref": "#/$defs/ObligationsRecord"
+    },
+    "ordo_version": {
+      "description": "The ordo version that wrote it.",
+      "type": "string"
+    },
+    "project": {
+      "description": "The project id.",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Why it ended this way, as a stable code.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "record_schema": {
+      "description": "The record format version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "release": {
+      "description": "The release, once released.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Release"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "release_required": {
+      "description": "Whether the record needs a release before the agent reads output.",
+      "type": "boolean"
+    },
+    "run": {
+      "description": "The run id.",
+      "type": "string"
+    },
+    "started": {
+      "description": "Started.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "description": "The state.",
+      "$ref": "#/$defs/RunState"
+    },
+    "steps": {
+      "description": "Steps.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StepRecord"
+      }
+    },
+    "title": {
+      "description": "The title.",
+      "type": "string"
+    },
+    "trees": {
+      "description": "Execution trees.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TreeRecord"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "record_schema",
+    "ordo_version",
+    "run",
+    "project",
+    "kind",
+    "title",
+    "state",
+    "release_required",
+    "created",
+    "definition",
+    "trees",
+    "approvals",
+    "inputs",
+    "executors",
+    "steps",
+    "finally",
+    "obligations"
+  ],
+  "$defs": {
+    "Approval": {
+      "description": "One human approval.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When.",
+          "type": "string"
+        },
+        "by": {
+          "description": "The OS user and the client.",
+          "type": "string"
+        },
+        "lints": {
+          "description": "Lints shown.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApprovalLint"
+          }
+        },
+        "sha256": {
+          "description": "The approval document's sha256.",
+          "type": "string"
+        },
+        "what": {
+          "description": "`run`, `step:<id>` or `waiver:<step>/<gate>`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "what",
+        "by",
+        "at",
+        "sha256",
+        "lints"
+      ]
+    },
+    "ApprovalLint": {
+      "description": "A lint shown at approval.",
+      "type": "object",
+      "properties": {
+        "line": {
+          "description": "The script line, 1-based, when the lint is per line.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message": {
+          "description": "The message.",
+          "type": "string"
+        },
+        "severity": {
+          "description": "`info` or `warn`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "message"
+      ]
+    },
+    "ArtifactRecord": {
+      "description": "An artifact produced or consumed by a step (P1).",
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "description": "Whether it was deleted.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The artifact name.",
+          "type": "string"
+        },
+        "role": {
+          "description": "`produced` or `consumed`.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Its sha256.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256",
+        "role",
+        "deleted"
+      ]
+    },
+    "Definition": {
+      "description": "The definition a run executed.",
+      "type": "object",
+      "properties": {
+        "blobs": {
+          "description": "Blob ids per definition file.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "commit": {
+          "description": "The commit at the ref.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "description": "The submission's `context`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "description": "The policy ref.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "The source.",
+          "$ref": "#/$defs/DefinitionSource"
+        },
+        "submission_sha256": {
+          "description": "The sha256 of the submission file as queued.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_by": {
+          "description": "The submission's `submitted_by`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "blobs"
+      ]
+    },
+    "DefinitionSource": {
+      "description": "Where the definition came from.",
+      "oneOf": [
+        {
+          "description": "Blobs at the policy ref (P1).",
+          "type": "string",
+          "const": "ref"
+        },
+        {
+          "description": "The working tree (P1).",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "A queued submission.",
+          "type": "string",
+          "const": "submission"
+        }
+      ]
+    },
+    "ExecutorRecord": {
+      "description": "An executor as snapshotted at approval.",
+      "type": "object",
+      "properties": {
+        "snapshot_sha256": {
+          "description": "The sha256 of the executor table as loaded.",
+          "type": "string"
+        },
+        "verified": {
+          "description": "Whether its check ran and passed.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "snapshot_sha256",
+        "verified"
+      ]
+    },
+    "GateRecord": {
+      "description": "One evaluated gate.",
+      "type": "object",
+      "properties": {
+        "actual": {
+          "description": "The actual value (redacted); `None` when missing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "declared": {
+          "description": "The gate as declared.",
+          "$ref": "#/$defs/GateSpec"
+        },
+        "input_waived": {
+          "description": "Whether an input of the operand was a waived gate.",
+          "type": "boolean"
+        },
+        "line": {
+          "description": "The line in the normalised stream, 1-based.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "description": "The value's name.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it failed, when it did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved": {
+          "description": "The gate with references resolved; `None` when a reference did not resolve.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "description": "The result.",
+          "$ref": "#/$defs/GateResult"
+        },
+        "source": {
+          "description": "`contract` or `parser:<name>`.",
+          "type": "string"
+        },
+        "waiver": {
+          "description": "The waiver, when waived.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Waiver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source",
+        "declared",
+        "result",
+        "input_waived"
+      ]
+    },
+    "GateResult": {
+      "description": "A gate's result.",
+      "oneOf": [
+        {
+          "description": "Passed.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "Failed.",
+          "type": "string",
+          "const": "fail"
+        },
+        {
+          "description": "Failed and waived.",
+          "type": "string",
+          "const": "waived"
+        }
+      ]
+    },
+    "GateSpec": {
+      "description": "One gate as declared.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Exact string equality.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "int": {
+          "description": "The value as an i64, with one or two bounds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "description": "A regex the whole value must match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The value's name, `[a-z][a-z0-9_.]*`.",
+          "type": "string"
+        },
+        "ne": {
+          "description": "Exact string inequality.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set": {
+          "description": "The value as a set of whitespace-separated tokens.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "description": "The value as an RFC 3339 timestamp with offset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waivable": {
+          "description": "Whether the human may waive a failure of this gate (spec section 10.6).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Handoff": {
+      "description": "How the step text reaches the program.",
+      "oneOf": [
+        {
+          "description": "Written to the program's stdin.",
+          "type": "string",
+          "const": "stdin"
+        },
+        {
+          "description": "Written to a per-run file passed as `{script}`.",
+          "type": "string",
+          "const": "file"
+        }
+      ]
+    },
+    "IntBounds": {
+      "description": "Integer bounds; one or two of them.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ge": {
+          "description": "Greater than or equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gt": {
+          "description": "Greater than.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "le": {
+          "description": "Less than or equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lt": {
+          "description": "Less than.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ne": {
+          "description": "Not equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntOperand": {
+      "description": "An integer operand: a literal or a `${...}` reference.",
+      "anyOf": [
+        {
+          "description": "A literal.",
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "description": "A string holding a `${...}` reference.",
+          "type": "string"
+        }
+      ]
+    },
+    "Io": {
+      "description": "How a step's I/O was connected.",
+      "oneOf": [
+        {
+          "description": "Pipes.",
+          "type": "string",
+          "const": "pipe"
+        },
+        {
+          "description": "ConPTY.",
+          "type": "string",
+          "const": "conpty"
+        },
+        {
+          "description": "A Unix PTY.",
+          "type": "string",
+          "const": "unix-pty"
+        }
+      ]
+    },
+    "NameValue": {
+      "description": "A name and a value.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value (redacted).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ]
+    },
+    "ObligationsRecord": {
+      "description": "Obligations opened and closed by the run (P1).",
+      "type": "object",
+      "properties": {
+        "closed": {
+          "description": "Closed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "opened": {
+          "description": "Opened.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "opened",
+        "closed"
+      ]
+    },
+    "OutputSummary": {
+      "description": "One stored stream's summary.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "Stored bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "lines": {
+          "description": "LF count.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "The sha256 of the stored file.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bytes",
+        "lines",
+        "sha256"
+      ]
+    },
+    "Outputs": {
+      "description": "The stored streams of a step.",
+      "type": "object",
+      "properties": {
+        "err": {
+          "description": "`err.raw`.",
+          "$ref": "#/$defs/OutputSummary"
+        },
+        "out": {
+          "description": "`out.raw` (stdout, or the merged tty stream).",
+          "$ref": "#/$defs/OutputSummary"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "out",
+        "err"
+      ]
+    },
+    "PolicyOutcome": {
+      "description": "The dirty-policy outcome for a tree.",
+      "oneOf": [
+        {
+          "description": "Clean, or dirty under `allow`.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "Dirty under `flag`.",
+          "type": "string",
+          "const": "flag"
+        },
+        {
+          "description": "Dirty under `refuse`.",
+          "type": "string",
+          "const": "refuse"
+        }
+      ]
+    },
+    "Release": {
+      "description": "The human's release.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When.",
+          "type": "string"
+        },
+        "by": {
+          "description": "Who.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The sha256 of `record.json` with `release` set to null.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "at",
+        "sha256"
+      ]
+    },
+    "Rotation": {
+      "description": "`after = (base − removed) ∪ A`, `|A| = added`, A disjoint from base, every element of A\nfully matching `added_match`; `removed ⊆ base`.",
+      "type": "object",
+      "properties": {
+        "added": {
+          "description": "How many elements were added.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "added_match": {
+          "description": "A regex every added element must fully match.",
+          "type": "string"
+        },
+        "base": {
+          "description": "The set before.",
+          "$ref": "#/$defs/SetOperand"
+        },
+        "removed": {
+          "description": "The elements removed.",
+          "$ref": "#/$defs/SetOperand"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "base",
+        "removed",
+        "added",
+        "added_match"
+      ]
+    },
+    "RunKind": {
+      "description": "What a run executes.",
+      "oneOf": [
+        {
+          "description": "A pipeline run (P1).",
+          "type": "string",
+          "const": "pipeline"
+        },
+        {
+          "description": "An ad-hoc block.",
+          "type": "string",
+          "const": "block"
+        },
+        {
+          "description": "A probe run (P3).",
+          "type": "string",
+          "const": "probe"
+        }
+      ]
+    },
+    "RunState": {
+      "description": "Run states (spec section 11.3).",
+      "oneOf": [
+        {
+          "description": "Submitted, not yet taken by the human.",
+          "type": "string",
+          "const": "queued"
+        },
+        {
+          "description": "Approved, waiting for its start.",
+          "type": "string",
+          "const": "awaiting_start"
+        },
+        {
+          "description": "Waiting for a lock or a blackout window.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "A step is running.",
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "description": "Waiting for the human (approve step, waiver stop, finally offer).",
+          "type": "string",
+          "const": "waiting_human"
+        },
+        {
+          "description": "Every step passed or was waived.",
+          "type": "string",
+          "const": "succeeded"
+        },
+        {
+          "description": "A step failed.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The human cancelled it.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "The operator client died during the run.",
+          "type": "string",
+          "const": "interrupted"
+        },
+        {
+          "description": "The human declined it.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "The agent withdrew it before it started.",
+          "type": "string",
+          "const": "withdrawn"
+        }
+      ]
+    },
+    "SetOperand": {
+      "description": "A set operand: a list of tokens, or a string (tokens split on ASCII whitespace, or a\n`${...}` reference).",
+      "anyOf": [
+        {
+          "description": "Explicit tokens.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Whitespace-separated tokens or a reference.",
+          "type": "string"
+        }
+      ]
+    },
+    "SetSpec": {
+      "description": "Set comparisons; exactly one key.",
+      "type": "object",
+      "properties": {
+        "empty": {
+          "description": "`true`: the value is the empty set.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "eq": {
+          "description": "The same set.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation": {
+          "description": "The rotation relation (spec section 10.3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subset": {
+          "description": "The value is a subset of the operand.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "superset": {
+          "description": "The value is a superset of the operand.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "StepOutcome": {
+      "description": "Step outcomes (spec section 11.3).",
+      "oneOf": [
+        {
+          "description": "rc matched and every gate passed.",
+          "type": "string",
+          "const": "passed"
+        },
+        {
+          "description": "rc or a gate failed, or the step could not start.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "A failed gate was waived.",
+          "type": "string",
+          "const": "waived"
+        },
+        {
+          "description": "Not run.",
+          "type": "string",
+          "const": "skipped"
+        },
+        {
+          "description": "Killed by the human.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "The operator client died while it ran.",
+          "type": "string",
+          "const": "interrupted"
+        },
+        {
+          "description": "A remote step was killed or interrupted: the outcome on the target is unknown.",
+          "type": "string",
+          "const": "unknown_on_target"
+        }
+      ]
+    },
+    "StepRecord": {
+      "description": "One step of a run.",
+      "type": "object",
+      "properties": {
+        "artifacts": {
+          "description": "Artifacts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          }
+        },
+        "ended": {
+          "description": "When it ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executor": {
+          "description": "The executor.",
+          "type": "string"
+        },
+        "gates": {
+          "description": "Gates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateRecord"
+          }
+        },
+        "handoff": {
+          "description": "The hand-off used.",
+          "$ref": "#/$defs/Handoff"
+        },
+        "handoff_sha256": {
+          "description": "The hand-off file's sha256 (file hand-off).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The step id.",
+          "type": "string"
+        },
+        "infos": {
+          "description": "`::info` values.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NameValue"
+          }
+        },
+        "io": {
+          "description": "The I/O mode.",
+          "$ref": "#/$defs/Io"
+        },
+        "killed": {
+          "description": "Whether ordo killed it.",
+          "type": "boolean"
+        },
+        "locks": {
+          "description": "The locks it held.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lossy_chars": {
+          "description": "Replacement characters from lossy decoding.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "n": {
+          "description": "1-based step number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "no_gates": {
+          "description": "The no-gates reason, when declared.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normaliser": {
+          "description": "The normaliser version.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "outcome": {
+          "description": "The outcome.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "description": "The stored streams.",
+          "$ref": "#/$defs/Outputs"
+        },
+        "parsed": {
+          "description": "Values parsers exposed.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "rc": {
+          "description": "The actual rc; `None` when killed or not run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "rc_expected": {
+          "description": "The expected rc.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "reason": {
+          "description": "Why it failed, when it did: a stable code (`rc`, `gate`, `timeout`, `spawn`, ...).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redactions": {
+          "description": "Redaction counts per rule.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "stage": {
+          "description": "The stage (pipelines).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "description": "When it started.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The step text, preamble plus script (redacted).",
+          "type": "string"
+        },
+        "type": {
+          "description": "The step type.",
+          "$ref": "#/$defs/StepType"
+        },
+        "vars": {
+          "description": "`::set` values.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NameValue"
+          }
+        },
+        "warnings": {
+          "description": "Warnings.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Warning"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "id",
+        "type",
+        "executor",
+        "handoff",
+        "io",
+        "text",
+        "rc_expected",
+        "killed",
+        "locks",
+        "normaliser",
+        "gates",
+        "parsed",
+        "infos",
+        "vars",
+        "warnings",
+        "redactions",
+        "lossy_chars",
+        "artifacts",
+        "output"
+      ]
+    },
+    "StepType": {
+      "description": "The step types (closed set).",
+      "oneOf": [
+        {
+          "description": "Executes a script.",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "Waits for the human (P1).",
+          "type": "string",
+          "const": "approve"
+        }
+      ]
+    },
+    "TimeBounds": {
+      "description": "Timestamp bounds (RFC 3339 with offset, or a reference); one or two of them.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Equal to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ge": {
+          "description": "Not earlier than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gt": {
+          "description": "Later than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "le": {
+          "description": "Not later than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lt": {
+          "description": "Earlier than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TreeKind": {
+      "description": "Whether an executor has an execution tree.",
+      "oneOf": [
+        {
+          "description": "A git working tree, checked at approval and start.",
+          "type": "string",
+          "const": "git"
+        },
+        {
+          "description": "No execution tree: only the step text is pinned.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "TreeRecord": {
+      "description": "One execution tree's state at approval.",
+      "type": "object",
+      "properties": {
+        "dirty": {
+          "description": "Whether the tree was dirty; `None` when not checked.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "dirty_ignore": {
+          "description": "The ignore globs applied.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "executor": {
+          "description": "The executor.",
+          "type": "string"
+        },
+        "filters_ran": {
+          "description": "Filter drivers the check ran.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "global_config": {
+          "description": "Whether global git config applied to the check.",
+          "type": "boolean"
+        },
+        "head": {
+          "description": "HEAD's commit id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy": {
+          "description": "The policy outcome; `None` when not checked.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tree": {
+          "description": "Whether there is a tree.",
+          "$ref": "#/$defs/TreeKind"
+        },
+        "workdir": {
+          "description": "The workdir.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "executor",
+        "tree",
+        "dirty_ignore",
+        "filters_ran",
+        "global_config"
+      ]
+    },
+    "Waiver": {
+      "description": "A waiver.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When.",
+          "type": "string"
+        },
+        "by": {
+          "description": "Who.",
+          "type": "string"
+        },
+        "note": {
+          "description": "The mandatory note.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "note",
+        "by",
+        "at"
+      ]
+    },
+    "Warning": {
+      "description": "A warning with a stable code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The kebab-case code, e.g. `foreign-nonce`.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Detail.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "detail"
+      ]
+    }
+  }
+}

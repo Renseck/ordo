@@ -1,0 +1,119 @@
+//! The exit-code table (spec section 13.3, decision D12). Gaps are reserved; a code is never
+//! reused for another meaning.
+
+use std::process::ExitCode;
+
+/// Every exit code ordo uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Done; `wait`/`approve`: the run succeeded (or was released, with `--until released`).
+    Ok = 0,
+    /// `wait`/`approve`: the run failed.
+    Failed = 1,
+    /// Usage error.
+    Usage = 2,
+    /// `wait`/`approve`: the run was cancelled.
+    Cancelled = 3,
+    /// `wait`/`approve`: interrupted, `unknown_on_target`, or the operator client died.
+    Interrupted = 4,
+    /// `wait`/`approve`: rejected (the human declined) or withdrawn.
+    Rejected = 5,
+    /// `wait`: timeout before the condition held.
+    Timeout = 6,
+    /// Output withheld (not released).
+    Withheld = 8,
+    /// Invalid definition, config or submission.
+    Invalid = 10,
+    /// Policy refusal (ref, dirty, forbid, git filter).
+    Policy = 11,
+    /// Not found.
+    NotFound = 12,
+    /// Project or state error.
+    State = 13,
+    /// Operator command refused in an agent context.
+    AgentContext = 14,
+    /// Internal error.
+    Internal = 70,
+}
+
+impl Exit {
+    /// The numeric code.
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// Every code with its meaning, in order: the table `ordo help exit-codes` prints.
+    pub const TABLE: &'static [(Exit, &'static str)] = &[
+        (
+            Exit::Ok,
+            "done; wait/approve: run succeeded (or released, with --until released)",
+        ),
+        (Exit::Failed, "wait/approve: run failed"),
+        (Exit::Usage, "usage error"),
+        (Exit::Cancelled, "wait/approve: run cancelled"),
+        (
+            Exit::Interrupted,
+            "wait/approve: interrupted, unknown_on_target, or the operator client died during the run",
+        ),
+        (
+            Exit::Rejected,
+            "wait/approve: rejected (the human declined) or withdrawn",
+        ),
+        (Exit::Timeout, "wait: timeout before the condition held"),
+        (Exit::Withheld, "output withheld (not released)"),
+        (Exit::Invalid, "invalid definition, config or submission"),
+        (
+            Exit::Policy,
+            "policy refusal (ref, dirty, forbid, git filter)",
+        ),
+        (Exit::NotFound, "not found"),
+        (
+            Exit::State,
+            "project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client)",
+        ),
+        (
+            Exit::AgentContext,
+            "operator command refused in an agent context",
+        ),
+        (Exit::Internal, "internal error"),
+    ];
+}
+
+impl From<Exit> for ExitCode {
+    fn from(e: Exit) -> ExitCode {
+        ExitCode::from(e.code())
+    }
+}
+
+/// A command's failure: an exit code and one diagnostic line (printed `ordo: <message>`).
+#[derive(Debug)]
+pub struct Fail {
+    /// The exit code.
+    pub exit: Exit,
+    /// The message.
+    pub message: String,
+}
+
+impl Fail {
+    /// A failure with `exit` and `message`.
+    pub fn new(exit: Exit, message: impl Into<String>) -> Fail {
+        Fail {
+            exit,
+            message: message.into(),
+        }
+    }
+}
+
+/// A command's result: the exit code on success (`wait` maps outcomes to codes).
+pub type CmdResult = Result<Exit, Fail>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_lists_each_code_once_in_order_and_skips_the_reserved_gaps() {
+        let codes: Vec<u8> = Exit::TABLE.iter().map(|(e, _)| e.code()).collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 13, 14, 70]);
+    }
+}

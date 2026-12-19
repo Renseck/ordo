@@ -10,8 +10,16 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+ordo-model = { path = "crates/ordo-model" }
+
 # Each dependency is justified in docs/decisions.md (D9). Add none without a line there.
 clap = { version = "4.6", features = ["derive"] }
+schemars = "1.2"
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

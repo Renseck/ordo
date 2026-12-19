@@ -1,0 +1,711 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectConfig",
+  "description": "The whole project config.",
+  "type": "object",
+  "properties": {
+    "clones": {
+      "description": "Other roots of this project allowed by the collision check.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Clone"
+      }
+    },
+    "executors": {
+      "description": "The executors, by name.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Executor"
+      }
+    },
+    "id": {
+      "description": "The project id, `[a-z][a-z0-9-]*`; keys the state dir.",
+      "type": "string"
+    },
+    "min_ordo": {
+      "description": "The lowest ordo version that reads this file (semver).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "A display name.",
+      "type": "string"
+    },
+    "pipelines": {
+      "description": "Pipeline file globs, relative to the definitions tree (P1).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policy": {
+      "description": "Policies.",
+      "$ref": "#/$defs/Policy"
+    },
+    "resources": {
+      "description": "Resource locks and blackout windows.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Resources"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retention": {
+      "description": "Retention rules; without them nothing is offered for pruning.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Retention"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "description": "The file-format major.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "name",
+    "executors",
+    "policy"
+  ],
+  "$defs": {
+    "ApprovalPolicy": {
+      "description": "The built-in approval lint threshold.",
+      "type": "object",
+      "properties": {
+        "max_lines": {
+          "description": "Script lines per step above which the length lint warns.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_lines"
+      ]
+    },
+    "Artifacts": {
+      "description": "Artifact roots.",
+      "type": "object",
+      "properties": {
+        "console_root": {
+          "description": "The same root as the operator client sees it.",
+          "type": "string"
+        },
+        "hash_command": {
+          "description": "A fixed argv that hashes `{path}`, run through `argv_prefix`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "root": {
+          "description": "The root in the executor's namespace.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "console_root"
+      ]
+    },
+    "Blackout": {
+      "description": "One blackout window (P1; spec section 6.4).",
+      "type": "object",
+      "properties": {
+        "days": {
+          "description": "A day-of-month range, `a-b`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Window start, `HH:MM`.",
+          "type": "string"
+        },
+        "margin_minutes": {
+          "description": "Minutes before `from` in which no step starts.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "resource": {
+          "description": "A lock-name pattern.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Window end, `HH:MM`.",
+          "type": "string"
+        },
+        "tz": {
+          "description": "The IANA time zone.",
+          "type": "string"
+        },
+        "weekdays": {
+          "description": "Weekdays, `Mon`..`Sun`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "from",
+        "to",
+        "tz",
+        "margin_minutes"
+      ]
+    },
+    "Clone": {
+      "description": "A declared clone.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The clone's absolute root.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "Dialect": {
+      "description": "The quoting dialect of the preamble.",
+      "oneOf": [
+        {
+          "description": "GNU bash.",
+          "type": "string",
+          "const": "bash"
+        },
+        {
+          "description": "POSIX sh.",
+          "type": "string",
+          "const": "sh"
+        },
+        {
+          "description": "PowerShell 7.",
+          "type": "string",
+          "const": "pwsh"
+        }
+      ]
+    },
+    "DirtyMode": {
+      "description": "What a dirty execution tree does.",
+      "oneOf": [
+        {
+          "description": "The run is refused (exit 11).",
+          "type": "string",
+          "const": "refuse"
+        },
+        {
+          "description": "Shown highlighted at approval and recorded.",
+          "type": "string",
+          "const": "flag"
+        },
+        {
+          "description": "Recorded.",
+          "type": "string",
+          "const": "allow"
+        }
+      ]
+    },
+    "Env": {
+      "description": "Environment additions to the OS minimum.",
+      "type": "object",
+      "properties": {
+        "inherit": {
+          "description": "Names copied from the operator client's environment.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "set": {
+          "description": "Fixed values.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Executor": {
+      "description": "One executor (spec section 6.3).",
+      "type": "object",
+      "properties": {
+        "args": {
+          "description": "Fixed arguments; may contain `{script}` (file hand-off only).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "argv_prefix": {
+          "description": "Runs a fixed argv in the executor's namespace without a shell.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "artifacts": {
+          "description": "The artifact roots (P1).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Artifacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check": {
+          "description": "A fixed argv run through `argv_prefix` at console start.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "dialect": {
+          "description": "The preamble's dialect.",
+          "$ref": "#/$defs/Dialect"
+        },
+        "env": {
+          "description": "The environment allowlist additions.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Env"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "description": "The file hand-off directories; required with `handoff = \"file\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "git": {
+          "description": "The git program in the executor's namespace; required with `workdir`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handoff": {
+          "description": "The hand-off.",
+          "$ref": "#/$defs/Handoff"
+        },
+        "init": {
+          "description": "A snippet in the executor's dialect, part of the preamble.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locks": {
+          "description": "Locks taken by every step on this executor.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "os": {
+          "description": "Where `program` runs.",
+          "$ref": "#/$defs/Os"
+        },
+        "program": {
+          "description": "A path, or a bare name looked up on PATH at console start.",
+          "type": "string"
+        },
+        "routed": {
+          "description": "Whether the project routes this program through ordo.",
+          "type": "boolean",
+          "default": false
+        },
+        "target": {
+          "description": "Local or remote.",
+          "$ref": "#/$defs/Target"
+        },
+        "workdir": {
+          "description": "The execution tree, in the executor's namespace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "program",
+        "handoff",
+        "dialect",
+        "os",
+        "target"
+      ]
+    },
+    "FileHandoff": {
+      "description": "File hand-off directories.",
+      "type": "object",
+      "properties": {
+        "console_dir": {
+          "description": "The same directory as the operator client sees it.",
+          "type": "string"
+        },
+        "dir": {
+          "description": "The directory in the executor's namespace.",
+          "type": "string"
+        },
+        "ext": {
+          "description": "The hand-off file extension, with its dot.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dir",
+        "console_dir",
+        "ext"
+      ]
+    },
+    "Forbid": {
+      "description": "One forbid pattern.",
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "A regex over the script.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it is forbidden.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "reason"
+      ]
+    },
+    "GitPolicy": {
+      "description": "The git policy.",
+      "type": "object",
+      "properties": {
+        "allowed_filters": {
+          "description": "Filter drivers the dirty check may run.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Handoff": {
+      "description": "How the step text reaches the program.",
+      "oneOf": [
+        {
+          "description": "Written to the program's stdin.",
+          "type": "string",
+          "const": "stdin"
+        },
+        {
+          "description": "Written to a per-run file passed as `{script}`.",
+          "type": "string",
+          "const": "file"
+        }
+      ]
+    },
+    "Lint": {
+      "description": "One project lint.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "The message shown.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "A regex over each script line.",
+          "type": "string"
+        },
+        "severity": {
+          "description": "Its severity.",
+          "$ref": "#/$defs/LintSeverity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "severity",
+        "message"
+      ]
+    },
+    "LintSeverity": {
+      "description": "A lint severity.",
+      "oneOf": [
+        {
+          "description": "Informational.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "A warning.",
+          "type": "string",
+          "const": "warn"
+        }
+      ]
+    },
+    "Os": {
+      "description": "Where the program runs.",
+      "oneOf": [
+        {
+          "description": "Windows.",
+          "type": "string",
+          "const": "windows"
+        },
+        {
+          "description": "Linux.",
+          "type": "string",
+          "const": "linux"
+        }
+      ]
+    },
+    "Policy": {
+      "description": "All policies (spec section 6.5).",
+      "type": "object",
+      "properties": {
+        "adhoc": {
+          "description": "The dirty policy for ad-hoc blocks.",
+          "$ref": "#/$defs/TreePolicy"
+        },
+        "approval": {
+          "description": "The approval lint threshold.",
+          "$ref": "#/$defs/ApprovalPolicy"
+        },
+        "definitions": {
+          "description": "The definitions policy (P1).",
+          "$ref": "#/$defs/TreePolicy"
+        },
+        "forbid": {
+          "description": "Forbid patterns.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Forbid"
+          }
+        },
+        "git": {
+          "description": "The git policy.",
+          "$ref": "#/$defs/GitPolicy",
+          "default": {
+            "allowed_filters": []
+          }
+        },
+        "lint": {
+          "description": "Project lints.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Lint"
+          }
+        },
+        "redact": {
+          "description": "Redaction rules.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Redact"
+          }
+        },
+        "release": {
+          "description": "The release policy.",
+          "$ref": "#/$defs/ReleasePolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "definitions",
+        "adhoc",
+        "approval",
+        "release"
+      ]
+    },
+    "Redact": {
+      "description": "One redaction rule.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The rule's name, shown in `[REDACTED:<name>]`.",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "A regex.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "pattern"
+      ]
+    },
+    "ReleaseMode": {
+      "description": "Whether records need a release.",
+      "oneOf": [
+        {
+          "description": "A human releases each record before the agent reads its output.",
+          "type": "string",
+          "const": "required"
+        },
+        {
+          "description": "Records are readable at once.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "ReleasePolicy": {
+      "description": "The release policy.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "The project default.",
+          "$ref": "#/$defs/ReleaseMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ]
+    },
+    "Resources": {
+      "description": "Lock names and blackout windows.",
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "description": "Allowed lock-name patterns; `*` matches `[A-Za-z0-9._-]+`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "blackout": {
+          "description": "Blackout windows (P1).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Blackout"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Retention": {
+      "description": "Retention rules (spec section 6.6).",
+      "type": "object",
+      "properties": {
+        "keep_days": {
+          "description": "Days a succeeded run is kept.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "keep_failed_days": {
+          "description": "Days a failed run is kept.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "keep_min_runs": {
+          "description": "Runs always kept, newest first.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keep_days",
+        "keep_failed_days",
+        "keep_min_runs"
+      ]
+    },
+    "Target": {
+      "description": "Local or remote target.",
+      "oneOf": [
+        {
+          "description": "The command runs where it is spawned.",
+          "type": "string",
+          "const": "local"
+        },
+        {
+          "description": "The command runs on another host; its outcome after a kill is unknown.",
+          "type": "string",
+          "const": "remote"
+        }
+      ]
+    },
+    "TreePolicy": {
+      "description": "A dirty policy for one source of definitions.",
+      "type": "object",
+      "properties": {
+        "dirty": {
+          "description": "What a dirty tree does.",
+          "$ref": "#/$defs/DirtyMode"
+        },
+        "dirty_ignore": {
+          "description": "Globs of paths that do not count as dirty.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ref": {
+          "description": "The policy ref (definitions only; P1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dirty"
+      ]
+    }
+  }
+}
