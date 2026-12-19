@@ -1,0 +1,407 @@
+//! The preamble: values quoted for the executor's dialect, the contract-line helpers, the
+//! executor's `init`, and a separator (spec section 8, decision D7). No value is ever templated
+//! into a script.
+
+use ordo_model::Dialect;
+
+/// The separator between the preamble and the step script.
+pub const SEPARATOR: &str = "# --- step script ---";
+
+/// Why a preamble could not be rendered (exit 10 at submit or load).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PreambleError {
+    /// A value contains NUL.
+    #[error("the value of {0} contains NUL")]
+    Nul(String),
+    /// Two names mangle to the same variable.
+    #[error("{0} and {1} both become {2}")]
+    Collision(String, String, String),
+}
+
+/// `name` upper-cased, every character outside `[A-Z0-9]` replaced by `_` (spec section 8.2).
+pub fn mangle(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let u = c.to_ascii_uppercase();
+            if u.is_ascii_uppercase() || u.is_ascii_digit() {
+                u
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `value` as a single-quoted literal of `dialect`. bash and sh: each `'` becomes `'\''`. pwsh:
+/// each of `'` U+2018 U+2019 U+201A U+201B is doubled (V23). NUL is rejected.
+pub fn quote(dialect: Dialect, value: &str) -> Option<String> {
+    if value.contains('\0') {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for c in value.chars() {
+        match (dialect, c) {
+            (Dialect::Bash | Dialect::Sh, '\'') => out.push_str("'\\''"),
+            (Dialect::Pwsh, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') => {
+                out.push(c);
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    Some(out)
+}
+
+/// One assignment: `export NAME='v'` or `$env:NAME = 'v'`.
+fn assign(dialect: Dialect, var: &str, value: &str) -> Option<String> {
+    let q = quote(dialect, value)?;
+    Some(match dialect {
+        Dialect::Bash | Dialect::Sh => format!("export {var}={q}"),
+        Dialect::Pwsh => format!("$env:{var} = {q}"),
+    })
+}
+
+const BASH_HELPERS: &str = r#"ordo__emit() { case "$2" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  case "$3" in (*$'\n'*) printf 'ordo: newline in value of %s\n' "$2" >&2; return 2;; esac
+  case "$2" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  printf '::%s %s %s=%s\n' "$1" "$ORDO_NONCE" "$2" "$3"; }
+ordo_gate() { ordo__emit gate "$1" "$2"; }
+ordo_info() { ordo__emit info "$1" "$2"; }
+ordo_set()  { ordo__emit set  "$1" "$2"; }"#;
+
+const SH_HELPERS: &str = "ordo__emit() { case \"$2\" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\\n' \"$2\" >&2; return 2;; esac
+  case \"$3\" in (*'
+'*) printf 'ordo: newline in value of %s\\n' \"$2\" >&2; return 2;; esac
+  case \"$2\" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\\n' \"$2\" >&2; return 2;; esac
+  printf '::%s %s %s=%s\\n' \"$1\" \"$ORDO_NONCE\" \"$2\" \"$3\"; }
+ordo_gate() { ordo__emit gate \"$1\" \"$2\"; }
+ordo_info() { ordo__emit info \"$1\" \"$2\"; }
+ordo_set()  { ordo__emit set  \"$1\" \"$2\"; }";
+
+const PWSH_HELPERS: &str = r#"function ordo__emit([string]$Kind, [string]$Name, [string]$Value) {
+  if ($Name -cnotmatch '^[a-z][a-z0-9_.]*$') { throw "ordo: bad name $Name" }
+  if ($Value.Contains("`n")) { throw "ordo: newline in value of $Name" }
+  [Console]::Out.WriteLine("::$Kind $env:ORDO_NONCE $Name=$Value")
+}
+function ordo_gate([string]$Name, [string]$Value) { ordo__emit gate $Name $Value }
+function ordo_info([string]$Name, [string]$Value) { ordo__emit info $Name $Value }
+function ordo_set([string]$Name, [string]$Value) { ordo__emit set $Name $Value }"#;
+
+/// The helper functions of `dialect` (spec section 8.3).
+pub fn helpers(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Bash => BASH_HELPERS,
+        Dialect::Sh => SH_HELPERS,
+        Dialect::Pwsh => PWSH_HELPERS,
+    }
+}
+
+/// The per-step values of a preamble.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Values {
+    /// `ORDO_RUN_ID`.
+    pub run_id: String,
+    /// `ORDO_STEP_ID`.
+    pub step_id: String,
+    /// `ORDO_NONCE`.
+    pub nonce: String,
+    /// `ORDO_ARTIFACTS`, when the executor has artifacts.
+    pub artifacts: Option<String>,
+    /// `ORDO_ARTIFACT_<NAME>`: name and path in the executor namespace.
+    pub artifact_paths: Vec<(String, String)>,
+    /// `ORDO_INPUT_<NAME>`.
+    pub inputs: Vec<(String, String)>,
+    /// `ORDO_VAR_<STEP>_<NAME>`: step, name, value.
+    pub vars: Vec<(String, String, String)>,
+}
+
+/// Renders the preamble: assignments, helpers, `init`, separator; each line ends with `\n`.
+pub fn render(
+    dialect: Dialect,
+    values: &Values,
+    init: Option<&str>,
+) -> Result<String, PreambleError> {
+    let mut vars: Vec<(String, String, String)> = vec![
+        ("run id".into(), "ORDO_RUN_ID".into(), values.run_id.clone()),
+        (
+            "step id".into(),
+            "ORDO_STEP_ID".into(),
+            values.step_id.clone(),
+        ),
+        ("nonce".into(), "ORDO_NONCE".into(), values.nonce.clone()),
+    ];
+    if let Some(a) = &values.artifacts {
+        vars.push(("artifacts".into(), "ORDO_ARTIFACTS".into(), a.clone()));
+    }
+    for (name, path) in &values.artifact_paths {
+        let var = format!("ORDO_ARTIFACT_{}", mangle(name));
+        vars.push((format!("artifact {name}"), var, path.clone()));
+    }
+    for (name, value) in &values.inputs {
+        let var = format!("ORDO_INPUT_{}", mangle(name));
+        vars.push((format!("input {name}"), var, value.clone()));
+    }
+    for (step, name, value) in &values.vars {
+        let var = format!("ORDO_VAR_{}_{}", mangle(step), mangle(name));
+        vars.push((format!("variable {step}.{name}"), var, value.clone()));
+    }
+    for (i, (label, var, _)) in vars.iter().enumerate() {
+        if let Some((other, _, _)) = vars[..i].iter().find(|(_, v, _)| v == var) {
+            return Err(PreambleError::Collision(
+                other.clone(),
+                label.clone(),
+                var.clone(),
+            ));
+        }
+    }
+    let mut text = String::new();
+    for (label, var, value) in &vars {
+        let line = assign(dialect, var, value).ok_or_else(|| PreambleError::Nul(label.clone()))?;
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str(helpers(dialect));
+    text.push('\n');
+    if let Some(init) = init {
+        text.push_str(init);
+        if !init.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    text.push_str(SEPARATOR);
+    text.push('\n');
+    Ok(text)
+}
+
+/// The step text: preamble plus script, with a final newline.
+pub fn step_text(preamble: &str, script: &str) -> String {
+    let mut text = String::with_capacity(preamble.len() + script.len() + 1);
+    text.push_str(preamble);
+    text.push_str(script);
+    if !script.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::shells::{self, Shell};
+
+    #[test]
+    fn names_mangle_and_collisions_are_refused() {
+        assert_eq!(mangle("net-1.a_b"), "NET_1_A_B");
+        let values = Values {
+            inputs: vec![("a-b".into(), "1".into()), ("a.b".into(), "2".into())],
+            ..Values::default()
+        };
+        let e = render(Dialect::Bash, &values, None);
+        assert!(matches!(e, Err(PreambleError::Collision(..))));
+    }
+
+    #[test]
+    fn nul_is_refused_and_quotes_are_escaped_per_dialect() {
+        assert_eq!(quote(Dialect::Sh, "a\0b"), None);
+        assert_eq!(quote(Dialect::Bash, "it's").as_deref(), Some("'it'\\''s'"));
+        assert_eq!(
+            quote(Dialect::Pwsh, "a'\u{2019}b").as_deref(),
+            Some("'a''\u{2019}\u{2019}b'")
+        );
+        let values = Values {
+            nonce: "x\0".into(),
+            ..Values::default()
+        };
+        assert_eq!(
+            render(Dialect::Sh, &values, None),
+            Err(PreambleError::Nul("nonce".into()))
+        );
+    }
+
+    #[test]
+    fn the_preamble_has_assignments_helpers_init_and_the_separator_in_order() {
+        let values = Values {
+            run_id: "r-1".into(),
+            step_id: "s".into(),
+            nonce: "n".into(),
+            ..Values::default()
+        };
+        let text = render(Dialect::Bash, &values, Some("echo init")).unwrap_or_default();
+        let at = |needle: &str| text.find(needle).unwrap_or(usize::MAX);
+        assert!(at("export ORDO_RUN_ID='r-1'") < at("ordo__emit()"));
+        assert!(at("ordo__emit()") < at("echo init\n"));
+        assert!(at("echo init\n") < at(SEPARATOR));
+        assert!(text.ends_with(&format!("{SEPARATOR}\n")));
+    }
+
+    /// Runs `script` in `shell` through a temp file and returns its stdout.
+    fn run(shell: Shell, program: &std::path::Path, script: &str) -> Vec<u8> {
+        let dir = std::env::temp_dir().join(format!(
+            "ordo-quote-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let ext = if shell == Shell::Pwsh { "ps1" } else { "sh" };
+        let path = dir.join(format!("t.{ext}"));
+        let mut bytes = script.as_bytes().to_vec();
+        if shell == Shell::Pwsh {
+            bytes.splice(0..0, [0xEF, 0xBB, 0xBF]);
+        }
+        std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{e}"));
+        let mut cmd = Command::new(program);
+        match shell {
+            Shell::Pwsh => cmd.args(["-NoProfile", "-NonInteractive", "-File"]),
+            Shell::Bash => cmd.args(["--noprofile", "--norc"]),
+            Shell::Sh => &mut cmd,
+        };
+        let out = cmd
+            .arg(&path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The value's UTF-8 bytes in hex, printed by the shell itself, so the console's output
+    /// encoding cannot alter the comparison. The script sets its own PATH: Git for Windows'
+    /// `od` and `tr` are in its `usr\bin`, which the caller's PATH need not contain.
+    fn echo_back(shell: Shell, program: &std::path::Path, value: &str) -> String {
+        let (dialect, print) = match shell {
+            Shell::Bash => (
+                Dialect::Bash,
+                "PATH=/usr/bin:/bin:$PATH; printf '%s' \"$V\" | od -An -v -tx1 | tr -d ' \\n'",
+            ),
+            Shell::Sh => (
+                Dialect::Sh,
+                "PATH=/usr/bin:/bin:$PATH; printf '%s' \"$V\" | od -An -v -tx1 | tr -d ' \\n'",
+            ),
+            Shell::Pwsh => (
+                Dialect::Pwsh,
+                "[Console]::Out.Write(([Text.Encoding]::UTF8.GetBytes($env:V) | ForEach-Object { $_.ToString('x2') }) -join '')",
+            ),
+        };
+        let line = assign(dialect, "V", value).unwrap_or_default();
+        let script = format!("{line}\n{print}\n");
+        String::from_utf8_lossy(&run(shell, program, &script))
+            .trim()
+            .to_owned()
+    }
+
+    /// Arbitrary non-NUL values. Git for Windows' bash and sh strip CR from script text, even
+    /// inside single quotes (V27, proposed D21), so CR is left out for them on Windows; the
+    /// escape itself is pinned by `msys_bash_strips_cr_inside_single_quotes`.
+    fn value_strategy(cr: bool) -> impl Strategy<Value = String> {
+        let pieces = prop_oneof![
+            Just("'".to_owned()),
+            Just("\u{2018}\u{2019}\u{201A}\u{201B}".to_owned()),
+            Just("\"$HOME`$(id)\\".to_owned()),
+            Just("\n\r\t ".to_owned()),
+            Just("!*?[]{}~#;&|<>".to_owned()),
+            "[^\u{0}]{0,6}",
+        ];
+        proptest::collection::vec(pieces, 0..6).prop_map(move |v| {
+            let s = v.concat();
+            if cr { s } else { s.replace('\r', "") }
+        })
+    }
+
+    fn round_trips(shell: Shell, cases: u32) {
+        let Some(program) = shells::for_test(shell) else {
+            return;
+        };
+        let config = ProptestConfig {
+            cases,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let cr = !(cfg!(windows) && shell != Shell::Pwsh);
+        let mut runner = proptest::test_runner::TestRunner::new(config);
+        let result = runner.run(&value_strategy(cr), |value| {
+            let got = echo_back(shell, &program, &value);
+            prop_assert_eq!(got, hex(value.as_bytes()), "value {:?}", value);
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{shell:?}: {e}");
+        }
+        std::io::stderr().flush().ok();
+    }
+
+    /// Documents the escape behind V27: on Windows, Git for Windows' bash drops a CR inside a
+    /// single-quoted literal. When D21 encodes CR, this test changes with it.
+    #[cfg(windows)]
+    #[test]
+    fn msys_bash_strips_cr_inside_single_quotes() {
+        let Some(program) = shells::for_test(Shell::Bash) else {
+            return;
+        };
+        assert_eq!(echo_back(Shell::Bash, &program, "a\rb"), "6162");
+    }
+
+    #[test]
+    fn bash_quoting_round_trips() {
+        round_trips(Shell::Bash, 48);
+    }
+
+    #[test]
+    fn sh_quoting_round_trips() {
+        round_trips(Shell::Sh, 48);
+    }
+
+    #[test]
+    fn pwsh_quoting_round_trips() {
+        round_trips(Shell::Pwsh, 24);
+    }
+
+    #[test]
+    fn helpers_emit_contract_lines_and_refuse_bad_names_and_newlines() {
+        for (shell, dialect) in [
+            (Shell::Bash, Dialect::Bash),
+            (Shell::Sh, Dialect::Sh),
+            (Shell::Pwsh, Dialect::Pwsh),
+        ] {
+            let Some(program) = shells::for_test(shell) else {
+                continue;
+            };
+            let values = Values {
+                run_id: "r".into(),
+                step_id: "s".into(),
+                nonce: "abc".into(),
+                ..Values::default()
+            };
+            let preamble = render(dialect, &values, None).unwrap_or_default();
+            let script = match dialect {
+                Dialect::Pwsh => {
+                    "ordo_gate free_b '12 GB'\ntry { ordo_gate Bad 1 } catch { 'refused' }\ntry { ordo_info x \"a`nb\" } catch { 'refused' }\n"
+                }
+                _ => {
+                    "ordo_gate free_b '12 GB'\nordo_gate Bad 1 2>/dev/null || echo refused\nordo_info x 'a\nb' 2>/dev/null || echo refused\n"
+                }
+            };
+            let out = run(shell, &program, &step_text(&preamble, script));
+            let text = String::from_utf8_lossy(&out).replace("\r\n", "\n");
+            assert_eq!(
+                text, "::gate abc free_b=12 GB\nrefused\nrefused\n",
+                "{shell:?}"
+            );
+        }
+    }
+}
