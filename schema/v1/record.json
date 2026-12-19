@@ -345,6 +345,21 @@
         "verified"
       ]
     },
+    "FileEncoding": {
+      "description": "How a hand-off file is encoded (D26).",
+      "oneOf": [
+        {
+          "description": "UTF-8, no byte order mark.",
+          "type": "string",
+          "const": "utf8"
+        },
+        {
+          "description": "UTF-8 after the byte order mark EF BB BF (Windows PowerShell 5.1 reads a file without\nit as ANSI, V32).",
+          "type": "string",
+          "const": "utf8-bom"
+        }
+      ]
+    },
     "GateRecord": {
       "description": "One evaluated gate.",
       "type": "object",
@@ -1034,8 +1049,19 @@
           "description": "The hand-off used.",
           "$ref": "#/$defs/Handoff"
         },
+        "handoff_encoding": {
+          "description": "The hand-off file's encoding (file hand-off, D26).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileEncoding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "handoff_sha256": {
-          "description": "The hand-off file's sha256 (file hand-off).",
+          "description": "The sha256 of the hand-off file's bytes as written, byte order mark included (file\nhand-off).",
           "type": [
             "string",
             "null"

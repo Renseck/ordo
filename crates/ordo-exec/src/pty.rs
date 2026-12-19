@@ -361,6 +361,7 @@ mod tests {
                 dir: console.replace('\\', "/"),
                 console_dir: console,
                 ext: ".sh".into(),
+                encoding: None,
             }),
             run_id: "r-pty".into(),
             step_n: 1,

@@ -145,6 +145,29 @@ pub struct FileHandoff {
     pub console_dir: String,
     /// The hand-off file extension, with its dot.
     pub ext: String,
+    /// The hand-off file's encoding (D26): required for dialect pwsh, `utf8` when absent for
+    /// bash and sh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<FileEncoding>,
+}
+
+/// How a hand-off file is encoded (D26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FileEncoding {
+    /// UTF-8, no byte order mark.
+    #[serde(rename = "utf8")]
+    Utf8,
+    /// UTF-8 after the byte order mark EF BB BF (Windows PowerShell 5.1 reads a file without
+    /// it as ANSI, V32).
+    #[serde(rename = "utf8-bom")]
+    Utf8Bom,
+}
+
+impl FileHandoff {
+    /// The encoding in effect: the configured one, `utf8` when absent.
+    pub fn encoding(&self) -> FileEncoding {
+        self.encoding.unwrap_or(FileEncoding::Utf8)
+    }
 }
 
 /// Artifact roots.

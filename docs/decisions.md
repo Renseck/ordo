@@ -401,3 +401,19 @@ Rejected:
 - Ctrl-C asks, as in line mode: takes Ctrl-C away from interactive programs.
 - No cancel key in passthrough (wait for the timeout): the operator cannot stop a hung interactive step.
 
+## D26 Hand-off file encoding
+
+Decision: `[executors.<name>.file] encoding = "utf8" | "utf8-bom"`. Required when `dialect = "pwsh"` and `handoff =
+"file"` (a load error otherwise, no default); optional for bash and sh, default `utf8`. With `utf8-bom` ordo writes EF
+BB BF before the step text. The re-read compares against mark plus text, the record's `handoff_sha256` is the hash of
+the bytes written, and the record states the encoding (`handoff_encoding`). Spec 8.4; resolves V32.
+
+Rationale: Windows PowerShell 5.1 reads a `.ps1` without a byte order mark as ANSI, so a non-ASCII value or script
+text changes on its way into the step; PowerShell 7 reads UTF-8 either way. Which one an executor runs is the
+project's knowledge, so the project states it, and nothing is guessed.
+
+Rejected:
+
+- A mark for every pwsh file: an implicit default, and bash and sh would execute the mark as text.
+- No Windows PowerShell 5.1 executors: it is the only PowerShell on a stock Windows host.
+

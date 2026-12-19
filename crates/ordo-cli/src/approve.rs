@@ -15,7 +15,7 @@ use ordo_exec::git::{Git, Global, Place, native};
 use ordo_exec::process::{Control, End, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
-use ordo_model::project::{Executor, ReleaseMode, Target};
+use ordo_model::project::{Executor, FileHandoff, Handoff, ReleaseMode, Target};
 use ordo_model::record::{
     Approval, ApprovalLint, Definition, DefinitionSource, ExecutorRecord, GateRecord, GateResult,
     Io, NameValue, ObligationsRecord, PolicyOutcome, RunKind, RunRecord, RunState, StepOutcome,
@@ -722,6 +722,10 @@ fn run_the_step(
         executor: p.name.clone(),
         handoff: p.executor.handoff,
         handoff_sha256: run.handoff_sha256.clone(),
+        handoff_encoding: match p.executor.handoff {
+            Handoff::File => p.executor.file.as_ref().map(FileHandoff::encoding),
+            Handoff::Stdin => None,
+        },
         io,
         text,
         started: Some(started),

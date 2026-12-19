@@ -379,8 +379,11 @@ pub struct StepRecord {
     pub executor: String,
     /// The hand-off used.
     pub handoff: Handoff,
-    /// The hand-off file's sha256 (file hand-off).
+    /// The sha256 of the hand-off file's bytes as written, byte order mark included (file
+    /// hand-off).
     pub handoff_sha256: Option<String>,
+    /// The hand-off file's encoding (file hand-off, D26).
+    pub handoff_encoding: Option<crate::project::FileEncoding>,
     /// The I/O mode.
     pub io: Io,
     /// The step text, preamble plus script (redacted).

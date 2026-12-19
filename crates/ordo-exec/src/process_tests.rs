@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ordo_model::Handoff;
-use ordo_model::project::FileHandoff;
+use ordo_model::project::{FileEncoding, FileHandoff};
 
 use crate::env::child_env;
 use crate::process::{Control, End, StepSpec, run_step, sha256_hex};
@@ -154,6 +154,7 @@ fn file_handoff_writes_hashes_passes_and_removes_the_script() {
         dir: console.replace('\\', "/"),
         console_dir: console,
         ext: ".sh".into(),
+        encoding: None,
     });
     let (run, out, _) = run(&s, &dir.join("step"), &mut Never);
     assert_eq!(run.rc, Some(0));
@@ -211,4 +212,86 @@ fn a_cancel_kills_a_grandchild_of_a_pipe_step() {
         "grandchild {pid} survived the cancel"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file hand-off of `text` through `program` with `args`, encoded as `encoding`.
+fn file_spec(
+    program: &Path,
+    args: &[&str],
+    dir: &Path,
+    text: &str,
+    ext: &str,
+    encoding: Option<FileEncoding>,
+) -> StepSpec {
+    let console = dir.join("handoff").to_string_lossy().into_owned();
+    let mut s = spec(program, args, text);
+    s.handoff = Handoff::File;
+    s.file = Some(FileHandoff {
+        dir: console.replace('\\', "/"),
+        console_dir: console,
+        ext: ext.into(),
+        encoding,
+    });
+    s
+}
+
+#[test]
+fn utf8_bom_writes_the_mark_first_and_hashes_the_bytes_written() {
+    let dir = temp("bom");
+    let text = "echo ok\n";
+    let s = file_spec(
+        Path::new("sh"),
+        &["{script}"],
+        &dir,
+        text,
+        ".sh",
+        Some(FileEncoding::Utf8Bom),
+    );
+    let (guard, _, sha) = crate::process::write_handoff(&s).unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.join("handoff").join("r-test").join("step-1.sh");
+    let on_disk = std::fs::read(&path).unwrap_or_else(|e| panic!("{e}"));
+    let mut written = vec![0xEF, 0xBB, 0xBF];
+    written.extend_from_slice(text.as_bytes());
+    assert_eq!(on_disk, written);
+    assert_eq!(sha, sha256_hex(&written));
+    drop(guard);
+    let plain = file_spec(Path::new("sh"), &["{script}"], &dir, text, ".sh", None);
+    let (guard, _, sha) = crate::process::write_handoff(&plain).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sha, sha256_hex(text.as_bytes()));
+    drop(guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D26, V32: a non-ASCII input value reaches a Windows PowerShell 5.1 step intact with
+/// `utf8-bom`; without the mark 5.1 reads the file as ANSI and the value changes.
+#[cfg(windows)]
+#[test]
+fn a_non_ascii_value_reaches_windows_powershell_intact_with_utf8_bom() {
+    use crate::preamble::{Values, render, step_text};
+    let Some(ps) = shells::for_test(Shell::WindowsPowerShell) else {
+        return;
+    };
+    let values = Values {
+        run_id: "r".into(),
+        step_id: "s".into(),
+        nonce: "n".into(),
+        inputs: vec![("v".into(), "\u{e4}\u{20ac}\u{2713}".into())],
+        ..Values::default()
+    };
+    let preamble =
+        render(ordo_model::Dialect::Pwsh, &values, None).unwrap_or_else(|e| panic!("{e}"));
+    let script = "[Console]::Out.Write(([Text.Encoding]::UTF8.GetBytes($env:ORDO_INPUT_V) | ForEach-Object { $_.ToString('x2') }) -join '')\n";
+    let text = step_text(&preamble, script);
+    let args = ["-NoProfile", "-NonInteractive", "-File", "{script}"];
+    // The output in hex, or None when the step failed (5.1 may not even parse the mangled text).
+    let hex = |encoding| {
+        let dir = temp(&format!("ps51-{encoding:?}"));
+        let s = file_spec(&ps, &args, &dir, &text, ".ps1", Some(encoding));
+        let (run, out, _) = run(&s, &dir.join("step"), &mut Never);
+        let _ = std::fs::remove_dir_all(&dir);
+        (run.rc == Some(0)).then(|| String::from_utf8_lossy(&out).trim().to_owned())
+    };
+    let intact = Some("c3a4e282ace29c93".to_owned());
+    assert_eq!(hex(FileEncoding::Utf8Bom), intact);
+    assert_ne!(hex(FileEncoding::Utf8), intact);
 }

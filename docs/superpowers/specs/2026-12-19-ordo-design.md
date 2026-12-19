@@ -237,6 +237,7 @@ init = '''...'''                   # optional snippet in the executor's dialect,
 dir = '<dir in the executor namespace>'       # per-run subdir <dir>/<run-id>/ holds hand-off files
 console_dir = '<same dir as the console sees it>'
 ext = ".sh"
+encoding = "utf8"                  # "utf8" | "utf8-bom"; required for dialect "pwsh", default "utf8" otherwise (D26)
 
 [executors.<name>.artifacts]       # optional; required by steps that produce or consume artifacts
 root = '<dir in the executor namespace>'      # per-run subdir <root>/<run-id>/
@@ -561,7 +562,11 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 - `file`: ordo creates `<console_dir>/<run-id>/` fresh, writes `<step-n><ext>` from the in-memory copy, re-reads it
   and compares its sha256 with the in-memory copy before spawning (a mismatch fails the step, nothing spawned), passes
   `<dir>/<run-id>/<step-n><ext>` as `{script}`, and removes the file and directory on every exit path, including at
-  crash recovery. The record states the hand-off and the file's hash.
+  crash recovery. The record states the hand-off, the file's encoding and the hash of the bytes written.
+- Encoding (D26): `file.encoding` is `utf8` (the step text's UTF-8 bytes) or `utf8-bom` (EF BB BF, then those bytes).
+  Windows PowerShell 5.1 reads a file without the mark as ANSI (V32), so a pwsh file hand-off must name its encoding:
+  a missing `encoding` there is a load error, with no default. The re-read compares against the bytes written, mark
+  included, and `handoff_sha256` is their hash.
 - Writing and reading hand-off files through a console path into a WSL distro (`\\wsl.localhost\...`) works: the
   file re-reads and hashes identically on both sides, runs, and is removable (V6).
 

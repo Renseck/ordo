@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use ordo_model::Handoff;
-use ordo_model::project::FileHandoff;
+use ordo_model::project::{FileEncoding, FileHandoff};
 use sha2::{Digest, Sha256};
 
 use crate::kill::Tree;
@@ -123,8 +123,13 @@ fn join_ns(dir: &str, parts: &[&str]) -> String {
     out
 }
 
-/// Writes the hand-off file from memory, re-reads and compares its sha256; returns the guard,
-/// the `{script}` path in the executor namespace and the hash.
+/// The UTF-8 byte order mark (D26).
+const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// Writes the step text to its hand-off file, after a byte order mark when the executor's
+/// encoding is `utf8-bom` (D26), and reads it back: the bytes on disk must be the bytes written.
+/// Returns the directory guard, the script path in the executor's namespace, and the sha256 of
+/// the bytes written.
 pub(crate) fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, String), String> {
     let file = spec
         .file
@@ -135,9 +140,13 @@ pub(crate) fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, Stri
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let guard = HandoffDir(dir.clone());
     let path = dir.join(&name);
-    let bytes = spec.text.as_bytes();
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let written = sha256_hex(bytes);
+    let mut bytes = Vec::with_capacity(spec.text.len() + 3);
+    if file.encoding() == FileEncoding::Utf8Bom {
+        bytes.extend_from_slice(&BOM);
+    }
+    bytes.extend_from_slice(spec.text.as_bytes());
+    std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let written = sha256_hex(&bytes);
     let reread = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if sha256_hex(&reread) != written {
         return Err(format!(

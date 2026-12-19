@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ordo_model::project::{Executor, Handoff, LintSeverity, ProjectConfig, Target};
+use ordo_model::project::{Dialect, Executor, Handoff, LintSeverity, ProjectConfig, Target};
 use ordo_model::record::ApprovalLint;
 use ordo_model::submission::Submission;
 use ordo_store::locks::{pattern_matches, valid_name};
@@ -82,6 +82,12 @@ fn executor_errors(name: &str, e: &Executor, allowed: &[String], errors: &mut Ve
             errors.push(format!("{what}: [file] is only for handoff = \"file\""));
         }
         _ => {}
+    }
+    let pwsh_file = e.dialect == Dialect::Pwsh && e.handoff == Handoff::File;
+    if pwsh_file && e.file.as_ref().is_some_and(|f| f.encoding.is_none()) {
+        errors.push(format!(
+            "{what}: a pwsh file hand-off needs file.encoding (\"utf8\" or \"utf8-bom\")"
+        ));
     }
     if e.handoff == Handoff::Stdin && e.args.iter().any(|a| a.contains("{script}")) {
         errors.push(format!("{what}: {{script}} is only for handoff = \"file\""));
@@ -283,6 +289,8 @@ pub fn lints(p: &ProjectConfig, script: &str) -> Vec<ApprovalLint> {
 
 #[cfg(test)]
 mod tests {
+    use ordo_model::project::FileEncoding;
+
     use super::*;
 
     const PROJECT: &str = r#"
@@ -362,6 +370,24 @@ default = "required"
         let errors = check_project(&p);
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors.iter().all(|e| e.starts_with("executors.box")));
+    }
+
+    #[test]
+    fn a_pwsh_file_handoff_needs_an_encoding() {
+        let mut p = project();
+        if let Some(e) = p.executors.get_mut("box") {
+            e.dialect = Dialect::Pwsh;
+        }
+        let errors = check_project(&p);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("file.encoding"), "{errors:?}");
+        if let Some(f) = p.executors.get_mut("box").and_then(|e| e.file.as_mut()) {
+            f.encoding = Some(FileEncoding::Utf8Bom);
+        }
+        assert!(check_project(&p).is_empty());
+        let sh = project();
+        let file = sh.executors.get("box").and_then(|e| e.file.as_ref());
+        assert_eq!(file.map(|f| f.encoding()), Some(FileEncoding::Utf8));
     }
 
     #[test]
