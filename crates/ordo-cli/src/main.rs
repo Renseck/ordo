@@ -20,7 +20,7 @@ use exit::{CmdResult, Exit, Fail};
 /// ordo: local pipelines and approved blocks. Agents submit and read; the human approves and
 /// runs.
 #[derive(Parser)]
-#[command(name = "ordo", version, about)]
+#[command(name = "ordo", version, about, disable_help_subcommand = true)]
 struct Cli {
     /// The definitions tree (the directory holding .ordo/project.toml); default: the first one
     /// at or above the current directory.
@@ -153,6 +153,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Help on a topic: exit-codes, or a command's help with `ordo <command> --help`.
+    #[command(after_help = "Agent: safe")]
+    Help {
+        /// The topic: exit-codes.
+        topic: Option<String>,
+    },
     /// Take a queued submission, show it, and run it here once the human types its hash.
     #[command(after_help = "Agent: interactive")]
     Approve {
@@ -204,6 +210,7 @@ fn main() -> ExitCode {
             tail,
         } => read::log(project, &id, step, &stream, raw, tail),
         Command::Doctor { json } => read::doctor(project, json),
+        Command::Help { topic } => help(topic.as_deref()),
         Command::Approve { id } => approve::approve(project, id.as_deref()),
         Command::Release { run } => approve::release(project, &run),
         Command::Prune => approve::prune(project),
@@ -213,6 +220,28 @@ fn main() -> ExitCode {
         Err(fail) => {
             eprintln!("ordo: {}", fail.message);
             fail.exit.into()
+        }
+    }
+}
+
+/// `ordo help [exit-codes]`.
+fn help(topic: Option<&str>) -> CmdResult {
+    match topic {
+        Some("exit-codes") => {
+            for (exit, meaning) in Exit::TABLE {
+                println!("{:>3}  {meaning}", exit.code());
+            }
+            println!("Gaps (7, 9, 15-69, 71 and up) are reserved; codes are never reused.");
+            Ok(Exit::Ok)
+        }
+        Some(other) => Err(Fail::new(
+            Exit::Usage,
+            format!("no help topic {other:?}; topics: exit-codes; commands: ordo <command> --help"),
+        )),
+        None => {
+            use clap::CommandFactory;
+            let _ = Cli::command().print_long_help();
+            Ok(Exit::Ok)
         }
     }
 }
