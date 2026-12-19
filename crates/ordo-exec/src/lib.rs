@@ -1,7 +1,9 @@
 //! ordo-exec: executors, the preamble and quoting, spawning, streaming, the normaliser and
 //! redaction, the kill-tree and the hardened git module (spec sections 6.3, 8, 9).
 
+pub mod dirty;
 pub mod env;
+pub mod git;
 mod kill;
 pub mod normalise;
 pub mod preamble;
@@ -29,6 +31,14 @@ pub fn take_interrupt() -> bool {
 /// Ends ordo with `code` the way an interrupt does: every step's tree is killed first.
 pub fn end_now(code: i32) -> ! {
     kill::end_now(code)
+}
+
+/// A suffix unique within this process, for private temporary files.
+pub(crate) fn random_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("{}-{n}", std::process::id())
 }
 
 #[cfg(test)]

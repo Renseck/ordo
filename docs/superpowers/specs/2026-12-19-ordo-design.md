@@ -630,10 +630,12 @@ Every git invocation by ordo goes through one function that builds the argv and 
   `GIT_CONFIG_GLOBAL`, not by relying on HOME (on Windows git derives a home from `USERPROFILE`). System config
   matters: Git for Windows sets `core.autocrlf` there;
 - commands: `rev-parse HEAD`, `cat-file blob <ref>:<path>`, `ls-tree -r <ref> .ordo`,
-  `diff --quiet --no-ext-diff --no-textconv --ignore-submodules=all HEAD --` on a private copy of the index (dirty,
-  tracked),
-  `ls-files --others --exclude-standard -z` (dirty, untracked), `config --show-origin --show-scope --get-regexp
-  '^filter\.'` at every level, and `check-attr -z filter --stdin` over tracked paths (filter detection);
+  `diff --name-only -z --no-ext-diff --no-textconv --ignore-submodules=all HEAD --` on a private copy of the index
+  (dirty, tracked; names, so `dirty_ignore` applies), `ls-files --others --exclude-standard -z --full-name` (dirty,
+  untracked), `config --show-scope --null --get-regexp '^filter\.'` at every level, and `check-attr -z --stdin filter`
+  over `ls-files -z --full-name` (filter detection). Paths are repo-relative. In an executor namespace
+  `core.hooksPath` is `/dev/null`, and the index copy is made with `mktemp` and `cp` and removed with `rm`, each a
+  fixed argv through `argv_prefix`;
 - the git module never invokes `status`, `update-index` or any command that writes the index or the working tree;
 - residual risk: ordo runs the git binary named by the executor (`git`) or found on PATH.
 

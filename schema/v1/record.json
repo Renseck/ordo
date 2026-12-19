@@ -1294,6 +1294,13 @@
             "type": "string"
           }
         },
+        "error": {
+          "description": "git's message (or ordo's) when the dirty check failed or refused a filter (D16).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "executor": {
           "description": "The executor.",
           "type": "string"

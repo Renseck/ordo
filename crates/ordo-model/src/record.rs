@@ -192,6 +192,8 @@ pub struct TreeRecord {
     pub global_config: bool,
     /// The policy outcome; `None` when not checked.
     pub policy: Option<PolicyOutcome>,
+    /// git's message (or ordo's) when the dirty check failed or refused a filter (D16).
+    pub error: Option<String>,
 }
 
 /// A lint shown at approval.
