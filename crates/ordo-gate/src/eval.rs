@@ -44,12 +44,21 @@ pub struct StepEval {
     /// A `::set` value that cannot be passed on: `value-has-cr` (D21) or `value-has-nul`, with
     /// the variable's name. It fails the step.
     pub bad_value: Option<(&'static str, String)>,
+    /// Pipelines (D38): a declared name missing (`set-missing`) or set more than once
+    /// (`set-duplicate`), with the name. It fails the step.
+    pub set_failure: Option<(&'static str, String)>,
+    /// The values exported to later steps: blocks, every `::set` value (P0); pipelines, the
+    /// declared names set exactly once (D38).
+    pub exported: Vec<(String, String)>,
 }
 
 impl StepEval {
     /// Whether the step passed: rc matched and every gate passed.
     pub fn passed(&self) -> bool {
-        self.rc_ok && self.bad_value.is_none() && self.gates.iter().all(GateOutcome::passed)
+        self.rc_ok
+            && self.bad_value.is_none()
+            && self.set_failure.is_none()
+            && self.gates.iter().all(GateOutcome::passed)
     }
 }
 
@@ -78,13 +87,27 @@ impl Resolve for SelfScope<'_> {
     }
 }
 
-/// Evaluates a step: `rc` is `None` when the process was killed or never ran.
+/// Evaluates a block's step: `rc` is `None` when the process was killed or never ran. Every
+/// `::set` line is a var (P0, spec 7.3).
 pub fn evaluate(
     gates: &[GateSpec],
     rc_expected: i32,
     rc: Option<i32>,
     parsed: &Parsed,
     outer: &dyn Resolve,
+) -> StepEval {
+    evaluate_step(gates, rc_expected, rc, parsed, outer, None)
+}
+
+/// Evaluates a step. `sets` is a pipeline step's declared names (D38): each must be set exactly
+/// once; an undeclared `::set` is a warning, recorded but not exported. `None` is a block.
+pub fn evaluate_step(
+    gates: &[GateSpec],
+    rc_expected: i32,
+    rc: Option<i32>,
+    parsed: &Parsed,
+    outer: &dyn Resolve,
+    sets: Option<&[String]>,
 ) -> StepEval {
     let scope = SelfScope { parsed, outer };
     let outcomes = gates
@@ -111,6 +134,37 @@ pub fn evaluate(
         };
         Some((code, name.clone()))
     });
+    let mut set_failure = None;
+    let exported = match sets {
+        None => vars.clone(),
+        Some(declared) => {
+            for (name, _) in &vars {
+                if !declared.iter().any(|d| d == name) {
+                    warnings.push(("undeclared-set".into(), format!("::set {name}")));
+                }
+            }
+            let mut exported = Vec::new();
+            for name in declared {
+                match parsed.values(Kind::Set, name).as_slice() {
+                    [(v, _)] => exported.push((name.clone(), (*v).to_owned())),
+                    [] => {
+                        set_failure.get_or_insert(("set-missing", name.clone()));
+                    }
+                    _ => {
+                        set_failure.get_or_insert(("set-duplicate", name.clone()));
+                    }
+                }
+            }
+            exported
+        }
+    };
+    // A value with CR or NUL fails its own step and is never exported (D28, D67).
+    let (exported, refused): (Vec<_>, Vec<_>) = exported
+        .into_iter()
+        .partition(|(_, v)| !v.contains('\r') && !v.contains('\0'));
+    for (name, _) in refused {
+        warnings.push(("var-not-exported".into(), format!("::set {name}")));
+    }
     StepEval {
         rc_ok: rc == Some(rc_expected),
         gates: outcomes,
@@ -118,6 +172,8 @@ pub fn evaluate(
         vars,
         warnings,
         bad_value,
+        set_failure,
+        exported,
     }
 }
 
@@ -154,6 +210,36 @@ mod tests {
     use super::*;
     use crate::contract::parse;
 
+    #[test]
+    fn declared_sets_must_occur_once_and_undeclared_ones_are_not_exported() {
+        let lines: Vec<String> = ["::set n a=1", "::set n b=2", "::set n b=3", "::set n x=9"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let parsed = parse(&lines, "n");
+        let declared = vec!["a".to_owned()];
+        let e = evaluate_step(&[], 0, Some(0), &parsed, &Outer, Some(&declared));
+        assert_eq!(e.exported, [("a".to_owned(), "1".to_owned())]);
+        assert!(e.set_failure.is_none());
+        let undeclared: Vec<&str> = e
+            .warnings
+            .iter()
+            .filter(|w| w.0 == "undeclared-set")
+            .map(|w| w.1.as_str())
+            .collect();
+        assert_eq!(undeclared, ["::set b", "::set b", "::set x"]);
+        let two = vec!["b".to_owned()];
+        let e = evaluate_step(&[], 0, Some(0), &parsed, &Outer, Some(&two));
+        assert_eq!(e.set_failure, Some(("set-duplicate", "b".to_owned())));
+        assert!(!e.passed());
+        let none = vec!["c".to_owned()];
+        let e = evaluate_step(&[], 0, Some(0), &parsed, &Outer, Some(&none));
+        assert_eq!(e.set_failure, Some(("set-missing", "c".to_owned())));
+        let block = evaluate(&[], 0, Some(0), &parsed, &Outer);
+        assert_eq!(block.exported.len(), 4);
+        assert!(block.set_failure.is_none());
+    }
+
     struct Outer;
 
     impl Resolve for Outer {
@@ -184,6 +270,24 @@ mod tests {
         assert_eq!(nul.bad_value, Some(("value-has-nul", "w".to_owned())));
         let fine = eval(&["::set n v=a b"], &[], Some(0));
         assert!(fine.bad_value.is_none() && fine.passed());
+    }
+
+    #[test]
+    fn a_set_value_with_cr_or_nul_is_never_exported() {
+        let lines: Vec<String> = ["::set n v=a\rb", "::set n w=ok"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let parsed = parse(&lines, "n");
+        let declared = vec!["v".to_owned(), "w".to_owned()];
+        let e = evaluate_step(&[], 0, Some(0), &parsed, &Outer, Some(&declared));
+        assert_eq!(e.exported, [("w".to_owned(), "ok".to_owned())]);
+        assert!(
+            e.warnings
+                .iter()
+                .any(|w| w == &("var-not-exported".to_owned(), "::set v".to_owned()))
+        );
+        assert!(!e.passed());
     }
 
     #[test]

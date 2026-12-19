@@ -4,6 +4,7 @@
 pub mod compare;
 pub mod contract;
 pub mod eval;
+pub mod refs;
 
 use ordo_model::GateSpec;
 
