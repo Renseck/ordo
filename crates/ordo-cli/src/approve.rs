@@ -13,21 +13,39 @@ use ordo_store::ProjectStore;
 use ordo_store::locks::ConsoleLock;
 use serde_json::{Value, json};
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use ordo_config::inputs::{check_given, discover, parse_pair, validate};
+use ordo_model::pipeline::{InputType, InputValue, Pipeline};
+
 use crate::ctx::{self, Project, Source};
 use crate::driver::{
     Prepared, created_fields, execute, internal, prepare, print_gates, redact_rules,
 };
 use crate::exit::{CmdResult, Exit, Fail};
+use crate::pipeline::{self, Origin};
+use crate::prun;
 use crate::runs::{self, event, now};
 use crate::term::{self, Line, Term};
 use crate::trees::{print_trees, tree_kind};
 
-/// `ordo approve [<sub-id>]`.
-pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
+/// The operator client's session: the project, the store, `console.lock`, the outer job's
+/// result (D27) and the terminal, after crash recovery.
+struct Session {
+    project: Project,
+    store: ProjectStore,
+    _console: ConsoleLock,
+    outer: Result<(), String>,
+    term: Term,
+}
+
+fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> {
     if term::agent_context() {
         return Err(Fail::new(
             Exit::AgentContext,
-            "approve is an operator command: run it in your own terminal (not through an agent)",
+            format!(
+                "{what} is an operator command: run it in your own terminal (not through an agent)"
+            ),
         ));
     }
     let project = ctx::load_project(flag)?;
@@ -39,7 +57,7 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
         ));
     }
     let store = state.store;
-    let Some(_console) = ConsoleLock::try_acquire(store.dir()).map_err(internal("console.lock"))?
+    let Some(console) = ConsoleLock::try_acquire(store.dir()).map_err(internal("console.lock"))?
     else {
         return Err(Fail::new(
             Exit::State,
@@ -47,26 +65,338 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
         ));
     };
     ordo_exec::install_interrupts();
-    // D27: without the outer job, tty blocks are refused when taken; pipe steps are safe
+    // D27: without the outer job, tty steps are refused when taken; pipe steps are safe
     // through the suspended spawn.
     let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
         eprintln!("ordo: {line}");
     }
-    let mut term = Term::start();
-    let Some(id) = choose(&store, sub, &mut term)? else {
+    Ok(Session {
+        project,
+        store,
+        _console: console,
+        outer,
+        term: Term::start(),
+    })
+}
+
+/// `ordo approve [<sub-id>]`.
+pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
+    let mut s = session(flag, "approve")?;
+    let Some(id) = choose(&s.store, sub, &mut s.term)? else {
         return Ok(Exit::Ok);
     };
     ordo_exec::ignore_interrupts(true);
-    let bytes = store.take(&id).map_err(|_| {
+    let bytes = s.store.take(&id).map_err(|_| {
         Fail::new(
             Exit::NotFound,
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
-    let result = take_and_run(&project, &store, &id, &bytes, &outer, &mut term);
+    // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        let created = json!({ "submission": id, "submission_sha256": sha256_hex(&bytes) });
+        let config = &s.project.config;
+        let run = refuse(
+            &s.store,
+            config,
+            Some(&id),
+            created,
+            RunState::Rejected,
+            runs::INVALID,
+        )?;
+        ordo_exec::ignore_interrupts(false);
+        return Err(Fail::new(
+            Exit::Invalid,
+            format!(
+                "{id} ({run}): {}: the submission is not valid UTF-8",
+                runs::INVALID
+            ),
+        ));
+    };
+    let result = if ordo_config::submission_kind(text).as_deref() == Some("start") {
+        take_start(&mut s.op(), &id, &bytes)
+    } else {
+        take_and_run(&s.project, &s.store, &id, &bytes, &s.outer, &mut s.term)
+    };
     ordo_exec::ignore_interrupts(false);
     result
+}
+
+/// `ordo start <pipeline> [--input k=v...]` (D35): the operator starts a pipeline; missing
+/// inputs are asked for, then the approval document is shown like `approve`.
+pub fn start(flag: Option<&std::path::Path>, id: &str, pairs: &[String]) -> CmdResult {
+    let mut s = session(flag, "start")?;
+    let invalid = |m: String| Fail::new(Exit::Invalid, m);
+    let loaded = s
+        .project
+        .defs
+        .pipelines
+        .get(id)
+        .ok_or_else(|| Fail::new(Exit::NotFound, format!("pipeline {id} is not defined")))?;
+    let mut given = BTreeMap::new();
+    for pair in pairs {
+        let (k, v) = parse_pair(pair).map_err(invalid)?;
+        if given.insert(k.clone(), InputValue::Text(v)).is_some() {
+            return Err(invalid(format!("--input {k} is given twice")));
+        }
+    }
+    let tree = ctx::definitions_tree(&s.project)?;
+    let choices = discover(&loaded.pipeline, tree.as_ref()).map_err(invalid)?;
+    let given =
+        check_given(&loaded.pipeline, &given, &choices).map_err(|e| invalid(e.join("; ")))?;
+    ordo_exec::ignore_interrupts(true);
+    let result = start_with(
+        &mut s.op(),
+        id,
+        given,
+        BTreeSet::new(),
+        &choices,
+        Origin::Start,
+    );
+    ordo_exec::ignore_interrupts(false);
+    result
+}
+
+/// What a taken run needs of the session.
+struct Op<'a> {
+    project: &'a Project,
+    store: &'a ProjectStore,
+    outer: &'a Result<(), String>,
+    term: &'a mut Term,
+}
+
+impl Session {
+    fn op(&mut self) -> Op<'_> {
+        Op {
+            project: &self.project,
+            store: &self.store,
+            outer: &self.outer,
+            term: &mut self.term,
+        }
+    }
+}
+
+fn start_with(
+    s: &mut Op,
+    id: &str,
+    given: BTreeMap<String, String>,
+    fixed: BTreeSet<String>,
+    choices: &BTreeMap<String, Vec<String>>,
+    origin: Origin,
+) -> CmdResult {
+    let (project, store) = (s.project, s.store);
+    let term = &mut *s.term;
+    let config = &project.config;
+    let sub = match &origin {
+        Origin::Request { sub, .. } => Some(sub.clone()),
+        Origin::Start => None,
+    };
+    let created = json!({ "submission": sub, "kind": "pipeline", "pipeline": id });
+    let pipeline = &project.defs.pipelines[id].pipeline;
+    let Some(inputs) = ask_inputs(pipeline, given, choices, term) else {
+        let run = refuse(
+            store,
+            config,
+            sub.as_deref(),
+            created,
+            RunState::Rejected,
+            "declined",
+        )?;
+        println!("declined: {run}");
+        return Ok(Exit::Rejected);
+    };
+    let tty = pipeline
+        .stages
+        .iter()
+        .flat_map(|st| &st.steps)
+        .chain(&pipeline.finally)
+        .filter_map(|st| st.as_run())
+        .any(|r| r.tty);
+    if let Some(message) = tty_refusal(tty, s.outer) {
+        let run = refuse(
+            store,
+            config,
+            sub.as_deref(),
+            created,
+            RunState::Rejected,
+            runs::NO_OUTER_JOB,
+        )?;
+        return Err(Fail::new(
+            Exit::State,
+            format!("{id} ({run}): {}: {message}", runs::NO_OUTER_JOB),
+        ));
+    }
+    if let Err(fail) = redact_rules(config) {
+        let run = refuse(
+            store,
+            config,
+            sub.as_deref(),
+            created,
+            RunState::Rejected,
+            runs::INVALID,
+        )?;
+        return Err(Fail::new(
+            fail.exit,
+            format!("{id} ({run}): {}", fail.message),
+        ));
+    }
+    let prepared = match pipeline::prepare(project, store, id, inputs, fixed, origin) {
+        Ok(p) => p,
+        Err(r) => {
+            let run = refuse(
+                store,
+                config,
+                sub.as_deref(),
+                created,
+                RunState::Rejected,
+                &r.reason,
+            )?;
+            return Err(Fail::new(
+                r.exit,
+                format!("{id} ({run}): {}: {}", r.reason, r.message),
+            ));
+        }
+    };
+    pipeline::show(&prepared, project);
+    if !ask_hash(term, &prepared.doc_sha256) {
+        let created = prun::created_fields(&prepared);
+        let run = refuse(
+            store,
+            config,
+            sub.as_deref(),
+            created,
+            RunState::Rejected,
+            "declined",
+        )?;
+        println!("declined: {run}");
+        return Ok(Exit::Rejected);
+    }
+    prun::execute(project, store, &prepared, term)
+}
+
+/// Asks for the first 8 hex digits of `sha`; `false` when the human declines.
+fn ask_hash(term: &mut Term, sha: &str) -> bool {
+    let prompt = "approve: type the first 8 hex digits of the document sha256, or n to decline: ";
+    loop {
+        match term.ask(prompt) {
+            Line::Text(t) if t.trim() == &sha[..8] => return true,
+            Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
+                println!("that is not the document's hash");
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The input form (D35): asks for each input not given, in name order, until the value is
+/// valid; `None` when the human quits (empty line at a choice, Ctrl-C or end of input).
+fn ask_inputs(
+    pipeline: &Pipeline,
+    mut values: BTreeMap<String, String>,
+    choices: &BTreeMap<String, Vec<String>>,
+    term: &mut Term,
+) -> Option<BTreeMap<String, String>> {
+    let missing: Vec<String> = ordo_config::inputs::missing(pipeline, &values)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for name in missing {
+        let spec = pipeline.inputs.get(&name)?;
+        let known = choices.get(&name).map(Vec::as_slice);
+        let value = ask_input(&name, spec, known, term)?;
+        values.insert(name, value);
+    }
+    Some(values)
+}
+
+fn ask_input(
+    name: &str,
+    spec: &ordo_model::pipeline::InputSpec,
+    known: Option<&[String]>,
+    term: &mut Term,
+) -> Option<String> {
+    for (i, c) in known.unwrap_or_default().iter().enumerate() {
+        println!("{:>3}  {c}", i + 1);
+    }
+    let hint = match spec.input_type {
+        InputType::Choice => "number".to_owned(),
+        InputType::Bool => "true or false".to_owned(),
+        InputType::Int => "an integer".to_owned(),
+        InputType::String => format!("matching {}", spec.pattern.as_deref().unwrap_or_default()),
+    };
+    loop {
+        let Line::Text(t) = term.ask(&format!("input {name} ({hint}; empty to quit): ")) else {
+            return None;
+        };
+        let t = t.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let picked = match (spec.input_type, known) {
+            (InputType::Choice, Some(k)) => t
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| k.get(n.wrapping_sub(1)))
+                .cloned()
+                .unwrap_or_else(|| t.to_owned()),
+            _ => t.to_owned(),
+        };
+        match validate(name, spec, &InputValue::Text(picked), known) {
+            Ok(v) => return Some(v),
+            Err(e) => println!("{e}"),
+        }
+    }
+}
+
+/// A queued start request, taken (section 7.4): checked again against the definitions as they
+/// are now; a request that no longer fits ends `rejected`, reason `invalid`, exit 10.
+fn take_start(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
+    let (project, store) = (s.project, s.store);
+    let config = &project.config;
+    let sha256 = sha256_hex(bytes);
+    let checked = std::str::from_utf8(bytes)
+        .map_err(|_| "the request is not valid UTF-8".to_owned())
+        .and_then(|t| ordo_config::start_from_json(t).map_err(|e| e.to_string()))
+        .and_then(|r| {
+            let loaded = project
+                .defs
+                .pipelines
+                .get(&r.pipeline)
+                .ok_or_else(|| format!("pipeline {} is not defined", r.pipeline))?;
+            let tree = ctx::definitions_tree(project).map_err(|f| f.message)?;
+            let choices = discover(&loaded.pipeline, tree.as_ref())?;
+            let given =
+                check_given(&loaded.pipeline, &r.inputs, &choices).map_err(|e| e.join("; "))?;
+            Ok((r, choices, given))
+        });
+    let (request, choices, given) = match checked {
+        Ok(c) => c,
+        Err(message) => {
+            let created =
+                json!({ "submission": sub, "kind": "pipeline", "submission_sha256": sha256 });
+            let run = refuse(
+                store,
+                config,
+                Some(sub),
+                created,
+                RunState::Rejected,
+                runs::INVALID,
+            )?;
+            return Err(Fail::new(
+                Exit::Invalid,
+                format!("{sub} ({run}): {}: {message}", runs::INVALID),
+            ));
+        }
+    };
+    let fixed = given.keys().cloned().collect();
+    let origin = Origin::Request {
+        sub: sub.to_owned(),
+        sha256,
+        context: request.context.clone(),
+        submitted_by: request.submitted_by.clone(),
+    };
+    start_with(s, &request.pipeline, given, fixed, &choices, origin)
 }
 
 fn choose(
@@ -115,7 +445,7 @@ fn choose(
 fn refuse(
     store: &ProjectStore,
     config: &ProjectConfig,
-    sub: &str,
+    sub: Option<&str>,
     created: Value,
     state: RunState,
     reason: &str,
@@ -128,7 +458,9 @@ fn refuse(
     store
         .append_event(&run, &created)
         .map_err(internal("journal"))?;
-    let _ = store.finish_take(sub);
+    if let Some(sub) = sub {
+        let _ = store.finish_take(sub);
+    }
     let ended = json!({ "state": runs::state_name(state), "reason": reason });
     store
         .append_event(&run, &event("ended", start, ended))
@@ -147,15 +479,23 @@ fn take_and_run(
     term: &mut Term,
 ) -> CmdResult {
     let config = &project.config;
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    let checked = ordo_config::submission_from_json(&text)
-        .map_err(|e| (Exit::Invalid, runs::INVALID.to_owned(), e.to_string()))
+    let checked = std::str::from_utf8(bytes)
+        .map_err(|_| "the submission is not valid UTF-8".to_owned())
+        .and_then(|t| ordo_config::submission_from_json(t).map_err(|e| e.to_string()))
+        .map_err(|e| (Exit::Invalid, runs::INVALID.to_owned(), e))
         .and_then(|b| check_block(config, &b).map(|()| b).map_err(take_refusal));
     let block = match checked {
         Ok(b) => b,
         Err((exit, reason, message)) => {
             let created = json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
-            let run = refuse(store, config, sub, created, RunState::Rejected, &reason)?;
+            let run = refuse(
+                store,
+                config,
+                Some(sub),
+                created,
+                RunState::Rejected,
+                &reason,
+            )?;
             return Err(Fail::new(
                 exit,
                 format!("{sub} ({run}): {reason}: {message}"),
@@ -168,7 +508,7 @@ fn take_and_run(
         let run = refuse(
             store,
             config,
-            sub,
+            Some(sub),
             created,
             RunState::Rejected,
             runs::INVALID,
@@ -184,7 +524,7 @@ fn take_and_run(
         let run = refuse(
             store,
             config,
-            sub,
+            Some(sub),
             created,
             RunState::Rejected,
             runs::NO_OUTER_JOB,
@@ -205,7 +545,7 @@ fn take_and_run(
         let run = refuse(
             store,
             config,
-            sub,
+            Some(sub),
             created_fields(&prepared, sub),
             RunState::Rejected,
             &reason,
@@ -224,7 +564,14 @@ fn take_and_run(
             }
             _ => {
                 let created = created_fields(&prepared, sub);
-                let run = refuse(store, config, sub, created, RunState::Rejected, "declined")?;
+                let run = refuse(
+                    store,
+                    config,
+                    Some(sub),
+                    created,
+                    RunState::Rejected,
+                    "declined",
+                )?;
                 println!("declined: {run}");
                 return Ok(Exit::Rejected);
             }

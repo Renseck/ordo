@@ -1,0 +1,739 @@
+//! The pipeline run driver (spec 11; D28-D31, D38, D46, D48): drives the general engine through
+//! a pipeline run the human approved. Pipeline locks for the whole run, step and executor locks
+//! per step; the tree re-check with HEAD equality before every run step; each step's text is its
+//! approved template with the nonce and earlier steps' `::set` values filled in; approve steps,
+//! waivers and finally offers ask the human in this terminal. Only the operator client calls it,
+//! after the human approved (hard rule 3).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
+
+use ordo_engine::{Action, Cause, FinallyPlan, Input, Plan, Planned, Run};
+use ordo_exec::template::Fill;
+use ordo_gate::refs::{RunRefs, StepValues};
+use ordo_model::record::{
+    Approval, Definition, DefinitionSource, ExecutorRecord, GateResult, Io, ObligationsRecord,
+    RunKind, RunRecord, RunState, StepOutcome, StepRecord, StepType, Warning,
+};
+use ordo_store::ProjectStore;
+use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
+use serde_json::{Value, json};
+
+use crate::ctx::{Project, Source};
+use crate::driver::{
+    Job, Ran, ask_waivers, engine_fail, internal, print_gates, run_job, step_timeout, unspawned,
+    wait_for_locks,
+};
+use crate::exit::{CmdResult, Exit, Fail};
+use crate::pipeline::{
+    Kind, OUTPUT_CHANGED, Origin, PPrepared, PStep, output_changed, show_step_document,
+    step_document, stored_output,
+};
+use crate::runs::{self, event, exit_for, now};
+use crate::term::{self, Line, Term};
+
+/// The `created` event's fields of a pipeline run.
+pub fn created_fields(p: &PPrepared) -> Value {
+    let (sub, sha, by, context) = match &p.origin {
+        Origin::Start => (None, None, None, None),
+        Origin::Request {
+            sub,
+            sha256,
+            submitted_by,
+            context,
+        } => (
+            Some(sub),
+            Some(sha256),
+            submitted_by.as_ref(),
+            context.as_ref(),
+        ),
+    };
+    json!({
+        "submission": sub, "kind": "pipeline", "pipeline": p.pipeline.id, "title": p.title,
+        "submission_sha256": sha, "submitted_by": by, "context": context,
+        "release_required": p.release_required,
+    })
+}
+
+/// The locks a step takes for itself: its own and its executor's, minus what the run holds (D48).
+fn step_own_locks(p: &PPrepared, s: &PStep) -> Vec<String> {
+    let Some(r) = s.run() else {
+        return Vec::new();
+    };
+    let executor = p
+        .executors
+        .get(&r.step.executor)
+        .map(|e| e.executor.locks.as_slice())
+        .unwrap_or_default();
+    own_locks(&p.run_locks, &r.locks, executor)
+}
+
+fn plan(p: &PPrepared) -> Plan {
+    let main = p.steps[..p.main]
+        .iter()
+        .map(|s| match s.kind {
+            Kind::Approve(_) => Planned::Approve,
+            Kind::Run(_) => Planned::Run {
+                step_locks: !step_own_locks(p, s).is_empty(),
+            },
+        })
+        .collect();
+    let finally = p.steps[p.main..]
+        .iter()
+        .map(|s| FinallyPlan {
+            always: s.finally == Some(ordo_model::pipeline::FinallyWhen::Always),
+            step_locks: !step_own_locks(p, s).is_empty(),
+        })
+        .collect();
+    Plan { main, finally }
+}
+
+/// What the run's steps left so far, by global index.
+struct Done {
+    ran: Vec<Option<Ran>>,
+    approved: Vec<Option<StepRecord>>,
+}
+
+impl Done {
+    /// The records of the steps that ran, with the engine's outcomes, in run order.
+    fn records(&self, engine: &Run) -> Vec<StepRecord> {
+        let mut out = Vec::new();
+        for (i, r) in self.ran.iter().enumerate() {
+            let record = match (r, self.approved.get(i).and_then(Option::as_ref)) {
+                (Some(r), _) => r.record.clone(),
+                (None, Some(a)) => a.clone(),
+                (None, None) => continue,
+            };
+            out.push(with_outcome(record, engine, i));
+        }
+        out
+    }
+
+    /// What finished steps expose to references (spec 10.4): passed or waived gates, exported
+    /// vars, rc.
+    fn values(&self, engine: &Run) -> BTreeMap<String, StepValues> {
+        let mut out = BTreeMap::new();
+        for (i, r) in self.ran.iter().enumerate() {
+            let Some(r) = r else {
+                continue;
+            };
+            let waived_step = engine.outcome(i) == Some(StepOutcome::Waived);
+            let mut v = StepValues {
+                rc: r.record.rc,
+                vars: r.exported.iter().cloned().collect(),
+                ..StepValues::default()
+            };
+            for g in &r.record.gates {
+                let waived = waived_step && g.waiver.is_some();
+                if g.result != GateResult::Pass && !waived {
+                    continue;
+                }
+                // The raw value kept in memory; the record holds it redacted (10.4).
+                if let Some(a) = r.actuals.get(&g.name) {
+                    v.gates.insert(g.name.clone(), a.clone());
+                }
+                if waived {
+                    v.waived.insert(g.name.clone());
+                }
+            }
+            out.insert(r.record.id.clone(), v);
+        }
+        out
+    }
+}
+
+fn with_outcome(mut record: StepRecord, engine: &Run, i: usize) -> StepRecord {
+    record.outcome = engine.outcome(i);
+    record.reason = engine.reason(i).map(str::to_owned);
+    if record.outcome == Some(StepOutcome::Waived) {
+        for g in &mut record.gates {
+            if g.waiver.is_some() {
+                g.result = GateResult::Waived;
+            }
+        }
+    }
+    record
+}
+
+/// A record for a step without a process: an approve step, or a step that never started.
+fn bare_step(p: &PStep, prepared: &PPrepared) -> StepRecord {
+    let (step_type, executor, handoff) = match &p.kind {
+        Kind::Approve(_) => (
+            StepType::Approve,
+            String::new(),
+            ordo_model::project::Handoff::Stdin,
+        ),
+        Kind::Run(r) => (
+            StepType::Run,
+            r.step.executor.clone(),
+            prepared
+                .executors
+                .get(&r.step.executor)
+                .map_or(ordo_model::project::Handoff::Stdin, |e| e.executor.handoff),
+        ),
+    };
+    StepRecord {
+        n: p.n,
+        stage: p.stage.clone(),
+        id: p.id.clone(),
+        step_type,
+        executor,
+        handoff,
+        handoff_sha256: None,
+        handoff_encoding: None,
+        io: Io::Pipe,
+        text: p.run().map(|r| r.text.clone()).unwrap_or_default(),
+        started: None,
+        ended: None,
+        rc_expected: p.run().map_or(0, |r| r.step.rc),
+        rc: None,
+        killed: false,
+        outcome: None,
+        reason: None,
+        locks: Vec::new(),
+        normaliser: ordo_exec::normalise::VERSION,
+        no_gates: p.run().and_then(|r| r.step.no_gates.clone()),
+        gates: Vec::new(),
+        parsed: BTreeMap::new(),
+        infos: Vec::new(),
+        vars: Vec::new(),
+        warnings: Vec::new(),
+        redactions: BTreeMap::new(),
+        lossy_chars: 0,
+        artifacts: Vec::new(),
+        output: Default::default(),
+    }
+}
+
+/// Which locks a wait is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Run,
+    Step,
+}
+
+struct Driver<'a> {
+    project: &'a Project,
+    store: &'a ProjectStore,
+    p: &'a PPrepared,
+    engine: Run,
+    done: Done,
+    approvals: Vec<Approval>,
+    by: String,
+    run_held: Option<HeldLocks>,
+    step_held: Option<HeldLocks>,
+    step_locks: Vec<String>,
+    want: Want,
+    started_at: Option<String>,
+    start: Instant,
+}
+
+impl<'a> Driver<'a> {
+    fn journal(&self, ev: &str, fields: Value) -> std::io::Result<()> {
+        self.store
+            .append_event(&self.p.run_id, &event(ev, self.start, fields))
+    }
+
+    fn step(&self) -> Result<&'a PStep, Fail> {
+        let p: &'a PPrepared = self.p;
+        p.steps.get(self.engine.current()).ok_or_else(|| {
+            Fail::new(
+                Exit::Internal,
+                "engine-unexpected: no step at the current index",
+            )
+        })
+    }
+
+    fn acquire(&mut self, want: Want) -> Result<Option<Input>, Fail> {
+        let locks = match want {
+            Want::Run => self.p.run_locks.clone(),
+            Want::Step => step_own_locks(self.p, self.step()?),
+        };
+        self.want = want;
+        match acquire_all(self.store.dir(), &locks) {
+            Ok(h) => {
+                self.hold(want, h, locks);
+                Ok(Some(Input::LocksAcquired))
+            }
+            Err(LockError::Busy(holder)) => Ok(Some(Input::LocksBusy { holder })),
+            Err(e) => Err(Fail::new(Exit::State, e.to_string())),
+        }
+    }
+
+    fn hold(&mut self, want: Want, h: HeldLocks, locks: Vec<String>) {
+        let _ = self.journal("lock-acquired", json!({ "locks": locks }));
+        match want {
+            Want::Run => self.run_held = Some(h),
+            Want::Step => {
+                self.step_held = Some(h);
+                self.step_locks = locks;
+            }
+        }
+    }
+
+    fn wait(&mut self, holder: &str, term: &mut Term) -> Result<Input, Fail> {
+        let _ = self.journal("blocked", json!({ "lock": holder }));
+        println!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
+        let locks = match self.want {
+            Want::Run => self.p.run_locks.clone(),
+            Want::Step => step_own_locks(self.p, self.step()?),
+        };
+        let mut held = None;
+        let input = wait_for_locks(self.store, &locks, &mut held, term);
+        if let Some(h) = held {
+            self.hold(self.want, h, locks);
+        }
+        Ok(input)
+    }
+
+    fn check_trees(&mut self) -> Input {
+        if self.started_at.is_none() {
+            self.started_at = Some(now());
+        }
+        let config = &self.project.config;
+        let (changed, _) =
+            self.p
+                .checked
+                .recheck(config, &config.policy.definitions, self.p.commit.as_deref());
+        let _ = self.journal(
+            "tree-checked",
+            json!({ "n": self.step().map(|s| s.n).ok(), "changed": changed }),
+        );
+        Input::TreesChecked { changed }
+    }
+
+    fn start_step(&mut self, term: &mut Term) -> Result<Input, Fail> {
+        let index = self.engine.current();
+        let s = self.step()?;
+        let Kind::Run(r) = &s.kind else {
+            return Err(Fail::new(
+                Exit::Internal,
+                "engine-unexpected: StartStep at an approve step",
+            ));
+        };
+        let values = self.done.values(&self.engine);
+        let nonce = ordo_store::files::random_hex(16).map_err(internal("random"))?;
+        let fill = |step: &str, name: &str| {
+            let Some(v) = values.get(step) else {
+                return Fill::NotRun;
+            };
+            v.vars
+                .get(name)
+                .map_or(Fill::NotSet, |x| Fill::Value(x.clone()))
+        };
+        // A fill error fails this step before anything is spawned; it never aborts the run (D28).
+        let filled = r.template.fill(&nonce, &fill);
+        let (text, unassigned, fill_error) = match filled {
+            Ok((text, unassigned)) => (text, unassigned, None),
+            Err(e) => (r.text.clone(), Vec::new(), Some(e.to_string())),
+        };
+        let refs = RunRefs {
+            inputs: self.p.inputs.clone(),
+            steps: values.clone(),
+            run_started_at: self.started_at.clone(),
+            step_started_at: Some(now()),
+        };
+        let e = self.p.executors.get(&r.step.executor).ok_or_else(|| {
+            Fail::new(
+                Exit::Internal,
+                format!("executor {} not prepared", r.step.executor),
+            )
+        })?;
+        let mut locks = self.p.run_locks.clone();
+        locks.extend(self.step_locks.iter().cloned());
+        locks.sort();
+        locks.dedup();
+        let timeout = step_timeout(r.step.timeout.as_deref())?;
+        let job = Job {
+            n: s.n,
+            stage: s.stage.clone(),
+            id: s.id.clone(),
+            name: &r.step.executor,
+            executor: &e.executor,
+            program: e.program.clone(),
+            run_id: &self.p.run_id,
+            text,
+            nonce,
+            tty: r.step.tty,
+            timeout,
+            rc_expected: r.step.rc,
+            gates: &r.step.gates,
+            sets: Some(&r.step.sets),
+            no_gates: r.step.no_gates.clone(),
+            refs: &refs,
+            locks,
+        };
+        let config = &self.project.config;
+        let mut ran = if let Some(e) = fill_error {
+            unspawned(&job, config, Cause::Preamble, &e)?
+        } else if let Err(e) = self.journal("step-started", json!({ "n": s.n, "id": s.id })) {
+            // Written before the spawn; without it nothing is spawned (12.1).
+            unspawned(&job, config, Cause::Journal, &e.to_string())?
+        } else {
+            println!("--- step {} {}", s.n, s.id);
+            run_job(&job, config, self.store, term)?
+        };
+        for (g, spec) in ran.record.gates.iter_mut().zip(&r.step.gates) {
+            g.input_waived = refs.input_waived(spec);
+        }
+        for u in unassigned {
+            ran.record.warnings.push(Warning {
+                code: "var-unassigned".into(),
+                detail: u.line,
+            });
+        }
+        print_gates(&ran.record);
+        let end = ran.end.clone();
+        if let Some(slot) = self.done.ran.get_mut(index) {
+            *slot = Some(ran);
+        }
+        Ok(Input::StepEnded(end))
+    }
+
+    fn ask_approval(&mut self, term: &mut Term) -> Result<Input, Fail> {
+        let index = self.engine.current();
+        let s = self.step()?;
+        let Kind::Approve(a) = &s.kind else {
+            return Err(Fail::new(
+                Exit::Internal,
+                "engine-unexpected: AskApproval at a run step",
+            ));
+        };
+        let records = self.done.records(&self.engine);
+        let output = stored_output(self.store, &self.p.run_id);
+        let doc = step_document(&self.p.run_id, a, &self.p.doc_sha256, &records, &output);
+        let sha = show_step_document(&doc);
+        let _ = self.journal("waiting", json!({ "next": format!("approve {}", s.id) }));
+        // D29: a stored output that changed leaves no hash to type, only decline or cancel.
+        let changed = output_changed(&doc);
+        let prompt = if changed {
+            format!(
+                "approve step {}: {OUTPUT_CHANGED}; n to decline, Ctrl-C to cancel: ",
+                s.id
+            )
+        } else {
+            format!(
+                "approve step {}: type the first 8 hex digits of the step document sha256, or n to decline: ",
+                s.id
+            )
+        };
+        let mut record = bare_step(s, self.p);
+        record.started = Some(now());
+        let answer = loop {
+            match term.ask(&prompt) {
+                Line::Text(t) if !changed && t.trim() == &sha[..8] => break Input::StepApproved,
+                Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
+                    println!("that is not the step document's hash");
+                }
+                Line::Interrupt => break Input::Cancel,
+                _ => break Input::StepDeclined,
+            }
+        };
+        record.ended = Some(now());
+        if answer == Input::StepApproved {
+            self.approvals.push(Approval {
+                what: format!("step:{}", s.id),
+                by: self.by.clone(),
+                at: now(),
+                sha256: sha.clone(),
+                lints: Vec::new(),
+            });
+            let _ = self.journal("step-approved", json!({ "id": s.id, "sha256": sha }));
+        } else {
+            let _ = self.journal("step-declined", json!({ "id": s.id }));
+        }
+        if let Some(slot) = self.done.approved.get_mut(index) {
+            *slot = Some(record);
+        }
+        Ok(answer)
+    }
+
+    fn ask_finally(&mut self, tree_changed: bool, term: &mut Term) -> Result<Input, Fail> {
+        let s = self.step()?;
+        let _ = self.journal("waiting", json!({ "next": format!("finally {}", s.id) }));
+        if tree_changed {
+            println!(
+                "TREE CHANGED since approval: finally step {} is not run automatically",
+                s.id
+            );
+        }
+        let always = s.finally == Some(ordo_model::pipeline::FinallyWhen::Always);
+        if always {
+            println!(
+                "ALWAYS: finally step {} is a cleanup that runs after every outcome",
+                s.id
+            );
+        }
+        let prompt = format!("run finally step {} ({})? [y/N] ", s.id, s.n);
+        // D66: Ctrl-C or end of input skips this and every later finally step.
+        match term.ask(&prompt) {
+            Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => {}
+            Line::Text(_) => {
+                let _ = self.journal("finally-declined", json!({ "id": s.id }));
+                return Ok(Input::FinallyDeclined);
+            }
+            Line::Interrupt | Line::Eof => {
+                let _ = self.journal("finally-declined", json!({ "id": s.id, "rest": true }));
+                return Ok(Input::Cancel);
+            }
+        }
+        self.approvals.push(Approval {
+            what: format!("finally:{}", s.id),
+            by: self.by.clone(),
+            at: now(),
+            sha256: String::new(),
+            lints: Vec::new(),
+        });
+        let _ = self.journal("finally-accepted", json!({ "id": s.id }));
+        Ok(Input::FinallyAccepted)
+    }
+
+    fn waivers(&mut self, gates: &[String], term: &mut Term) -> Result<Vec<Input>, Fail> {
+        let index = self.engine.current();
+        let id = self.step()?.id.clone();
+        let store = self.store;
+        let run_id = self.p.run_id.clone();
+        let start = self.start;
+        let journal =
+            |ev: &str, fields: Value| store.append_event(&run_id, &event(ev, start, fields));
+        let ran = self.done.ran.get_mut(index).and_then(Option::as_mut);
+        Ok(ask_waivers(
+            gates,
+            &id,
+            ran,
+            &mut self.approvals,
+            &self.by,
+            &journal,
+            term,
+        ))
+    }
+
+    /// One engine action; `Some` input to feed back, `None` when the action needs none.
+    fn act(
+        &mut self,
+        action: Action,
+        actions: &mut VecDeque<Action>,
+        ended: &mut Option<(RunState, Option<&'static str>)>,
+        term: &mut Term,
+    ) -> Result<Option<Input>, Fail> {
+        let input = match action {
+            Action::AcquireLocks => self.acquire(Want::Run)?,
+            Action::AcquireStepLocks => self.acquire(Want::Step)?,
+            Action::WaitForLocks { holder } => Some(self.wait(&holder, term)?),
+            Action::CheckTrees => Some(self.check_trees()),
+            Action::StartStep => Some(self.start_step(term)?),
+            Action::KillStep => None,
+            Action::AskWaiver { gates } => {
+                let mut answers = self.waivers(&gates, term)?;
+                let last = answers.pop();
+                for answer in answers {
+                    actions.extend(self.engine.input(answer).map_err(engine_fail)?);
+                }
+                last
+            }
+            Action::AskApproval => Some(self.ask_approval(term)?),
+            Action::AskFinally { tree_changed } => Some(self.ask_finally(tree_changed, term)?),
+            Action::ReleaseStepLocks => {
+                self.step_held = None;
+                let _ = self.journal("lock-released", json!({ "locks": self.step_locks }));
+                self.step_locks.clear();
+                None
+            }
+            Action::ReleaseLocks => {
+                self.step_held = None;
+                self.run_held = None;
+                let _ = self.journal("lock-released", json!({ "locks": self.p.run_locks }));
+                None
+            }
+            Action::End { state, reason } => {
+                *ended = Some((state, reason));
+                None
+            }
+        };
+        Ok(input)
+    }
+}
+
+/// Runs an approved pipeline: journal, locks, re-checks, steps, approve steps, waivers, finally
+/// steps, then the record. Returns the run's exit code as `wait` would.
+pub fn execute(
+    project: &Project,
+    store: &ProjectStore,
+    p: &PPrepared,
+    term: &mut Term,
+) -> CmdResult {
+    let start = Instant::now();
+    let created_at = now();
+    store.create_run(&p.run_id).map_err(internal("run"))?;
+    let by = term::operator();
+    let mut d = Driver {
+        project,
+        store,
+        p,
+        engine: Run::new(plan(p)),
+        done: Done {
+            ran: (0..p.steps.len()).map(|_| None).collect(),
+            approved: vec![None; p.steps.len()],
+        },
+        approvals: vec![Approval {
+            what: "run".into(),
+            by: by.clone(),
+            at: now(),
+            sha256: p.doc_sha256.clone(),
+            lints: p.lints.clone(),
+        }],
+        by: by.clone(),
+        run_held: None,
+        step_held: None,
+        step_locks: Vec::new(),
+        want: Want::Run,
+        started_at: None,
+        start,
+    };
+    d.journal("created", created_fields(p))
+        .map_err(internal("journal"))?;
+    d.journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
+        .map_err(internal("journal"))?;
+    if let Origin::Request { sub, .. } = &p.origin {
+        let _ = store.finish_take(sub);
+    }
+    let mut actions: VecDeque<Action> =
+        d.engine.input(Input::Approved).map_err(engine_fail)?.into();
+    let mut ended = None;
+    while let Some(action) = actions.pop_front() {
+        let input = d.act(action, &mut actions, &mut ended, term)?;
+        if let Some(input) = input {
+            actions.extend(d.engine.input(input).map_err(engine_fail)?);
+        }
+    }
+    d.run_held = None;
+    d.step_held = None;
+    let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
+    finish(&d, state, reason, created_at)
+}
+
+fn step_records(d: &Driver) -> (Vec<StepRecord>, Vec<StepRecord>) {
+    let mut main = Vec::new();
+    let mut finally = Vec::new();
+    for (i, s) in d.p.steps.iter().enumerate() {
+        let record = match (&d.done.ran[i], &d.done.approved[i]) {
+            (Some(r), _) => r.record.clone(),
+            (None, Some(a)) => a.clone(),
+            (None, None) if d.engine.outcome(i).is_some() => bare_step(s, d.p),
+            (None, None) => continue,
+        };
+        let record = with_outcome(record, &d.engine, i);
+        let _ = d.journal(
+            "step-ended",
+            json!({ "n": record.n, "id": record.id, "outcome": record.outcome.map(StepOutcome::as_str),
+                    "rc": record.rc, "reason": record.reason }),
+        );
+        if i < d.p.main {
+            main.push(record);
+        } else {
+            finally.push(record);
+        }
+    }
+    (main, finally)
+}
+
+fn finish(
+    d: &Driver,
+    state: RunState,
+    reason: Option<&'static str>,
+    created_at: String,
+) -> CmdResult {
+    let p = d.p;
+    let (steps, finally) = step_records(d);
+    let worst = steps
+        .iter()
+        .chain(&finally)
+        .filter_map(|s| s.outcome)
+        .find(|o| matches!(o, StepOutcome::UnknownOnTarget | StepOutcome::Interrupted))
+        .map(StepOutcome::as_str);
+    let (git_ref, commit, blobs, source) = match &d.project.source {
+        Source::Worktree => (None, None, BTreeMap::new(), DefinitionSource::Worktree),
+        Source::Ref {
+            name,
+            commit,
+            blobs,
+        } => (
+            Some(name.clone()),
+            Some(commit.clone()),
+            blobs.clone(),
+            DefinitionSource::Ref,
+        ),
+    };
+    let (submission_sha256, submitted_by, context) = match &p.origin {
+        Origin::Start => (None, None, None),
+        Origin::Request {
+            sha256,
+            submitted_by,
+            context,
+            ..
+        } => (Some(sha256.clone()), submitted_by.clone(), context.clone()),
+    };
+    let record = RunRecord {
+        record_schema: runs::RECORD_SCHEMA,
+        ordo_version: env!("CARGO_PKG_VERSION").into(),
+        run: p.run_id.clone(),
+        project: d.project.config.id.clone(),
+        kind: RunKind::Pipeline,
+        title: p.title.clone(),
+        state,
+        reason: reason.map(str::to_owned),
+        release_required: p.release_required,
+        created: created_at,
+        started: d.started_at.clone(),
+        ended: Some(now()),
+        duration_ms: u64::try_from(d.start.elapsed().as_millis()).ok(),
+        definition: Definition {
+            source,
+            git_ref,
+            commit,
+            blobs,
+            submission_sha256,
+            submitted_by,
+            context,
+        },
+        trees: p.trees.clone(),
+        approvals: d.approvals.clone(),
+        inputs: p.inputs.clone(),
+        executors: p
+            .executors
+            .iter()
+            .map(|(n, e)| {
+                (
+                    n.clone(),
+                    ExecutorRecord {
+                        snapshot_sha256: e.snapshot_sha256.clone(),
+                        verified: false,
+                    },
+                )
+            })
+            .collect(),
+        steps,
+        finally,
+        obligations: ObligationsRecord::default(),
+        release: None,
+    };
+    d.store.write_record(&record).map_err(internal("record"))?;
+    d.journal(
+        "ended",
+        json!({ "state": runs::state_name(state), "reason": reason, "outcome": worst }),
+    )
+    .map_err(internal("journal"))?;
+    println!(
+        "{}: {}{}",
+        p.run_id,
+        runs::state_name(state),
+        reason.map(|r| format!(" ({r})")).unwrap_or_default()
+    );
+    if reason == Some("declined") && !record.steps.is_empty() {
+        println!("declined at an approve step; earlier steps ran, see the record");
+    }
+    if p.release_required {
+        println!("the agent sees output after `ordo release {}`", p.run_id);
+    }
+    Ok(exit_for(state, worst, reason))
+}

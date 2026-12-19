@@ -7,6 +7,7 @@ mod ctx;
 mod driver;
 mod exit;
 mod pipeline;
+mod prun;
 mod read;
 mod runs;
 mod term;
@@ -168,6 +169,16 @@ enum Command {
         /// The submission id; without it, choose from the queue.
         id: Option<String>,
     },
+    /// Start a pipeline here: asks for missing inputs, shows the approval document, runs it once
+    /// the human types its hash.
+    #[command(after_help = "Agent: interactive")]
+    Start {
+        /// The pipeline id.
+        pipeline: String,
+        /// An input value, <name>=<value>; repeat for more.
+        #[arg(long = "input")]
+        inputs: Vec<String>,
+    },
     /// Release a run's full record to the agent.
     #[command(after_help = "Agent: interactive")]
     Release {
@@ -215,6 +226,7 @@ fn main() -> ExitCode {
         Command::Doctor { json } => read::doctor(project, json),
         Command::Help { topic } => help(topic.as_deref()),
         Command::Approve { id } => approve::approve(project, id.as_deref()),
+        Command::Start { pipeline, inputs } => approve::start(project, &pipeline, &inputs),
         Command::Release { run } => approve::release(project, &run),
         Command::Prune => approve::prune(project),
     };

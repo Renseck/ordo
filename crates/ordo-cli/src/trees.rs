@@ -216,10 +216,6 @@ impl Trees {
 
     /// D31: the first git tree whose HEAD differs from the definitions commit, as a message
     /// naming both ids.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the pipeline driver uses it; it follows in P1a")
-    )]
     pub fn head_mismatch(&self, commit: &str) -> Option<String> {
         self.records
             .iter()

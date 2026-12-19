@@ -118,7 +118,11 @@ pub fn bare_record(
         ordo_version: env!("CARGO_PKG_VERSION").into(),
         run: run.into(),
         project: project.into(),
-        kind: RunKind::Block,
+        kind: if field("kind").as_deref() == Some("pipeline") {
+            RunKind::Pipeline
+        } else {
+            RunKind::Block
+        },
         title: field("title").unwrap_or_default(),
         state,
         reason: Some(reason.into()),

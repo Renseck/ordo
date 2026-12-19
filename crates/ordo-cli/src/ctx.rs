@@ -38,10 +38,6 @@ pub struct Project {
     /// Where it came from.
     pub source: Source,
     /// The pipelines and the scripts they name, read from the same source (D32).
-    #[expect(
-        dead_code,
-        reason = "read by the pipeline commands, which follow in P1a"
-    )]
     pub defs: Definitions,
 }
 
@@ -150,6 +146,19 @@ pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
         },
         defs,
     })
+}
+
+/// The definitions tree the project was read from: the commit at the ref, or the working tree.
+pub fn definitions_tree(project: &Project) -> Result<Box<dyn Tree>, Fail> {
+    match &project.source {
+        Source::Worktree => Ok(Box::new(WorktreeTree {
+            root: project.root.clone(),
+        })),
+        Source::Ref { commit, .. } => Ok(Box::new(GitTree {
+            git: console_git(&project.root)?,
+            commit: commit.clone(),
+        })),
+    }
 }
 
 fn definitions(config: &ProjectConfig, tree: &dyn Tree) -> Result<Definitions, Fail> {

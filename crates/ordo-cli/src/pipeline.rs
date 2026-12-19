@@ -2,11 +2,6 @@
 //! pipeline with its inputs, the line-mode view of it, and the approve-step document. Everything
 //! the run executes is prepared here, in memory, before the human approves: the step texts are
 //! templates whose only open lines are the nonce and the `::set` values of earlier steps (D28).
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the operator client uses it from P1-T14")
-)]
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

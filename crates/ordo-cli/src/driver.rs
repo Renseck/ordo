@@ -199,7 +199,8 @@ impl Control for StepControl<'_> {
     }
 }
 
-struct NoRefs;
+/// No references (blocks).
+pub struct NoRefs;
 
 impl ordo_gate::compare::Resolve for NoRefs {
     fn resolve(&self, _path: &str) -> Option<String> {
@@ -214,17 +215,9 @@ pub struct Ran {
     /// How it ended, for the engine.
     pub end: StepEnd,
     /// The `::set` values exported to later steps.
-    #[expect(
-        dead_code,
-        reason = "read by the pipeline driver, which follows in P1a"
-    )]
     pub exported: Vec<(String, String)>,
     /// The gates' actual values as the step reported them, before redaction, by gate name:
     /// later references resolve from these, never from the redacted record (section 10.4).
-    #[expect(
-        dead_code,
-        reason = "read by the pipeline driver, which follows in P1a"
-    )]
     pub actuals: BTreeMap<String, String>,
 }
 
@@ -722,8 +715,15 @@ pub fn execute(
             }
             Action::KillStep => None,
             Action::AskWaiver { gates } => {
-                let mut answers =
-                    ask_waivers(&gates, &mut ran, &mut approvals, &by, &journal, term);
+                let mut answers = ask_waivers(
+                    &gates,
+                    STEP_ID,
+                    ran.as_mut(),
+                    &mut approvals,
+                    &by,
+                    &journal,
+                    term,
+                );
                 let last = answers.pop();
                 for answer in answers {
                     actions.extend(engine.input(answer).map_err(engine_fail)?);
@@ -841,11 +841,11 @@ fn definition(project: &Project, p: &Prepared) -> Definition {
     }
 }
 
-fn engine_fail(e: ordo_engine::Unexpected) -> Fail {
+pub fn engine_fail(e: ordo_engine::Unexpected) -> Fail {
     Fail::new(Exit::Internal, e.to_string())
 }
 
-fn wait_for_locks(
+pub fn wait_for_locks(
     store: &ProjectStore,
     locks: &[String],
     held: &mut Option<HeldLocks>,
@@ -869,9 +869,10 @@ fn wait_for_locks(
 
 /// Asks for a note per failed waivable gate, in order, until one is not waived: the answers
 /// are `Waived` for each gate waived, then `WaiverDeclined` or `Cancel` when the human stops.
-fn ask_waivers(
+pub fn ask_waivers(
     gates: &[String],
-    ran: &mut Option<Ran>,
+    step: &str,
+    mut ran: Option<&mut Ran>,
     approvals: &mut Vec<Approval>,
     by: &str,
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
@@ -879,8 +880,14 @@ fn ask_waivers(
 ) -> Vec<Input> {
     let mut answers = Vec::new();
     for gate in gates {
-        let prompt =
-            format!("gate {gate} failed and is waivable; note to waive it (empty: do not waive): ");
+        let at_step = if step == STEP_ID {
+            String::new()
+        } else {
+            format!("{step}: ")
+        };
+        let prompt = format!(
+            "{at_step}gate {gate} failed and is waivable; note to waive it (empty: do not waive): "
+        );
         let note = match term.ask(&prompt) {
             Line::Text(t) if !t.trim().is_empty() => t.trim().to_owned(),
             Line::Interrupt => {
@@ -893,7 +900,7 @@ fn ask_waivers(
             }
         };
         let at = now();
-        if let Some(r) = ran.as_mut()
+        if let Some(r) = ran.as_deref_mut()
             && let Some(g) = r.record.gates.iter_mut().find(|g| &g.name == gate)
         {
             g.waiver = Some(Waiver {
@@ -903,13 +910,13 @@ fn ask_waivers(
             });
         }
         approvals.push(Approval {
-            what: format!("waiver:{STEP_ID}/{gate}"),
+            what: format!("waiver:{step}/{gate}"),
             by: by.into(),
             at,
             sha256: String::new(),
             lints: Vec::new(),
         });
-        let _ = journal("waived", json!({ "gate": gate }));
+        let _ = journal("waived", json!({ "step": step, "gate": gate }));
         answers.push(Input::Waived { gate: gate.clone() });
     }
     if answers.is_empty() {
