@@ -257,6 +257,12 @@ impl Pty {
         let _ = self.writer.flush();
     }
 
+    /// Types raw bytes, without Enter.
+    pub fn type_bytes(&mut self, bytes: &[u8]) {
+        let _ = self.writer.write_all(bytes);
+        let _ = self.writer.flush();
+    }
+
     /// Waits for the exit code (30 s at most).
     pub fn wait(&mut self) -> u32 {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);

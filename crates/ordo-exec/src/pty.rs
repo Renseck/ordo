@@ -19,7 +19,8 @@ pub const COLUMNS: u16 = 32767;
 /// The PTY's height.
 pub const ROWS: u16 = 50;
 
-/// ConPTY's start-up cursor position query; the child does not start until it is answered (V28).
+/// The cursor position query. ConPTY sends one at start-up and the child does not start until
+/// it is answered (V28); ordo answers every one itself (D22).
 const DSR: &[u8] = b"\x1b[6n";
 
 /// ordo's answer to [`DSR`]: row 1, column 1.
@@ -38,6 +39,50 @@ pub trait Screen {
     fn show(&mut self, bytes: &[u8]);
     /// Keystrokes typed since the last call, if any.
     fn keys(&mut self) -> Option<Vec<u8>>;
+    /// Whether the operator asked to cancel the run from passthrough (D24).
+    fn cancel_requested(&mut self) -> bool {
+        false
+    }
+}
+
+/// Finds every cursor position query in the PTY output, also one split across chunks (D22).
+/// ordo answers each with a fixed position and never forwards it to the operator's terminal:
+/// a forwarded query would make the real terminal type a second answer into the PTY. The raw
+/// record keeps the query; the normaliser strips it.
+#[derive(Debug, Default)]
+struct Queries {
+    held: Vec<u8>,
+}
+
+impl Queries {
+    /// The bytes for the screen, and how many queries `bytes` completed. A trailing prefix of a
+    /// query is held back until the next chunk decides it.
+    fn scan(&mut self, bytes: &[u8]) -> (Vec<u8>, usize) {
+        let mut data = std::mem::take(&mut self.held);
+        data.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(data.len());
+        let mut found = 0;
+        let mut i = 0;
+        while i < data.len() {
+            if data[i..].starts_with(DSR) {
+                found += 1;
+                i += DSR.len();
+                continue;
+            }
+            if DSR.starts_with(&data[i..]) {
+                self.held = data[i..].to_vec();
+                break;
+            }
+            out.push(data[i]);
+            i += 1;
+        }
+        (out, found)
+    }
+
+    /// What is still held back, at end of stream.
+    fn rest(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
 }
 
 enum Msg {
@@ -179,21 +224,15 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
     Ok((live, rx))
 }
 
-/// Answers ConPTY's start-up query and hides it from the operator's screen: only a [`DSR`] at
-/// the very start of the stream (V28); later queries come from the program and pass through.
-fn startup_query(live: &mut Live, seen: &mut Vec<u8>, bytes: &[u8]) -> usize {
-    if seen.len() >= DSR.len() {
-        return 0;
-    }
-    seen.extend_from_slice(&bytes[..bytes.len().min(DSR.len() - seen.len())]);
-    if seen.len() < DSR.len() || seen.as_slice() != DSR {
-        return 0;
-    }
-    if let Some(w) = live.writer.as_mut() {
+/// Answers `count` cursor position queries.
+fn answer(live: &mut Live, count: usize) {
+    let Some(w) = live.writer.as_mut() else {
+        return;
+    };
+    for _ in 0..count {
         let _ = w.write_all(DSR_ANSWER);
-        let _ = w.flush();
     }
-    DSR.len().min(bytes.len())
+    let _ = w.flush();
 }
 
 fn pump(
@@ -205,20 +244,26 @@ fn pump(
     timeout: Option<Duration>,
 ) -> (bool, End) {
     let deadline = timeout.map(|t| Instant::now() + t);
-    let mut seen = Vec::new();
+    let mut queries = Queries::default();
     let mut ended = false;
     let mut killed = false;
     let mut end = End::Exited;
     loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(Msg::Chunk(bytes)) => {
-                let hidden = startup_query(live, &mut seen, &bytes);
                 let _ = streams.chunk(Stream::Pty, &bytes, &control.now());
+                let (shown, count) = queries.scan(&bytes);
+                answer(live, count);
                 if let Some(s) = screen.as_mut() {
-                    s.show(&bytes[hidden..]);
+                    s.show(&shown);
                 }
             }
-            Ok(Msg::Eof) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Msg::Eof) | Err(RecvTimeoutError::Disconnected) => {
+                if let Some(s) = screen.as_mut() {
+                    s.show(&queries.rest());
+                }
+                break;
+            }
             Err(RecvTimeoutError::Timeout) => {}
         }
         if ended {
@@ -234,7 +279,9 @@ fn pump(
             Some(None)
         } else if deadline.is_some_and(|d| Instant::now() >= d) {
             Some(Some(End::Timeout))
-        } else if control.cancel_requested() {
+        } else if control.cancel_requested()
+            || screen.as_mut().is_some_and(|s| s.cancel_requested())
+        {
             Some(Some(End::Cancelled))
         } else {
             None
@@ -261,7 +308,7 @@ mod tests {
     use ordo_model::Handoff;
     use ordo_model::project::FileHandoff;
 
-    use super::{Screen, run_pty_step};
+    use super::{DSR, Queries, Screen, run_pty_step};
     use crate::env::child_env;
     use crate::normalise::normalise;
     use crate::process::{Control, End, StepSpec};
@@ -380,6 +427,43 @@ mod tests {
         assert!(raw.contains("len=13"), "{raw:?}");
         assert!(!raw.contains("hunter2"), "{raw:?}");
         assert!(!String::from_utf8_lossy(&typist.shown).contains("\x1b[6n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_cursor_query_is_found_also_split_across_chunks() {
+        let mut q = Queries::default();
+        assert_eq!(q.scan(b"a\x1b[6nb\x1b["), (b"ab".to_vec(), 1));
+        assert_eq!(q.scan(b"6nc\x1b[6n"), (b"c".to_vec(), 2));
+        assert_eq!(q.scan(b"\x1b[31mred\x1b"), (b"\x1b[31mred".to_vec(), 0));
+        assert_eq!(q.rest(), b"\x1b".to_vec());
+        assert_eq!(q.scan(DSR), (Vec::new(), 1));
+    }
+
+    #[test]
+    fn a_program_s_own_cursor_query_is_answered_and_kept_off_the_screen() {
+        let Some(sh) = shells::for_test(Shell::Bash) else {
+            return;
+        };
+        let dir = temp("dsr");
+        let text = "printf 'ask\\033[6n'\nIFS= read -rs -d R pos\necho \"got=${#pos}\"\n";
+        let mut s = spec(&sh, &dir, text);
+        s.args = vec!["--noprofile".into(), "--norc".into(), "{script}".into()];
+        let mut typist = Typist {
+            prompt: "\u{0}",
+            keys: None,
+            shown: Vec::new(),
+        };
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&s, &mut streams, &mut Never, Some(&mut typist));
+        let shown = String::from_utf8_lossy(&typist.shown).into_owned();
+        assert_eq!(run.rc, Some(0), "{shown:?}");
+        assert!(shown.contains("got=5"), "{shown:?}");
+        assert!(!shown.contains("\x1b[6n"), "{shown:?}");
+        let raw = std::fs::read(dir.join("step").join("out.raw")).unwrap_or_default();
+        assert!(raw.windows(DSR.len()).filter(|w| *w == DSR).count() >= 1);
+        assert!(!lines(&dir).iter().any(|l| l.contains('\x1b')));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

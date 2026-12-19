@@ -530,10 +530,10 @@ struct StepControl<'a> {
 
 impl Control for StepControl<'_> {
     fn cancel_requested(&mut self) -> bool {
-        if !ordo_exec::take_interrupt() {
+        if !self.term.interrupted() {
             return false;
         }
-        self.term.yes("\ncancel the run? [y/N] ")
+        self.term.yes("\r\ncancel the run? [y/N] ")
     }
 
     fn now(&self) -> String {
@@ -745,7 +745,8 @@ fn cause_code(c: Cause) -> &'static str {
     }
 }
 
-/// tty steps: the program owns Ctrl-C (raw mode sends it to the PTY); the timeout stays.
+/// tty steps: the program owns Ctrl-C (raw mode sends it to the PTY); the operator cancels with
+/// Ctrl-] through the passthrough (D24); the timeout stays.
 struct NoCancel;
 
 impl Control for NoCancel {
@@ -985,7 +986,7 @@ fn wait_for_locks(
 ) -> Input {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if ordo_exec::take_interrupt() && term.yes("cancel the run? [y/N] ") {
+        if term.interrupted() && term.yes("cancel the run? [y/N] ") {
             return Input::Cancel;
         }
         match acquire_all(store.dir(), locks) {

@@ -356,3 +356,47 @@ Rejected:
 
 - Encoding CR for bash (`$'\r'`): sh has no such form, and the rule would differ per dialect.
 - Refusing CR only on Windows executors: same input, different behaviour per OS.
+
+## D22 Cursor position queries in PTY output
+
+Decision: ordo answers every cursor position query (`ESC[6n`) in a PTY's output itself with a fixed position
+(`ESC[1;1R`), also one split across reads, and never forwards it to the operator's terminal. The raw record keeps the
+query; the normaliser strips it. Spec 9.2.
+
+Rationale: ConPTY sends one at start-up and does not start the child until it is answered (V28). A forwarded query
+would make the operator's terminal type an answer into the PTY a second time; a program that asks later gets the
+same fixed answer whether or not anyone watches.
+
+Rejected:
+
+- Answering only the start-up query: a program's own query would reach the real terminal and be answered twice.
+- Forwarding queries to the operator's terminal: the double answer above, and no answer without a terminal.
+
+## D23 Queue state by rename
+
+Decision: a submission's queue state is its file name: `<id>.json` (queued), `<id>.taken.json` (taken by the operator
+client), `<id>.withdrawn.json` (withdrawn). Each transition is one rename. A submission left `.taken` by a crash is
+reported to the operator at the next start and never re-queued. Spec 4.3.
+
+Rationale: a rename is atomic on one volume, so a submission is in exactly one state and two clients cannot both take
+it; re-queueing after a crash could run approved text twice.
+
+Rejected:
+
+- A state field inside the file: a rewrite is not atomic and races with `withdraw`.
+- Re-queueing a `.taken` submission after a crash: it may have run.
+
+## D24 The passthrough cancel key
+
+Decision: in passthrough, Ctrl-] (0x1D) is never forwarded. It opens "cancel the run? [y/N]" on the operator's
+terminal; `y` cancels (kill-tree, outcome `cancelled` or `unknown_on_target`), anything else resumes passthrough.
+Ctrl-C keeps going to the program. Spec 9.2 and 13.1; the approve PTY test covers both keys.
+
+Rationale: in raw mode the program owns Ctrl-C (an interactive program may need it), so the operator needs another
+way out that no program receives.
+
+Rejected:
+
+- Ctrl-C asks, as in line mode: takes Ctrl-C away from interactive programs.
+- No cancel key in passthrough (wait for the timeout): the operator cannot stop a hung interactive step.
+

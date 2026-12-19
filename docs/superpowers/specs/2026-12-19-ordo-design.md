@@ -134,7 +134,9 @@ projects/<project-id>/
   project.json                 { id, roots: [ { path, first_seen } ] }  (collision check)
   console.lock                 lock file only, never data
   locks/<resource>.lock        lock files only
-  queue/<sub-id>.json          submissions and pipeline start requests
+  queue/<sub-id>.json          submissions and pipeline start requests (queued)
+  queue/<sub-id>.taken.json    taken by the operator client
+  queue/<sub-id>.withdrawn.json  withdrawn by the agent
   runs/<run-id>/events.jsonl   append-only journal
   runs/<run-id>/record.json    written at the end of the run
   runs/<run-id>/steps/<n>/{out.raw, err.raw, index.jsonl}
@@ -143,6 +145,9 @@ projects/<project-id>/
 ```
 
 - Ids: run ids `r-<UTC yyyymmddThhmmssZ>-<4 hex>`; submission ids `s-<same form>`. Sortable, unique per project.
+- Queue state is the file name (D23): queued, `.taken` and `.withdrawn`, each transition one rename, so a submission
+  is in exactly one state and only one client can take it. A submission left `.taken` by a crash is reported to the
+  operator at the next start and never re-queued.
 - Atomic writes: write `tmp/<name>.<random>`, flush, rename over the target. The journal is append-only, one JSON
   object per line, flushed per event.
 - Collision check: `project.json` lists the repo roots seen for this id. A root not listed is accepted when it is
@@ -583,6 +588,18 @@ line with `[Console]::Out.WriteLine`. The exact helper text is part of the pream
   the alternate screen (P2) or line mode, puts the terminal in raw mode, copies PTY output to the screen and to the
   record, and copies keystrokes to the PTY without writing them anywhere. At most one step is in the foreground;
   other runs keep streaming to their records.
+- Keys in passthrough (D24): Ctrl-C goes to the program like any other key. Ctrl-] (0x1D) is never forwarded: it opens
+  "cancel the run? [y/N]" on the operator's terminal; `y` cancels (kill-tree; outcome `cancelled`, or
+  `unknown_on_target` for a remote executor), any other key resumes passthrough and is consumed. While the question
+  is open the PTY's output goes to the record as it comes and to the screen after the answer.
+- Cursor position queries (D22): ordo answers every `ESC[6n` in the PTY output itself with `ESC[1;1R` and never
+  forwards one to the operator's terminal, which would type a second answer into the PTY. ConPTY sends one at start-up
+  and does not start the child until it is answered (V28). The raw record keeps the queries; the normaliser strips
+  them.
+- Terminal input (V31): on Windows the operator client keeps the console's input in raw mode for its whole session and
+  edits prompt lines itself (echo, backspace, Enter; Ctrl-C arrives as a byte and interrupts), because a cooked
+  console read already waiting when passthrough starts keeps waiting for Enter. On Linux prompts stay cooked and
+  passthrough switches the terminal to raw.
 - Echo caveat: typed input is echoed into the record unless the program turns echo off. Step authors read secrets
   with echo off; no record is called secret-free.
 
@@ -1019,7 +1036,8 @@ Code Bash tool on Windows: stdin, stdout and stderr all report not a terminal, a
 `ordo approve` (line mode, P0-P1): lists the queue, takes the chosen entry, shows the approval view, asks for the
 short hash, executes in that terminal (passthrough for tty steps), stops at approve steps and gate failures with
 prompts (waive with note, cancel, finally offers), and exits with the run's code as `wait` would. Ctrl-C asks
-"cancel the run? [y/N]".
+"cancel the run? [y/N]", except in passthrough, where Ctrl-C belongs to the program and Ctrl-] asks instead (D24,
+section 9.2).
 
 ### 13.2 Output
 

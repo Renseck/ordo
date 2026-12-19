@@ -5,6 +5,12 @@ mod common;
 
 use common::{Fixture, code, document_hash, record, submit};
 
+/// A tty block (the markers `st1>` .. `st3>` appear only when it runs, not in the approval
+/// view): Ctrl-C at the first read, a key after the cancel prompt at the second, then a
+/// long read that Ctrl-] and `y` cancel.
+const TTY: &str = r#"{"schema":1,"kind":"block","title":"keys","executor":"box","tty":true,"no_gates":"keystroke test",
+  "script":"trap 'echo got-int' INT\nprintf '%s> ' st1\nIFS= read -rsn1 a\nprintf 'a=%d\\n' \"'$a\"\nprintf '%s> ' st2\nIFS= read -rsn1 b\nprintf 'b=%d\\n' \"'$b\"\nprintf '%s> ' st3\nread -r -t 60 z\n"}"#;
+
 const PASSING: &str = r#"{"schema":1,"kind":"block","title":"pass","executor":"sh",
   "script":"echo hello\nordo_gate n 7","gates":[{"name":"n","eq":"7"}]}"#;
 
@@ -78,4 +84,39 @@ fn a_failed_waivable_gate_is_waived_with_a_note() {
         r["steps"][0]["gates"][0]["waiver"]["note"],
         "eight is fine here"
     );
+}
+
+#[test]
+fn ctrl_c_goes_to_the_program_and_ctrl_bracket_asks_to_cancel() {
+    let f = Fixture::new("keys");
+    let id = submit(&f, TTY);
+    let mut pty = f.pty(&["approve", &id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("st1>");
+    pty.type_bytes(b"\x03");
+    let text = pty.expect("st2>");
+    assert!(
+        text.contains("a=3") || text.contains("got-int"),
+        "Ctrl-C did not reach the program:\n{text}"
+    );
+    assert!(!text.contains("cancel the run?"), "{text}");
+    pty.type_bytes(b"\x1d");
+    pty.expect("cancel the run? [y/N]");
+    pty.type_bytes(b"n");
+    pty.expect("ordo: resumed");
+    pty.type_bytes(b"x");
+    let text = pty.expect("st3>");
+    assert!(
+        text.contains("b=120"),
+        "Ctrl-] reached the program:\n{text}"
+    );
+    pty.type_bytes(b"\x1d");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    pty.type_bytes(b"y");
+    pty.expect("ordo: cancelling the run");
+    assert_eq!(pty.wait(), 3, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "cancelled");
+    assert_eq!(r["steps"][0]["outcome"], "cancelled");
 }
