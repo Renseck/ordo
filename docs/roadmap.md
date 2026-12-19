@@ -19,8 +19,11 @@ and a handover in `docs/handovers/`.
 
 ## Linux tests
 
-Local Linux tests run in the Debian WSL distro with a user-level rustup (`~/.cargo`, `~/.rustup`; no apt, no sudo).
-CI on ubuntu-latest repeats them once the plan lands on main.
+Planned: local Linux tests in the Debian WSL distro with a user-level rustup (`~/.cargo`, `~/.rustup`; no apt, no
+sudo). Status (2026-12-19): the distro has no C linker (`cc`, `gcc`, `ld`), no `curl` or `wget` for the rustup
+installer and no `git`, so the fallback applies: Linux tests run in CI only (ubuntu-latest, once the plan lands on
+main). Locally each task's gate adds `cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D
+warnings`, which type-checks and lints the Linux code paths without linking.
 
 ## Open points
 
