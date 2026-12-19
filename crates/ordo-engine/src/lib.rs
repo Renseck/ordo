@@ -50,6 +50,8 @@ pub struct StepEnd {
     pub rc_ok: bool,
     /// Failed gates, in declaration order.
     pub failed: Vec<FailedGate>,
+    /// A `::set` value that fails the step (`value-has-cr`, `value-has-nul`).
+    pub bad_value: Option<&'static str>,
 }
 
 /// How the step's process ended.
@@ -187,6 +189,9 @@ impl BlockRun {
             Cause::Timeout => (unknown(StepOutcome::Failed), "timeout"),
             Cause::Handoff => (StepOutcome::Failed, "handoff"),
             Cause::Spawn => (StepOutcome::Failed, "spawn"),
+            Cause::Exited if end.bad_value.is_some() => {
+                (StepOutcome::Failed, end.bad_value.unwrap_or("value"))
+            }
             Cause::Exited if !end.rc_ok => (StepOutcome::Failed, "rc"),
             Cause::Exited if end.failed.iter().any(|g| !g.waivable) => {
                 (StepOutcome::Failed, "gate")
@@ -297,6 +302,7 @@ mod tests {
                     waivable: *w,
                 })
                 .collect(),
+            bad_value: None,
         })
     }
 
@@ -390,6 +396,7 @@ mod tests {
             remote: true,
             rc_ok: false,
             failed: Vec::new(),
+            bad_value: None,
         }));
         let (r, actions) = run(inputs);
         assert!(actions.contains(&Action::KillStep));
@@ -403,11 +410,29 @@ mod tests {
             remote: false,
             rc_ok: false,
             failed: Vec::new(),
+            bad_value: None,
         }));
         let (r, _) = run(timeout);
         assert_eq!(
             (r.state(), r.step_outcome(), r.step_reason()),
             (S::Failed, Some(StepOutcome::Failed), Some("timeout"))
+        );
+    }
+
+    #[test]
+    fn a_set_value_with_cr_fails_the_step_even_when_rc_and_gates_pass() {
+        let mut inputs = start();
+        inputs.push(Input::StepEnded(StepEnd {
+            cause: Cause::Exited,
+            remote: false,
+            rc_ok: true,
+            failed: Vec::new(),
+            bad_value: Some("value-has-cr"),
+        }));
+        let (r, _) = run(inputs);
+        assert_eq!(
+            (r.state(), r.step_reason()),
+            (S::Failed, Some("value-has-cr"))
         );
     }
 
@@ -425,6 +450,7 @@ mod tests {
                     remote: false,
                     rc_ok: true,
                     failed: Vec::new(),
+                    bad_value: None,
                 }))
                 .is_err()
         );

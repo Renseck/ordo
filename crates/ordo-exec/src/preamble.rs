@@ -13,6 +13,9 @@ pub enum PreambleError {
     /// A value contains NUL.
     #[error("the value of {0} contains NUL")]
     Nul(String),
+    /// A value contains CR (D21).
+    #[error("value-has-cr: the value of {0} contains CR")]
+    Cr(String),
     /// Two names mangle to the same variable.
     #[error("{0} and {1} both become {2}")]
     Collision(String, String, String),
@@ -32,12 +35,31 @@ pub fn mangle(name: &str) -> String {
         .collect()
 }
 
-/// `value` as a single-quoted literal of `dialect`. bash and sh: each `'` becomes `'\''`. pwsh:
-/// each of `'` U+2018 U+2019 U+201A U+201B is doubled (V23). NUL is rejected.
-pub fn quote(dialect: Dialect, value: &str) -> Option<String> {
+/// Why a value cannot be quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// It contains NUL.
+    Nul,
+    /// It contains CR, refused in every dialect (D21): Git for Windows' bash and sh drop it
+    /// even inside single quotes (V27).
+    Cr,
+}
+
+/// Whether `value` may be quoted: no NUL, no CR (spec 8.2, D21).
+pub fn check_value(value: &str) -> Result<(), Refused> {
     if value.contains('\0') {
-        return None;
+        return Err(Refused::Nul);
     }
+    if value.contains('\r') {
+        return Err(Refused::Cr);
+    }
+    Ok(())
+}
+
+/// `value` as a single-quoted literal of `dialect`. bash and sh: each `'` becomes `'\''`. pwsh:
+/// each of `'` U+2018 U+2019 U+201A U+201B is doubled (V23). NUL and CR are refused (D21).
+pub fn quote(dialect: Dialect, value: &str) -> Result<String, Refused> {
+    check_value(value)?;
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for c in value.chars() {
@@ -51,13 +73,13 @@ pub fn quote(dialect: Dialect, value: &str) -> Option<String> {
         }
     }
     out.push('\'');
-    Some(out)
+    Ok(out)
 }
 
 /// One assignment: `export NAME='v'` or `$env:NAME = 'v'`.
-fn assign(dialect: Dialect, var: &str, value: &str) -> Option<String> {
+fn assign(dialect: Dialect, var: &str, value: &str) -> Result<String, Refused> {
     let q = quote(dialect, value)?;
-    Some(match dialect {
+    Ok(match dialect {
         Dialect::Bash | Dialect::Sh => format!("export {var}={q}"),
         Dialect::Pwsh => format!("$env:{var} = {q}"),
     })
@@ -158,7 +180,10 @@ pub fn render(
     }
     let mut text = String::new();
     for (label, var, value) in &vars {
-        let line = assign(dialect, var, value).ok_or_else(|| PreambleError::Nul(label.clone()))?;
+        let line = assign(dialect, var, value).map_err(|r| match r {
+            Refused::Nul => PreambleError::Nul(label.clone()),
+            Refused::Cr => PreambleError::Cr(label.clone()),
+        })?;
         text.push_str(&line);
         text.push('\n');
     }
@@ -209,11 +234,11 @@ mod tests {
 
     #[test]
     fn nul_is_refused_and_quotes_are_escaped_per_dialect() {
-        assert_eq!(quote(Dialect::Sh, "a\0b"), None);
-        assert_eq!(quote(Dialect::Bash, "it's").as_deref(), Some("'it'\\''s'"));
+        assert_eq!(quote(Dialect::Sh, "a\0b"), Err(Refused::Nul));
+        assert_eq!(quote(Dialect::Bash, "it's").as_deref(), Ok("'it'\\''s'"));
         assert_eq!(
             quote(Dialect::Pwsh, "a'\u{2019}b").as_deref(),
-            Some("'a''\u{2019}\u{2019}b'")
+            Ok("'a''\u{2019}\u{2019}b'")
         );
         let values = Values {
             nonce: "x\0".into(),
@@ -298,29 +323,24 @@ mod tests {
                 "[Console]::Out.Write(([Text.Encoding]::UTF8.GetBytes($env:V) | ForEach-Object { $_.ToString('x2') }) -join '')",
             ),
         };
-        let line = assign(dialect, "V", value).unwrap_or_default();
+        let line = assign(dialect, "V", value).unwrap_or_else(|e| panic!("{e:?}"));
         let script = format!("{line}\n{print}\n");
         String::from_utf8_lossy(&run(shell, program, &script))
             .trim()
             .to_owned()
     }
 
-    /// Arbitrary non-NUL values. Git for Windows' bash and sh strip CR from script text, even
-    /// inside single quotes (V27, proposed D21), so CR is left out for them on Windows; the
-    /// escape itself is pinned by `msys_bash_strips_cr_inside_single_quotes`.
-    fn value_strategy(cr: bool) -> impl Strategy<Value = String> {
+    /// Arbitrary values without NUL or CR, the two characters quoting refuses (D21).
+    fn value_strategy() -> impl Strategy<Value = String> {
         let pieces = prop_oneof![
             Just("'".to_owned()),
             Just("\u{2018}\u{2019}\u{201A}\u{201B}".to_owned()),
             Just("\"$HOME`$(id)\\".to_owned()),
-            Just("\n\r\t ".to_owned()),
+            Just("\n\t ".to_owned()),
             Just("!*?[]{}~#;&|<>".to_owned()),
             "[^\u{0}]{0,6}",
         ];
-        proptest::collection::vec(pieces, 0..6).prop_map(move |v| {
-            let s = v.concat();
-            if cr { s } else { s.replace('\r', "") }
-        })
+        proptest::collection::vec(pieces, 0..6).prop_map(|v| v.concat().replace('\r', ""))
     }
 
     fn round_trips(shell: Shell, cases: u32) {
@@ -332,9 +352,8 @@ mod tests {
             failure_persistence: None,
             ..ProptestConfig::default()
         };
-        let cr = !(cfg!(windows) && shell != Shell::Pwsh);
         let mut runner = proptest::test_runner::TestRunner::new(config);
-        let result = runner.run(&value_strategy(cr), |value| {
+        let result = runner.run(&value_strategy(), |value| {
             let got = echo_back(shell, &program, &value);
             prop_assert_eq!(got, hex(value.as_bytes()), "value {:?}", value);
             Ok(())
@@ -345,15 +364,48 @@ mod tests {
         std::io::stderr().flush().ok();
     }
 
-    /// Documents the escape behind V27: on Windows, Git for Windows' bash drops a CR inside a
-    /// single-quoted literal. When D21 encodes CR, this test changes with it.
+    /// The escape behind V27 and D21: on Windows, Git for Windows' bash drops a CR inside a
+    /// single-quoted literal, so quoting refuses CR for every dialect.
     #[cfg(windows)]
     #[test]
     fn msys_bash_strips_cr_inside_single_quotes() {
         let Some(program) = shells::for_test(Shell::Bash) else {
             return;
         };
-        assert_eq!(echo_back(Shell::Bash, &program, "a\rb"), "6162");
+        let script = "PATH=/usr/bin:/bin:$PATH\nexport V='a\rb'\nprintf '%s' \"$V\" | od -An -v -tx1 | tr -d ' \\n'\n";
+        let got = String::from_utf8_lossy(&run(Shell::Bash, &program, script))
+            .trim()
+            .to_owned();
+        assert_eq!(got, "6162");
+    }
+
+    fn refuses_cr(dialect: Dialect) {
+        assert_eq!(quote(dialect, "a\rb"), Err(Refused::Cr));
+        assert_eq!(quote(dialect, "a\r\nb"), Err(Refused::Cr));
+        assert!(quote(dialect, "a\nb").is_ok());
+        let values = Values {
+            inputs: vec![("x".into(), "1\r".into())],
+            ..Values::default()
+        };
+        assert_eq!(
+            render(dialect, &values, None),
+            Err(PreambleError::Cr("input x".into()))
+        );
+    }
+
+    #[test]
+    fn bash_refuses_cr() {
+        refuses_cr(Dialect::Bash);
+    }
+
+    #[test]
+    fn sh_refuses_cr() {
+        refuses_cr(Dialect::Sh);
+    }
+
+    #[test]
+    fn pwsh_refuses_cr() {
+        refuses_cr(Dialect::Pwsh);
     }
 
     #[test]

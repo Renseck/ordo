@@ -341,3 +341,18 @@ Rejected:
 
 - Tag pins (`@v7`): mutable.
 - A toolchain action: one more pinned dependency for what `rustup show` does from the pinned file.
+
+## D21 CR in values
+
+Decision: CR is refused in values for every dialect and OS. Exit 10 at submit or load; a `::set` value containing CR
+fails its step with reason `value-has-cr` (NUL likewise, `value-has-nul`). Spec 8.2: "Newlines are allowed; CR and
+NUL are refused." Property tests generate CR-free values; one test per dialect checks the refusal.
+
+Rationale: V27 showed Git for Windows' bash and sh dropping a CR inside a single-quoted literal (by file, stdin and
+`-c`), while Debian bash and pwsh keep it. A value that changes on its way into the script breaks "the approved text
+is what runs"; one rule for every dialect keeps behaviour independent of the executor.
+
+Rejected:
+
+- Encoding CR for bash (`$'\r'`): sh has no such form, and the rule would differ per dialect.
+- Refusing CR only on Windows executors: same input, different behaviour per OS.

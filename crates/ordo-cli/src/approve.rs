@@ -690,6 +690,12 @@ fn run_the_step(
         });
         eprintln!("ordo: {m}");
     }
+    if let Some((code, name)) = &eval.bad_value {
+        warnings.push(Warning {
+            code: (*code).into(),
+            detail: format!("::set {name}"),
+        });
+    }
     let text = streams.rules_mut().value(&p.text);
     let record = StepRecord {
         n: 1,
@@ -726,6 +732,7 @@ fn run_the_step(
         remote: p.executor.target == Target::Remote,
         rc_ok: eval.rc_ok,
         failed,
+        bad_value: eval.bad_value.as_ref().map(|(code, _)| *code),
     };
     Ok(Ran { record, end })
 }

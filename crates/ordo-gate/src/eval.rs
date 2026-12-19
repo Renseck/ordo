@@ -41,12 +41,15 @@ pub struct StepEval {
     pub vars: Vec<(String, String)>,
     /// Warnings `(code, detail)`: the parser's (`foreign-nonce`) and `undeclared-gate`.
     pub warnings: Vec<(String, String)>,
+    /// A `::set` value that cannot be passed on: `value-has-cr` (D21) or `value-has-nul`, with
+    /// the variable's name. It fails the step.
+    pub bad_value: Option<(&'static str, String)>,
 }
 
 impl StepEval {
     /// Whether the step passed: rc matched and every gate passed.
     pub fn passed(&self) -> bool {
-        self.rc_ok && self.gates.iter().all(GateOutcome::passed)
+        self.rc_ok && self.bad_value.is_none() && self.gates.iter().all(GateOutcome::passed)
     }
 }
 
@@ -97,12 +100,24 @@ pub fn evaluate(
             ));
         }
     }
+    let vars = parsed.of_kind(Kind::Set);
+    let bad_value = vars.iter().find_map(|(name, value)| {
+        let code = if value.contains('\r') {
+            "value-has-cr"
+        } else if value.contains('\0') {
+            "value-has-nul"
+        } else {
+            return None;
+        };
+        Some((code, name.clone()))
+    });
     StepEval {
         rc_ok: rc == Some(rc_expected),
         gates: outcomes,
         infos: parsed.of_kind(Kind::Info),
-        vars: parsed.of_kind(Kind::Set),
+        vars,
         warnings,
+        bad_value,
     }
 }
 
@@ -158,6 +173,17 @@ mod tests {
 
     fn reasons(e: &StepEval) -> Vec<Option<&'static str>> {
         e.gates.iter().map(|g| g.reason.map(Reason::code)).collect()
+    }
+
+    #[test]
+    fn a_set_value_with_cr_or_nul_fails_the_step() {
+        let cr = eval(&["::set n v=a\rb"], &[], Some(0));
+        assert_eq!(cr.bad_value, Some(("value-has-cr", "v".to_owned())));
+        assert!(!cr.passed());
+        let nul = eval(&["::set n w=a\0b"], &[], Some(0));
+        assert_eq!(nul.bad_value, Some(("value-has-nul", "w".to_owned())));
+        let fine = eval(&["::set n v=a b"], &[], Some(0));
+        assert!(fine.bad_value.is_none() && fine.passed());
     }
 
     #[test]

@@ -525,9 +525,10 @@ dialect, never spliced into the script. Each step's final step text is recorded 
 - bash and sh: `export NAME='<value>'`, each `'` in the value written as `'\''`.
 - pwsh: `$env:NAME = '<value>'`, each of `'` U+2018 U+2019 U+201A U+201B doubled, because PowerShell treats all five
   as single quotes (V23).
-- Values are Unicode strings; NUL is rejected (exit 10 at submit or load; a `::set` value with NUL fails its step).
-  Newlines and CR are allowed inside the quotes.
-- Property tests for each dialect: an arbitrary non-NUL string, quoted and evaluated by the real shell, prints back
+- Values are Unicode strings. Newlines are allowed; CR and NUL are refused (D21): exit 10 at submit or load, and a
+  `::set` value containing CR or NUL fails its step (reason `value-has-cr` or `value-has-nul`). Git for Windows' bash
+  and sh drop a CR even inside single quotes (V27), so no dialect accepts one.
+- Property tests for each dialect: an arbitrary string without NUL or CR, quoted and evaluated by the real shell, prints back
   byte-for-byte; tests that need a missing shell skip with a message unless `ORDO_REQUIRE_SHELLS=1`.
 
 ### 8.3 Helpers
