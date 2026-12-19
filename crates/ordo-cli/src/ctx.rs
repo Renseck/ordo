@@ -35,7 +35,6 @@ pub struct Project {
     /// The config.
     pub config: ProjectConfig,
     /// Where it came from.
-    #[expect(dead_code, reason = "recorded by approve (P0-T14)")]
     pub source: Source,
 }
 
@@ -165,10 +164,8 @@ pub struct State {
     /// The project's store.
     pub store: ProjectStore,
     /// How the root was resolved.
-    #[expect(dead_code, reason = "read by doctor and wait (P0-T15)")]
     pub resolved: Resolved,
     /// The facts.
-    #[expect(dead_code, reason = "read by doctor and wait (P0-T15)")]
     pub facts: Facts,
 }
 

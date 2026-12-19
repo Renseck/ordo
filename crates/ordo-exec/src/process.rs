@@ -95,6 +95,9 @@ pub trait Control {
     fn cancel_requested(&mut self) -> bool;
     /// The current time for the stream index (UTC, RFC 3339).
     fn now(&self) -> String;
+    /// Pipe output as it arrives, unredacted, for the operator's screen (spec 9.4: the screen
+    /// is not redacted). The default shows nothing.
+    fn output(&mut self, _stream: Stream, _bytes: &[u8]) {}
 }
 
 /// The per-run hand-off directory; removed with everything in it on drop.
@@ -246,6 +249,7 @@ fn pump(
     while open > 0 {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Msg::Chunk(stream, bytes)) => {
+                control.output(stream, &bytes);
                 let _ = streams.chunk(stream, &bytes, &control.now());
             }
             Ok(Msg::Eof) => open -= 1,

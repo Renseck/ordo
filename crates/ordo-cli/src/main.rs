@@ -2,8 +2,11 @@
 //! prune). Every command carries its agent mode in `after_help` (spec section 13.1).
 
 mod agent;
+mod approve;
 mod ctx;
 mod exit;
+mod runs;
+mod term;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -72,6 +75,21 @@ enum Command {
         /// The submission id.
         id: String,
     },
+    /// Take a queued submission, show it, and run it here once the human types its hash.
+    #[command(after_help = "Agent: interactive")]
+    Approve {
+        /// The submission id; without it, choose from the queue.
+        id: Option<String>,
+    },
+    /// Release a run's full record to the agent.
+    #[command(after_help = "Agent: interactive")]
+    Release {
+        /// The run id.
+        run: String,
+    },
+    /// Offer runs past [retention] for deletion.
+    #[command(after_help = "Agent: interactive")]
+    Prune,
 }
 
 fn main() -> ExitCode {
@@ -90,6 +108,9 @@ fn main() -> ExitCode {
         Command::Validate { file } => agent::validate(project, &file),
         Command::Submit(Submit::Block { file, json }) => agent::submit_block(project, &file, json),
         Command::Withdraw { id } => agent::withdraw(project, &id),
+        Command::Approve { id } => approve::approve(project, id.as_deref()),
+        Command::Release { run } => approve::release(project, &run),
+        Command::Prune => approve::prune(project),
     };
     match result {
         Ok(exit) => exit.into(),

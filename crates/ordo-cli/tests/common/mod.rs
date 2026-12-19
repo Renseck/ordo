@@ -12,7 +12,7 @@ id = "example"
 name = "Example"
 
 [executors.sh]
-program = "sh"
+program = 'SH'
 args = ["-s"]
 handoff = "stdin"
 dialect = "sh"
@@ -21,7 +21,7 @@ target = "local"
 routed = false
 
 [executors.box]
-program = "sh"
+program = 'SH'
 args = ["{script}"]
 handoff = "file"
 dialect = "sh"
@@ -69,7 +69,14 @@ impl Fixture {
         std::fs::create_dir_all(root.join("config")).unwrap_or_else(|e| panic!("{e}"));
         let os = if cfg!(windows) { "windows" } else { "linux" };
         let handoff = root.join("handoff").to_string_lossy().replace('\\', "/");
-        let text = PROJECT.replace("OS", os).replace("HANDOFF", &handoff);
+        let sh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Sh).map_or_else(
+            || "sh".to_owned(),
+            |p| p.to_string_lossy().replace('\\', "/"),
+        );
+        let text = PROJECT
+            .replace("OS", os)
+            .replace("HANDOFF", &handoff)
+            .replace("SH", &sh);
         std::fs::write(ordo.join("project.toml"), text).unwrap_or_else(|e| panic!("{e}"));
         Fixture { root }
     }
@@ -142,4 +149,154 @@ pub fn err(o: &Output) -> String {
 /// Whether `p` exists.
 pub fn exists(p: &Path) -> bool {
     p.exists()
+}
+
+/// A session of `ordo <args>` in a pseudo-terminal, so it sees a terminal as the human's would.
+pub struct Pty {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    writer: Box<dyn std::io::Write + Send>,
+    output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl Fixture {
+    /// Starts `ordo <args>` in a PTY with the fixture's environment.
+    pub fn pty(&self, args: &[&str]) -> Pty {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 50,
+                cols: 2000,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_ordo"));
+        cmd.args(args);
+        cmd.cwd(self.repo());
+        cmd.env("ORDO_STATE_DIR", self.root.join("state"));
+        cmd.env("APPDATA", self.root.join("config"));
+        cmd.env("XDG_CONFIG_HOME", self.root.join("config"));
+        cmd.env_remove("CLAUDECODE");
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut writer = pair.master.take_writer().unwrap_or_else(|e| panic!("{e}"));
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .unwrap_or_else(|e| panic!("{e}"));
+        drop(pair.slave);
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = output.clone();
+        let (dsr_tx, dsr_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            let mut asked = false;
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut all = sink.lock().unwrap_or_else(|e| e.into_inner());
+                        all.extend_from_slice(&buf[..n]);
+                        if !asked && all.windows(4).any(|w| w == b"\x1b[6n") {
+                            asked = true;
+                            let _ = dsr_tx.send(());
+                        }
+                    }
+                }
+            }
+        });
+        if dsr_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok()
+        {
+            let _ = writer.write_all(b"\x1b[1;1R");
+        }
+        Pty {
+            child,
+            writer,
+            output,
+            _master: pair.master,
+        }
+    }
+}
+
+impl Pty {
+    /// The output so far, normalised.
+    pub fn text(&self) -> String {
+        let bytes = self
+            .output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        ordo_exec::normalise::normalise(&bytes).lines.join("\n")
+    }
+
+    /// Waits until the output contains `needle` (30 s at most).
+    pub fn expect(&self, needle: &str) -> String {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let text = self.text();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "never saw {needle:?} in:\n{text}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Types `line` and Enter.
+    pub fn type_line(&mut self, line: &str) {
+        let _ = self.writer.write_all(format!("{line}\r").as_bytes());
+        let _ = self.writer.flush();
+    }
+
+    /// Waits for the exit code (30 s at most).
+    pub fn wait(&mut self) -> u32 {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return status.exit_code();
+            }
+            if std::time::Instant::now() > until {
+                let _ = self.child.kill();
+                panic!("ordo did not exit:\n{}", self.text());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// The document hash the approval view printed.
+pub fn document_hash(text: &str) -> String {
+    let at = text
+        .find("document sha256: ")
+        .unwrap_or_else(|| panic!("no hash in:\n{text}"));
+    text[at + 17..].chars().take(64).collect()
+}
+
+/// Queues `block` and returns its id.
+pub fn submit(f: &Fixture, block: &str) -> String {
+    let o = f.run(&["submit", "block", "-"], block);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    out(&o).trim().to_owned()
+}
+
+/// The run's record.
+pub fn record(f: &Fixture) -> serde_json::Value {
+    let runs = f.project_state().join("runs");
+    let run = std::fs::read_dir(&runs)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .filter_map(Result::ok)
+        .next()
+        .unwrap_or_else(|| panic!("no run"));
+    let text =
+        std::fs::read_to_string(run.path().join("record.json")).unwrap_or_else(|e| panic!("{e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"))
 }
