@@ -1,4 +1,4 @@
-# ordo command line (P0)
+# ordo command line (P0, P1a)
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.
@@ -8,9 +8,11 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | Command | Agent mode | What it does |
 |---|---|---|
 | `ordo executors [--json]` | safe | the project's executors |
-| `ordo validate <file\|->` | safe | checks a block against the project; queues nothing |
+| `ordo pipelines [--json]` | safe | the project's pipelines: id, kind, title (untemplated), inputs with types, discovered glob choices, and whether one needs a definitions ref (D33) |
+| `ordo validate <file\|-> [--kind block\|start\|pipeline\|project]` | safe | checks a block, start request, pipeline or project config; queues nothing (D53) |
 | `ordo submit block <file\|-> [--json]` | safe | queues a block for the human; prints its submission id |
-| `ordo withdraw <sub-id>` | safe | withdraws a queued block the operator client has not taken |
+| `ordo submit pipeline <id> [--input k=v...] [--context <text>] [--json]` | safe | queues a pipeline start request; prints its submission id |
+| `ordo withdraw <sub-id>` | safe | withdraws a queued submission the operator client has not taken |
 | `ordo wait <id> [--until terminal\|released] [--timeout <dur>] [--json]` | safe | waits for a block or run to end, or to be released |
 | `ordo status [<id>] [--json]` | safe | the queue and active runs, or one id |
 | `ordo runs [--state <s>] [--limit N] [--json]` | safe | runs, newest first |
@@ -19,7 +21,8 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo schema [<name>] [--write]` | safe | prints a JSON Schema, or regenerates `schema/v1` |
 | `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, shells, operator client |
 | `ordo help exit-codes` | safe | the exit code table below |
-| `ordo approve [<sub-id>]` | interactive | takes a block, shows the approval view, runs it after the human types the short hash |
+| `ordo approve [<sub-id>]` | interactive | takes a block or start request, shows the approval view, runs it after the human types the short hash |
+| `ordo start <pipeline> [--input k=v...]` | interactive | starts a pipeline: asks for missing inputs, shows the approval view, runs it after the human types the short hash |
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
 | `ordo prune` | interactive | offers runs past `[retention]` for deletion |
 
@@ -41,6 +44,34 @@ digits to approve, or `n` to decline. The run then executes in that terminal; pi
 asks `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program. A failed waivable gate asks for a note;
 an empty note does not waive. The command exits with the run's code, as `wait` would.
 
+## Pipelines in line mode
+
+`ordo validate` decides what it reads from the first non-whitespace character after an optional UTF-8 byte order
+mark: `{` is JSON (a block, or a start request when its `kind` is `start`); anything else is TOML (a pipeline when it
+has a top-level `kind` key, else a project config). `--kind` overrides the detection.
+
+`ordo submit pipeline` checks what it can at submit (pipeline id, input names, types, string patterns, glob
+choices) and refuses with exit 10 otherwise. Inputs it gives are fixed: shown in the approval view, not editable.
+`ordo start` takes the same `--input` values. Either way, inputs not given are asked for in the operator client's
+input form (a numbered list for a choice); an empty answer quits and the run ends `rejected`, reason `declined`.
+
+The approval view of a pipeline shows the definitions (the ref and its commit, or the working tree), the inputs, the
+executors, every execution tree with HEAD, dirty status and gitlinks, the run's locks, and per step its stage, executor,
+timeout, expected rc, step locks, declared `sets`, gates (waivable marked), `no_gates` and the full step text. A step
+text's lines for the nonce and for values set by earlier steps read `# ORDO_NONCE: assigned at step start` and
+`# ORDO_VAR_<STEP>_<NAME>: assigned at step start from step <id>`; at step start they become assignments, or
+`# ... did not run` / `# ... did not set it` comments (D28). With `policy.definitions.ref`, every tree's HEAD must be
+the definitions commit (`rejected`, `policy-head`, exit 11, D31).
+
+The run holds the pipeline's locks from start to end, and takes step and executor locks it does not already hold
+around each step (D48). Before every run step every tree is checked again; a change fails the run (`tree-changed`,
+D30). An approve step shows its own document (the items its `show` names) and asks for that document's short hash;
+`n` declines, the run ends `rejected` (exit 5) and finally steps are handled as after a cancel (D29). A failed
+waivable gate asks for a note (approval `waiver:<step>/<gate>`). Finally steps run in order after the main steps:
+`always` steps run, `offer` steps run after a success and are asked for after a failure, a cancel or a decline
+(approval `finally:<id>`); a finally step whose tree changed is asked for, not run; none run when no run step was
+spawned (D46).
+
 ## Release
 
 While a record needs release (`policy.release.default = "required"`), the agent commands show state, rc and gate
@@ -53,12 +84,20 @@ still hashes to `release.sha256`; a journal `released` event alone releases noth
 `wait` treat the record as unreleased, print `ordo: release hash mismatch for <run>` on stderr, and their JSON carries
 `"release_mismatch": true`.
 
+Raw files are re-hashed on read (D54): once the release verifies, `show` and `log` re-hash every `out.raw` and
+`err.raw` the record has a sha256 for. A mismatch reads like a release hash mismatch, with `ordo: output hash
+mismatch for <run> step <n> <stream>` on stderr. `ordo release` re-hashes them first and refuses on a mismatch
+(exit 13). Before release, a pipeline run's step texts and its gates' resolved operands are withheld as well: they
+can carry earlier steps' values.
+
 ## wait
 
 - `--until terminal` (default) returns when the run ended; `--until released` when its record is released (or needs
   no release). Either way it exits with the run's outcome code (0, 1, 3, 4, 5, 10, 11, 13).
 - `--json`: `{ "schema": 1, "id", "run", "state", "outcome", "reason", "failed_gates", "released", "next", "note" }`;
-  `next` is `start`, `waiver block`, `release` or `none`.
+  `next` is `start`, `approve <step>`, `waiver <step>`, `finally <step>`, `release` or `none`.
+- A run declined at an approve step: exit 5 with note `declined at approve step <id>; earlier steps may have run,
+  see the record`; `show` prints the same line under its header.
 - A queued block with no operator client running: one stderr line `ordo: no operator client running; waiting`, and
   it keeps waiting.
 - A started run without an end while `console.lock` is free: exit 4, note `operator client not running; outcome
@@ -81,13 +120,13 @@ still hashes to `release.sha256`; a journal `released` event alone releases noth
 | 2 | usage error |
 | 3 | wait/approve: run cancelled |
 | 4 | wait/approve: interrupted, unknown_on_target, or the operator client died during the run |
-| 5 | wait/approve: rejected (the human declined) or withdrawn |
+| 5 | wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29) |
 | 6 | wait: timeout before the condition held |
 | 8 | output withheld (not released) |
 | 10 | invalid definition, config or submission; wait/approve: the block was invalid when taken |
-| 11 | policy refusal (ref, dirty, forbid, git filter); wait/approve: the policy refused the block when it was taken |
+| 11 | policy refusal (ref, dirty, forbid, git filter, HEAD not at the definitions commit (D31), failed executor check (D34), definitions not from a ref (D33)); wait/approve: the policy refused the run when it was taken |
 | 12 | not found |
-| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client); wait/approve: a tty block refused without the operator client's own job (D27) |
+| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client, release refused on a raw-file hash mismatch (D54)); wait/approve: a tty block refused without the operator client's own job (D27) |
 | 14 | operator command refused in an agent context |
 | 70 | internal error |
 

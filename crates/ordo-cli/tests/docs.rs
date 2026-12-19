@@ -41,6 +41,7 @@ fn every_command_is_documented_with_its_agent_mode() {
     let doc = cli_md();
     for (command, mode) in [
         ("executors", "safe"),
+        ("pipelines", "safe"),
         ("validate", "safe"),
         ("submit", "safe"),
         ("withdraw", "safe"),
@@ -53,6 +54,7 @@ fn every_command_is_documented_with_its_agent_mode() {
         ("doctor", "safe"),
         ("help", "safe"),
         ("approve", "interactive"),
+        ("start", "interactive"),
         ("release", "interactive"),
         ("prune", "interactive"),
     ] {

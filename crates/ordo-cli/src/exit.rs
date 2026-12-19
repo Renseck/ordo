@@ -54,7 +54,7 @@ impl Exit {
         ),
         (
             Exit::Rejected,
-            "wait/approve: rejected (the human declined) or withdrawn",
+            "wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29)",
         ),
         (Exit::Timeout, "wait: timeout before the condition held"),
         (Exit::Withheld, "output withheld (not released)"),
@@ -64,12 +64,12 @@ impl Exit {
         ),
         (
             Exit::Policy,
-            "policy refusal (ref, dirty, forbid, git filter); wait/approve: the policy refused the block when it was taken",
+            "policy refusal (ref, dirty, forbid, git filter, HEAD not at the definitions commit (D31), failed executor check (D34), definitions not from a ref (D33)); wait/approve: the policy refused the run when it was taken",
         ),
         (Exit::NotFound, "not found"),
         (
             Exit::State,
-            "project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client); wait/approve: a tty block refused without the operator client's own job (D27)",
+            "project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client, release refused on a raw-file hash mismatch (D54)); wait/approve: a tty block refused without the operator client's own job (D27)",
         ),
         (
             Exit::AgentContext,
