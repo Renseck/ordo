@@ -362,8 +362,12 @@ pub fn prepare(
         return Err(Refused::policy(
             kind,
             format!(
-                "executor {}: refused by policy.definitions: {kind}",
-                tree.executor
+                "executor {}: refused by policy.definitions: {kind}{}",
+                tree.executor,
+                tree.error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default()
             ),
         ));
     }

@@ -1,0 +1,58 @@
+# A generic check / approve / real / post-check pipeline over two execution trees: `here` runs
+# the check and the real change, `there` (a second clone) verifies afterwards. The scripts stand
+# in for a tool that reports how many changes it would make and then makes them.
+schema = 1
+id = "change"
+kind = "pipeline"
+title = "change {{ inputs.target }}"
+locks = ["host:{{ inputs.target }}"]
+
+[inputs.target]
+type = "choice"
+choices.glob = ".ordo/targets/*"
+
+[[stages]]
+id = "check"
+  [[stages.steps]]
+  id = "check"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/check.sh"
+  sets = ["plan_id"]
+  [[stages.steps.gates]]
+  name = "changes"
+  int = { le = 5 }
+  [[stages.steps]]
+  id = "review"
+  type = "approve"
+  show = ["check.gates", "check.output"]
+
+[[stages]]
+id = "real"
+  [[stages.steps]]
+  id = "real"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/real.sh"
+  [[stages.steps.gates]]
+  name = "changed"
+  eq = "${steps.check.gates.changes}"
+
+[[stages]]
+id = "verify"
+  [[stages.steps]]
+  id = "post-check"
+  type = "run"
+  executor = "there"
+  file = ".ordo/scripts/check.sh"
+  [[stages.steps.gates]]
+  name = "changes"
+  eq = "3"
+
+[[finally]]
+id = "report"
+type = "run"
+when = "always"
+executor = "there"
+script = "echo report for $ORDO_INPUT_TARGET"
+no_gates = "a report only"

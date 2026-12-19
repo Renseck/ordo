@@ -1,0 +1,26 @@
+# A failed waivable gate, and a later gate whose operand refers to the waived value: the record
+# marks that later gate `input_waived`.
+schema = 1
+id = "waivers"
+kind = "pipeline"
+title = "waivers"
+
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "measure"
+  type = "run"
+  executor = "here"
+  script = "ordo_gate count 8"
+  [[stages.steps.gates]]
+  name = "count"
+  eq = "7"
+  waivable = true
+  [[stages.steps]]
+  id = "use"
+  type = "run"
+  executor = "here"
+  script = "ordo_gate seen 8"
+  [[stages.steps.gates]]
+  name = "seen"
+  eq = "${steps.measure.gates.count}"

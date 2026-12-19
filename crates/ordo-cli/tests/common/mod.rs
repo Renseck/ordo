@@ -138,6 +138,11 @@ impl Fixture {
     /// Runs hardened git in the repo for setup (global config excluded, identity given on the
     /// command line); the user's git config is never read or written.
     pub fn git(&self, args: &[&str]) -> Vec<u8> {
+        self.git_at(&self.repo(), args)
+    }
+
+    /// Hardened git in `dir`, as `git` does in the repo.
+    pub fn git_at(&self, dir: &Path, args: &[&str]) -> Vec<u8> {
         use ordo_exec::env::{child_env, resolve_program};
         use ordo_exec::git::{Git, Global, native};
         let lookup = |k: &str| std::env::var(k).ok();
@@ -153,7 +158,7 @@ impl Fixture {
         .unwrap_or_else(|e| panic!("{e}"));
         let git = Git {
             place,
-            workdir: self.repo().to_string_lossy().into_owned(),
+            workdir: dir.to_string_lossy().into_owned(),
             global: Global::Excluded,
         };
         let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
