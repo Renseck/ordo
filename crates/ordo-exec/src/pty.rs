@@ -1,0 +1,419 @@
+//! Running a `tty = true` step in a pseudo-terminal (spec section 9.2): portable-pty, ConPTY on
+//! Windows and a Unix PTY on Linux, 32767 columns (V2), one merged stream, and passthrough to
+//! the operator's terminal when the step is in the foreground.
+
+use std::io::{Read, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use ordo_model::Handoff;
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use crate::kill::Adopted;
+use crate::process::{Control, End, StepRun, StepSpec, write_handoff};
+use crate::stream::{StepStreams, Stream};
+
+/// The PTY's width: wide enough that ConPTY does not wrap a gate line (V2).
+pub const COLUMNS: u16 = 32767;
+
+/// The PTY's height.
+pub const ROWS: u16 = 50;
+
+/// ConPTY's start-up cursor position query; the child does not start until it is answered (V28).
+const DSR: &[u8] = b"\x1b[6n";
+
+/// ordo's answer to [`DSR`]: row 1, column 1.
+const DSR_ANSWER: &[u8] = b"\x1b[1;1R";
+
+/// Which PTY the stream came from, for the record.
+pub fn kind() -> &'static str {
+    if cfg!(windows) { "conpty" } else { "unix-pty" }
+}
+
+/// The operator's terminal while a tty step is in the foreground. The operator client owns raw
+/// mode and the keystroke reader; keystrokes go to the PTY and are never written anywhere else
+/// (hard rule 7).
+pub trait Screen {
+    /// Shows PTY output on the operator's terminal, unredacted (spec 9.4).
+    fn show(&mut self, bytes: &[u8]);
+    /// Keystrokes typed since the last call, if any.
+    fn keys(&mut self) -> Option<Vec<u8>>;
+}
+
+enum Msg {
+    Chunk(Vec<u8>),
+    Eof,
+}
+
+fn reader(mut pipe: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) {
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(Msg::Chunk(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = tx.send(Msg::Eof);
+    });
+}
+
+/// The live PTY: master, writer and the adopted tree.
+struct Live {
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
+    tree: Adopted,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+impl Live {
+    /// Closes the pseudo-terminal so the reader sees end of file.
+    fn close(&mut self) {
+        self.writer = None;
+        self.master = None;
+    }
+}
+
+/// Runs a tty step: file hand-off only (spec 6.3), the PTY sized [`COLUMNS`] x [`ROWS`], the
+/// merged output streamed into `streams` as [`Stream::Pty`] and, with `screen`, shown on the
+/// operator's terminal with keystrokes copied back. The hand-off file is removed on every exit
+/// path.
+pub fn run_pty_step(
+    spec: &StepSpec,
+    streams: &mut StepStreams,
+    control: &mut dyn Control,
+    mut screen: Option<&mut dyn Screen>,
+) -> StepRun {
+    let not_run = |end, hash| StepRun {
+        rc: None,
+        killed: false,
+        end,
+        handoff_sha256: hash,
+    };
+    if spec.handoff != Handoff::File {
+        return not_run(
+            End::Handoff("tty steps need the file hand-off".into()),
+            None,
+        );
+    }
+    let (guard, script, hash) = match write_handoff(spec) {
+        Ok(h) => h,
+        Err(e) => return not_run(End::Handoff(e), None),
+    };
+    let (mut live, rx) = match spawn(spec, &script) {
+        Ok(l) => l,
+        Err(e) => return not_run(End::Spawn(e), Some(hash)),
+    };
+    let (killed, end) = pump(&mut live, &rx, streams, control, &mut screen, spec.timeout);
+    let _ = streams.finish(&control.now());
+    live.tree.release();
+    let status = live.child.wait();
+    drop(guard);
+    let rc = match status {
+        Ok(s) if !killed && s.signal().is_none() => i32::try_from(s.exit_code()).ok(),
+        _ => None,
+    };
+    StepRun {
+        rc,
+        killed,
+        end,
+        handoff_sha256: Some(hash),
+    }
+}
+
+fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String> {
+    let size = PtySize {
+        rows: ROWS,
+        cols: COLUMNS,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(|e| format!("pty: {e}"))?;
+    let mut command = CommandBuilder::new(&spec.program);
+    command.env_clear();
+    for arg in &spec.args {
+        command.arg(arg.replace("{script}", script));
+    }
+    for (k, v) in &spec.env {
+        command.env(k, v);
+    }
+    if let Some(cwd) = &spec.cwd {
+        command.cwd(cwd);
+    }
+    let read = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| format!("pty: {e}"))?;
+    let writer = pair.master.take_writer().map_err(|e| format!("pty: {e}"))?;
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|e| format!("{}: {e}", spec.program.display()))?;
+    drop(pair.slave);
+    let Some(pid) = child.process_id() else {
+        let _ = child.kill();
+        return Err("pty: the child has no process id".into());
+    };
+    let tree = match Adopted::adopt(pid) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("process tree: {e}"));
+        }
+    };
+    let (tx, rx) = mpsc::channel();
+    reader(read, tx);
+    let live = Live {
+        master: Some(pair.master),
+        writer: Some(writer),
+        tree,
+        child,
+    };
+    Ok((live, rx))
+}
+
+/// Answers ConPTY's start-up query and hides it from the operator's screen: only a [`DSR`] at
+/// the very start of the stream (V28); later queries come from the program and pass through.
+fn startup_query(live: &mut Live, seen: &mut Vec<u8>, bytes: &[u8]) -> usize {
+    if seen.len() >= DSR.len() {
+        return 0;
+    }
+    seen.extend_from_slice(&bytes[..bytes.len().min(DSR.len() - seen.len())]);
+    if seen.len() < DSR.len() || seen.as_slice() != DSR {
+        return 0;
+    }
+    if let Some(w) = live.writer.as_mut() {
+        let _ = w.write_all(DSR_ANSWER);
+        let _ = w.flush();
+    }
+    DSR.len().min(bytes.len())
+}
+
+fn pump(
+    live: &mut Live,
+    rx: &Receiver<Msg>,
+    streams: &mut StepStreams,
+    control: &mut dyn Control,
+    screen: &mut Option<&mut dyn Screen>,
+    timeout: Option<Duration>,
+) -> (bool, End) {
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let mut seen = Vec::new();
+    let mut ended = false;
+    let mut killed = false;
+    let mut end = End::Exited;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(Msg::Chunk(bytes)) => {
+                let hidden = startup_query(live, &mut seen, &bytes);
+                let _ = streams.chunk(Stream::Pty, &bytes, &control.now());
+                if let Some(s) = screen.as_mut() {
+                    s.show(&bytes[hidden..]);
+                }
+            }
+            Ok(Msg::Eof) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if ended {
+            continue;
+        }
+        if let (Some(s), Some(w)) = (screen.as_mut(), live.writer.as_mut())
+            && let Some(keys) = s.keys()
+        {
+            let _ = w.write_all(&keys);
+            let _ = w.flush();
+        }
+        let stop = if live.tree.exited().unwrap_or(false) {
+            Some(None)
+        } else if deadline.is_some_and(|d| Instant::now() >= d) {
+            Some(Some(End::Timeout))
+        } else if control.cancel_requested() {
+            Some(Some(End::Cancelled))
+        } else {
+            None
+        };
+        let Some(why) = stop else { continue };
+        // The step's own process exited, or ordo stops it: the tree goes (descendants would
+        // keep the PTY open) and the PTY closes so the reader drains and ends.
+        let _ = live.tree.kill();
+        if let Some(why) = why {
+            killed = true;
+            end = why;
+        }
+        live.close();
+        ended = true;
+    }
+    (killed, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use ordo_model::Handoff;
+    use ordo_model::project::FileHandoff;
+
+    use super::{Screen, run_pty_step};
+    use crate::env::child_env;
+    use crate::normalise::normalise;
+    use crate::process::{Control, End, StepSpec};
+    use crate::redact::Rules;
+    use crate::shells::{self, Shell};
+    use crate::stream::StepStreams;
+
+    struct Never;
+
+    impl Control for Never {
+        fn cancel_requested(&mut self) -> bool {
+            false
+        }
+        fn now(&self) -> String {
+            "t".into()
+        }
+    }
+
+    /// Types `keys` once the program has shown `prompt`; collects what the screen showed.
+    struct Typist {
+        prompt: &'static str,
+        keys: Option<Vec<u8>>,
+        shown: Vec<u8>,
+    }
+
+    impl Screen for Typist {
+        fn show(&mut self, bytes: &[u8]) {
+            self.shown.extend_from_slice(bytes);
+        }
+        fn keys(&mut self) -> Option<Vec<u8>> {
+            let ready = String::from_utf8_lossy(&self.shown).contains(self.prompt);
+            if ready { self.keys.take() } else { None }
+        }
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ordo-pty-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn spec(sh: &Path, dir: &Path, text: &str) -> StepSpec {
+        let lookup = |k: &str| std::env::var(k).ok();
+        let console = dir.join("handoff").to_string_lossy().into_owned();
+        StepSpec {
+            program: sh.to_path_buf(),
+            args: vec!["{script}".into()],
+            handoff: Handoff::File,
+            file: Some(FileHandoff {
+                dir: console.replace('\\', "/"),
+                console_dir: console,
+                ext: ".sh".into(),
+            }),
+            run_id: "r-pty".into(),
+            step_n: 1,
+            env: child_env(None, &lookup),
+            cwd: None,
+            text: text.into(),
+            timeout: Some(Duration::from_secs(30)),
+        }
+    }
+
+    fn lines(dir: &Path) -> Vec<String> {
+        let raw = std::fs::read(dir.join("step").join("out.raw")).unwrap_or_default();
+        normalise(&raw).lines
+    }
+
+    #[test]
+    fn a_tty_step_streams_one_merged_unwrapped_stream_and_its_rc() {
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let dir = temp("merged");
+        let long = "7".repeat(40_000);
+        let text = format!("echo '::gate n v={long}'\necho err >&2\nexit 3\n");
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&spec(&sh, &dir, &text), &mut streams, &mut Never, None);
+        assert_eq!((run.rc, run.killed, run.end), (Some(3), false, End::Exited));
+        let lines = lines(&dir);
+        assert!(
+            lines.contains(&format!("::gate n v={long}")),
+            "{:?}",
+            lines.iter().map(|l| l.len()).collect::<Vec<_>>()
+        );
+        assert!(lines.contains(&"err".to_owned()), "{lines:?}");
+        assert!(!dir.join("handoff").join("r-pty").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passthrough_sends_keystrokes_to_the_pty_and_never_to_the_record() {
+        let Some(sh) = shells::for_test(Shell::Bash) else {
+            return;
+        };
+        let dir = temp("typed");
+        let text = "printf 'password: '\nIFS= read -rs pw\necho\necho \"len=${#pw}\"\n";
+        let mut s = spec(&sh, &dir, text);
+        s.args = vec!["--noprofile".into(), "--norc".into(), "{script}".into()];
+        let mut typist = Typist {
+            prompt: "password:",
+            keys: Some(b"hunter2-typed\r".to_vec()),
+            shown: Vec::new(),
+        };
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&s, &mut streams, &mut Never, Some(&mut typist));
+        assert_eq!(
+            run.rc,
+            Some(0),
+            "{:?}",
+            String::from_utf8_lossy(&typist.shown)
+        );
+        let raw = std::fs::read(dir.join("step").join("out.raw")).unwrap_or_default();
+        let raw = String::from_utf8_lossy(&raw);
+        assert!(raw.contains("len=13"), "{raw:?}");
+        assert!(!raw.contains("hunter2"), "{raw:?}");
+        assert!(!String::from_utf8_lossy(&typist.shown).contains("\x1b[6n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_timeout_kills_the_tty_step() {
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let dir = temp("timeout");
+        let mut s = spec(
+            &sh,
+            &dir,
+            "PATH=/usr/bin:/bin:$PATH\necho start\nsleep 30\n",
+        );
+        s.timeout = Some(Duration::from_millis(800));
+        let started = std::time::Instant::now();
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&s, &mut streams, &mut Never, None);
+        assert_eq!((run.rc, run.killed, run.end), (None, true, End::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(15));
+        assert!(!dir.join("handoff").join("r-pty").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tty_step_with_the_stdin_handoff_is_refused() {
+        let dir = temp("stdin");
+        let mut s = spec(Path::new("sh"), &dir, "");
+        s.handoff = Handoff::Stdin;
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&s, &mut streams, &mut Never, None);
+        assert!(matches!(run.end, End::Handoff(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

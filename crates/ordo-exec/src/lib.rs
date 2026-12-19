@@ -6,6 +6,7 @@ mod kill;
 pub mod normalise;
 pub mod preamble;
 pub mod process;
+pub mod pty;
 pub mod redact;
 pub mod shells;
 pub mod stream;

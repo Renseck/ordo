@@ -98,7 +98,7 @@ pub trait Control {
 }
 
 /// The per-run hand-off directory; removed with everything in it on drop.
-struct HandoffDir(PathBuf);
+pub(crate) struct HandoffDir(PathBuf);
 
 impl Drop for HandoffDir {
     fn drop(&mut self) {
@@ -122,7 +122,7 @@ fn join_ns(dir: &str, parts: &[&str]) -> String {
 
 /// Writes the hand-off file from memory, re-reads and compares its sha256; returns the guard,
 /// the `{script}` path in the executor namespace and the hash.
-fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, String), String> {
+pub(crate) fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, String), String> {
     let file = spec
         .file
         .as_ref()

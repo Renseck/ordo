@@ -4,13 +4,14 @@
 //! `crates/planrun-exec/src/shell/kill.rs`, commit c24f4398580b0840412904d7d6337959a7f13b58
 //! (planrun v0.4.3 is e9d40aee70368aefc93bc5c2afeef427319d2a25). Adapted: an `INTERRUPTED` flag
 //! records a Ctrl-C swallowed while interrupts are ignored ([`take_interrupt`]), so the operator
-//! client can ask whether to cancel; references to planrun's decisions keep their planrun
-//! numbers. A fix needed here and in planrun triggers a shared crate (D2).
+//! client can ask whether to cancel; [`Adopted`] puts a process spawned elsewhere (the PTY
+//! child portable-pty starts) in a tree; the module test spawns sh instead of git (hard rule 6);
+//! references to planrun's decisions keep their planrun numbers. A fix needed here and in planrun triggers a shared crate (D2).
 //!
 //! Every `unsafe` call of ordo lives in this module (D20): the job object, the handle wait and
 //! the console control handler on Windows; `setsid`, `prctl`, `getppid`, `waitid`, `kill`,
 //! `signal` and `raise` on Unix, each declared by hand. The rest of the crate sees safe
-//! operations: [`Tree::spawn`], [`Tree::exited`], [`Tree::kill`], [`Tree::wait`],
+//! operations: [`Tree::spawn`], [`Tree::exited`], [`Tree::kill`], [`Tree::wait`], [`Adopted`],
 //! [`install_interrupts`], [`ignore_interrupts`], [`take_interrupt`] and [`end_now`].
 
 #![allow(unsafe_code)]
@@ -149,6 +150,83 @@ impl Drop for Tree {
     fn drop(&mut self) {
         let _ = self.kill();
         let _ = self.wait();
+    }
+}
+
+/// A tree around a process another crate spawned (the PTY child): on Windows a job the process
+/// is assigned to right after its spawn, with a process handle of its own; on Unix the process
+/// group the spawner made with `setsid` (portable-pty does). The caller reaps the process
+/// itself, after [`Adopted::release`].
+pub(crate) struct Adopted {
+    #[cfg(unix)]
+    pid: u32,
+    released: bool,
+    #[cfg(windows)]
+    job: windows::Job,
+    #[cfg(windows)]
+    process: windows::Process,
+}
+
+impl Adopted {
+    /// Puts process `pid`, a child of ordo that was not waited on, in a tree.
+    pub(crate) fn adopt(pid: u32) -> io::Result<Adopted> {
+        #[cfg(windows)]
+        let (job, process) = {
+            let job = windows::Job::new()?;
+            let process = windows::Process::open(pid)?;
+            job.assign_handle(&process)?;
+            (job, process)
+        };
+        #[cfg(unix)]
+        unix::register(pid);
+        Ok(Adopted {
+            #[cfg(unix)]
+            pid,
+            released: false,
+            #[cfg(windows)]
+            job,
+            #[cfg(windows)]
+            process,
+        })
+    }
+
+    /// True when the process itself has exited, without reaping it (as [`Tree::exited`]).
+    pub(crate) fn exited(&self) -> io::Result<bool> {
+        #[cfg(windows)]
+        let exited = self.process.exited();
+        #[cfg(target_os = "linux")]
+        let exited = unix::exited(self.pid);
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let exited = Ok(false);
+        exited
+    }
+
+    /// Kills the process and all its descendants; does nothing after [`Adopted::release`].
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        if self.released {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        let killed = self.job.terminate();
+        #[cfg(unix)]
+        let killed = unix::kill_group(self.pid);
+        killed
+    }
+
+    /// Called right before the caller reaps the process: the group id may be reused after
+    /// that, so it leaves the interrupt handler's list and [`Adopted::kill`] stops.
+    pub(crate) fn release(&mut self) {
+        #[cfg(unix)]
+        unix::unregister(self.pid);
+        self.released = true;
+    }
+}
+
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        let _ = self.kill();
+        #[cfg(unix)]
+        unix::unregister(self.pid);
     }
 }
 
@@ -407,6 +485,8 @@ mod windows {
     const WAIT_OBJECT_0: u32 = 0;
     const WAIT_FAILED: u32 = 0xFFFF_FFFF;
     const CTRL_C_EVENT: u32 = 0;
+    /// `PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`.
+    const ADOPT_ACCESS: u32 = 0x0001 | 0x0100 | 0x1000 | 0x0010_0000;
     const CTRL_BREAK_EVENT: u32 = 1;
 
     #[repr(C)]
@@ -460,6 +540,7 @@ mod windows {
             returned: *mut u32,
         ) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
@@ -545,6 +626,16 @@ mod windows {
             Ok(())
         }
 
+        /// Puts the process behind `process` in the job.
+        pub(super) fn assign_handle(&self, process: &Process) -> io::Result<()> {
+            // SAFETY: `self.0` is a live job handle and `process.0` a live process handle;
+            // the call keeps neither.
+            if unsafe { AssignProcessToJobObject(self.0, process.0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
         /// Kills every process in the job.
         pub(super) fn terminate(&self) -> io::Result<()> {
             // SAFETY: `self.0` is a live job handle.
@@ -558,6 +649,41 @@ mod windows {
     impl Drop for Job {
         fn drop(&mut self) {
             // SAFETY: the handle was created by `new` and is closed only here, once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// A process handle ordo opened, closed on drop.
+    pub(super) struct Process(Handle);
+
+    // SAFETY: a process handle is a kernel handle; any thread may use or close it.
+    unsafe impl Send for Process {}
+
+    impl Process {
+        /// Opens process `pid` for assignment, termination and waiting.
+        pub(super) fn open(pid: u32) -> io::Result<Process> {
+            // SAFETY: plain integer arguments; a null result is checked.
+            let handle = unsafe { OpenProcess(ADOPT_ACCESS, 0, pid) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Process(handle))
+        }
+
+        /// Whether the process has exited: a zero-timeout wait on the handle.
+        pub(super) fn exited(&self) -> io::Result<bool> {
+            // SAFETY: `self.0` is live until drop; a zero timeout never blocks.
+            match unsafe { WaitForSingleObject(self.0, 0) } {
+                WAIT_OBJECT_0 => Ok(true),
+                WAIT_FAILED => Err(io::Error::last_os_error()),
+                _ => Ok(false),
+            }
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by `open` and is closed only here, once.
             unsafe { CloseHandle(self.0) };
         }
     }
@@ -627,12 +753,16 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::Tree;
+    use crate::shells::{self, Shell};
 
     #[test]
     fn a_killed_tree_ends_and_kill_after_wait_does_nothing() {
-        // `git cat-file --batch` waits on its stdin, which the tree keeps open.
-        let mut command = Command::new("git");
-        command.args(["cat-file", "--batch"]);
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        // `read` waits on stdin, which the tree keeps open.
+        let mut command = Command::new(sh);
+        command.args(["-c", "read x"]);
         let (mut tree, pipes) = Tree::spawn(&mut command, true).unwrap_or_else(|e| panic!("{e}"));
         let started = Instant::now();
         assert!(!tree.exited().unwrap_or_else(|e| panic!("{e}")));
