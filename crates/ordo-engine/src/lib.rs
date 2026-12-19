@@ -1,9 +1,15 @@
 //! ordo-engine: the run state machine (spec section 11). Events in, actions out; no I/O, no
-//! clock. P0 drives block runs: one run step, its gates and waivers, locks and the tree re-check.
+//! clock. [`Run`] drives pipelines: stages of run and approve steps, waivers, finally steps,
+//! locks and the tree re-check before every run step. A block is a run of one run step
+//! ([`BlockRun`]).
 //!
 //! Order for a block (spec 11.1, 11.2): approved, then locks (all or nothing; `blocked` while
 //! busy), then the tree re-check at the actual start, then the step. A failed gate that is
 //! waivable asks the human; any other failure ends the run.
+
+mod run;
+
+pub use run::{FinallyPlan, Plan, Planned, Run};
 
 use ordo_model::record::{RunState, StepOutcome};
 
@@ -37,6 +43,14 @@ pub enum Input {
     WaiverDeclined,
     /// The human confirmed a cancel.
     Cancel,
+    /// The human approved an approve step's document (D29).
+    StepApproved,
+    /// The human declined at an approve step (D29): handled as a cancel, the run is rejected.
+    StepDeclined,
+    /// The human accepted an offered finally step (D46).
+    FinallyAccepted,
+    /// The human did not accept an offered finally step: it is skipped.
+    FinallyDeclined,
 }
 
 /// How a step ended, as the executor and the gate evaluation report it.
@@ -67,6 +81,10 @@ pub enum Cause {
     Handoff,
     /// The spawn failed; nothing ran.
     Spawn,
+    /// The step text could not be filled or quoted at step start; nothing ran (D28).
+    Preamble,
+    /// The `step-started` journal event could not be written; nothing ran (section 12.1).
+    Journal,
 }
 
 /// A failed gate.
@@ -101,6 +119,18 @@ pub enum Action {
     },
     /// Release the run's locks.
     ReleaseLocks,
+    /// Acquire the current step's own locks (step and executor locks the run does not hold
+    /// yet), all or nothing (D48).
+    AcquireStepLocks,
+    /// Release the current step's own locks.
+    ReleaseStepLocks,
+    /// Show the current approve step's document and ask the human (D29).
+    AskApproval,
+    /// Offer the current finally step to the human (D46).
+    AskFinally {
+        /// Whether the tree re-check before it found a change (highlighted).
+        tree_changed: bool,
+    },
     /// The run is over.
     End {
         /// The terminal state.
@@ -120,16 +150,9 @@ pub struct Unexpected {
     pub input: Input,
 }
 
-/// A block run.
+/// A block run: a [`Run`] of one run step whose locks are all run-level.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockRun {
-    state: RunState,
-    locked: bool,
-    step: Option<StepOutcome>,
-    step_reason: Option<&'static str>,
-    pending: Vec<String>,
-    cancelling: bool,
-}
+pub struct BlockRun(Run);
 
 impl Default for BlockRun {
     fn default() -> Self {
@@ -140,139 +163,27 @@ impl Default for BlockRun {
 impl BlockRun {
     /// A run whose document is shown to the human.
     pub fn new() -> BlockRun {
-        BlockRun {
-            state: RunState::AwaitingStart,
-            locked: false,
-            step: None,
-            step_reason: None,
-            pending: Vec::new(),
-            cancelling: false,
-        }
+        BlockRun(Run::new(Plan::block()))
     }
 
     /// The run's state.
     pub fn state(&self) -> RunState {
-        self.state
+        self.0.state()
     }
 
     /// The step's outcome, once known.
     pub fn step_outcome(&self) -> Option<StepOutcome> {
-        self.step
+        self.0.outcome(0)
     }
 
     /// The step's reason code, once known.
     pub fn step_reason(&self) -> Option<&'static str> {
-        self.step_reason
-    }
-
-    fn end(&mut self, state: RunState, reason: Option<&'static str>) -> Vec<Action> {
-        self.state = state;
-        let mut actions = Vec::new();
-        if self.locked {
-            self.locked = false;
-            actions.push(Action::ReleaseLocks);
-        }
-        actions.push(Action::End { state, reason });
-        actions
-    }
-
-    fn step_ended(&mut self, end: StepEnd) -> Vec<Action> {
-        let unknown = |o| {
-            if end.remote {
-                StepOutcome::UnknownOnTarget
-            } else {
-                o
-            }
-        };
-        let (outcome, reason) = match end.cause {
-            Cause::Cancelled => (unknown(StepOutcome::Cancelled), "cancelled"),
-            Cause::Timeout => (unknown(StepOutcome::Failed), "timeout"),
-            Cause::Handoff => (StepOutcome::Failed, "handoff"),
-            Cause::Spawn => (StepOutcome::Failed, "spawn"),
-            Cause::Exited if end.bad_value.is_some() => {
-                (StepOutcome::Failed, end.bad_value.unwrap_or("value"))
-            }
-            Cause::Exited if !end.rc_ok => (StepOutcome::Failed, "rc"),
-            Cause::Exited if end.failed.iter().any(|g| !g.waivable) => {
-                (StepOutcome::Failed, "gate")
-            }
-            Cause::Exited if !end.failed.is_empty() => {
-                self.state = RunState::WaitingHuman;
-                self.pending = end.failed.into_iter().map(|g| g.name).collect();
-                return vec![Action::AskWaiver {
-                    gates: self.pending.clone(),
-                }];
-            }
-            Cause::Exited => {
-                self.step = Some(StepOutcome::Passed);
-                return self.end(RunState::Succeeded, None);
-            }
-        };
-        self.step = Some(outcome);
-        self.step_reason = Some(reason);
-        let state = if end.cause == Cause::Cancelled {
-            RunState::Cancelled
-        } else {
-            RunState::Failed
-        };
-        self.end(state, Some(reason))
+        self.0.reason(0)
     }
 
     /// Takes one input; returns the actions to perform in order.
     pub fn input(&mut self, input: Input) -> Result<Vec<Action>, Unexpected> {
-        use RunState as S;
-        let actions = match (self.state, &input) {
-            (S::AwaitingStart, Input::Approved) => vec![Action::AcquireLocks],
-            (S::AwaitingStart, Input::Declined) => self.end(S::Rejected, Some("declined")),
-            (S::AwaitingStart | S::Blocked, Input::LocksBusy { holder }) => {
-                self.state = S::Blocked;
-                vec![Action::WaitForLocks {
-                    holder: holder.clone(),
-                }]
-            }
-            (S::AwaitingStart | S::Blocked, Input::LocksAcquired) => {
-                self.locked = true;
-                self.state = S::Running;
-                vec![Action::CheckTrees]
-            }
-            (S::Blocked, Input::Cancel) => self.end(S::Cancelled, Some("cancelled")),
-            (S::Running, Input::TreesChecked { changed: true }) if self.step.is_none() => {
-                self.end(S::Failed, Some("tree-changed"))
-            }
-            (S::Running, Input::TreesChecked { changed: false }) if self.step.is_none() => {
-                vec![Action::StartStep]
-            }
-            (S::Running, Input::Cancel) if !self.cancelling => {
-                self.cancelling = true;
-                vec![Action::KillStep]
-            }
-            (S::Running, Input::StepEnded(end)) => self.step_ended(end.clone()),
-            (S::WaitingHuman, Input::Waived { gate }) if self.pending.contains(gate) => {
-                self.pending.retain(|g| g != gate);
-                if !self.pending.is_empty() {
-                    return Ok(Vec::new());
-                }
-                self.step = Some(StepOutcome::Waived);
-                self.end(S::Succeeded, None)
-            }
-            (S::WaitingHuman, Input::WaiverDeclined) => {
-                self.step = Some(StepOutcome::Failed);
-                self.step_reason = Some("gate");
-                self.end(S::Failed, Some("gate"))
-            }
-            (S::WaitingHuman, Input::Cancel) => {
-                self.step = Some(StepOutcome::Failed);
-                self.step_reason = Some("gate");
-                self.end(S::Cancelled, Some("cancelled"))
-            }
-            _ => {
-                return Err(Unexpected {
-                    state: self.state,
-                    input,
-                });
-            }
-        };
-        Ok(actions)
+        self.0.input(input)
     }
 }
 

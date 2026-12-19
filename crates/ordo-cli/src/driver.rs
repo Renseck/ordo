@@ -496,6 +496,8 @@ fn cause_code(c: Cause) -> &'static str {
     match c {
         Cause::Handoff => "handoff",
         Cause::Spawn => "spawn",
+        Cause::Preamble => "preamble-failed",
+        Cause::Journal => "journal-failed",
         _ => "step",
     }
 }
@@ -612,14 +614,24 @@ pub fn execute(
                 Some(Input::StepEnded(end))
             }
             Action::KillStep => None,
-            Action::AskWaiver { gates } => Some(ask_waivers(
-                &gates,
-                &mut ran,
-                &mut approvals,
-                &by,
-                &journal,
-                term,
-            )),
+            Action::AskWaiver { gates } => {
+                let mut answers =
+                    ask_waivers(&gates, &mut ran, &mut approvals, &by, &journal, term);
+                let last = answers.pop();
+                for answer in answers {
+                    actions.extend(engine.input(answer).map_err(engine_fail)?);
+                }
+                last
+            }
+            Action::AcquireStepLocks
+            | Action::ReleaseStepLocks
+            | Action::AskApproval
+            | Action::AskFinally { .. } => {
+                return Err(Fail::new(
+                    Exit::Internal,
+                    format!("engine-unexpected: {action:?} in a block run"),
+                ));
+            }
             Action::ReleaseLocks => {
                 held = None;
                 let _ = journal("lock-released", json!({ "locks": locks }));
@@ -757,6 +769,8 @@ fn wait_for_locks(
     }
 }
 
+/// Asks for a note per failed waivable gate, in order, until one is not waived: the answers
+/// are `Waived` for each gate waived, then `WaiverDeclined` or `Cancel` when the human stops.
 fn ask_waivers(
     gates: &[String],
     ran: &mut Option<Ran>,
@@ -764,36 +778,46 @@ fn ask_waivers(
     by: &str,
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
     term: &mut Term,
-) -> Input {
-    let Some(gate) = gates.first() else {
-        return Input::WaiverDeclined;
-    };
-    let prompt =
-        format!("gate {gate} failed and is waivable; note to waive it (empty: do not waive): ");
-    let note = match term.ask(&prompt) {
-        Line::Text(t) if !t.trim().is_empty() => t.trim().to_owned(),
-        Line::Interrupt => return Input::Cancel,
-        _ => return Input::WaiverDeclined,
-    };
-    let at = now();
-    if let Some(r) = ran.as_mut()
-        && let Some(g) = r.record.gates.iter_mut().find(|g| &g.name == gate)
-    {
-        g.waiver = Some(Waiver {
-            note: note.clone(),
+) -> Vec<Input> {
+    let mut answers = Vec::new();
+    for gate in gates {
+        let prompt =
+            format!("gate {gate} failed and is waivable; note to waive it (empty: do not waive): ");
+        let note = match term.ask(&prompt) {
+            Line::Text(t) if !t.trim().is_empty() => t.trim().to_owned(),
+            Line::Interrupt => {
+                answers.push(Input::Cancel);
+                return answers;
+            }
+            _ => {
+                answers.push(Input::WaiverDeclined);
+                return answers;
+            }
+        };
+        let at = now();
+        if let Some(r) = ran.as_mut()
+            && let Some(g) = r.record.gates.iter_mut().find(|g| &g.name == gate)
+        {
+            g.waiver = Some(Waiver {
+                note: note.clone(),
+                by: by.into(),
+                at: at.clone(),
+            });
+        }
+        approvals.push(Approval {
+            what: format!("waiver:{STEP_ID}/{gate}"),
             by: by.into(),
-            at: at.clone(),
+            at,
+            sha256: String::new(),
+            lints: Vec::new(),
         });
+        let _ = journal("waived", json!({ "gate": gate }));
+        answers.push(Input::Waived { gate: gate.clone() });
     }
-    approvals.push(Approval {
-        what: format!("waiver:{STEP_ID}/{gate}"),
-        by: by.into(),
-        at,
-        sha256: String::new(),
-        lints: Vec::new(),
-    });
-    let _ = journal("waived", json!({ "gate": gate }));
-    Input::Waived { gate: gate.clone() }
+    if answers.is_empty() {
+        answers.push(Input::WaiverDeclined);
+    }
+    answers
 }
 
 #[cfg(test)]

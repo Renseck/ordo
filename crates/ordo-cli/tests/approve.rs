@@ -176,3 +176,24 @@ fn a_block_invalid_when_taken_is_rejected_as_invalid_and_exits_10() {
     );
     assert_eq!(code(&f.run(&["wait", &id], "")), 10);
 }
+
+const TWO_WAIVABLE: &str = r#"{"schema":1,"kind":"block","title":"two soft","executor":"sh",
+  "script":"ordo_gate a 1\nordo_gate b 2","gates":[{"name":"a","eq":"7","waivable":true},{"name":"b","eq":"7","waivable":true}]}"#;
+
+#[test]
+fn two_failed_waivable_gates_are_asked_one_after_the_other() {
+    let f = Fixture::new("waive2");
+    let id = submit(&f, TWO_WAIVABLE);
+    let mut pty = f.pty(&["approve", &id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("gate a failed and is waivable");
+    pty.type_line("a is fine");
+    pty.expect("gate b failed and is waivable");
+    pty.type_line("b is fine");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "succeeded");
+    assert_eq!(r["steps"][0]["outcome"], "waived");
+    assert_eq!(r["approvals"].as_array().map(Vec::len), Some(3));
+}

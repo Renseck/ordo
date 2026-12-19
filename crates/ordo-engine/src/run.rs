@@ -1,0 +1,830 @@
+//! The general run (spec 11.1-11.5; D29, D30, D46, D48): main steps in order, then finally
+//! steps. Step indexes are global: main steps first (0-based), then finally steps; the record's
+//! `n` is the index plus one.
+
+use ordo_model::record::{RunState, StepOutcome};
+
+use crate::{Action, Cause, Input, StepEnd, Unexpected};
+
+/// A main step as the engine needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Planned {
+    /// A run step; `step_locks` when it has locks of its own the run does not hold (D48).
+    Run {
+        /// Whether to acquire and release step locks around it.
+        step_locks: bool,
+    },
+    /// An approve step.
+    Approve,
+}
+
+/// A finally step as the engine needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinallyPlan {
+    /// `when = "always"`; otherwise `offer`.
+    pub always: bool,
+    /// Whether to acquire and release step locks around it.
+    pub step_locks: bool,
+}
+
+/// The shape of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// Main steps in order (stages flattened).
+    pub main: Vec<Planned>,
+    /// Finally steps in declared order.
+    pub finally: Vec<FinallyPlan>,
+}
+
+impl Plan {
+    /// A block: one run step, its locks taken at run level.
+    pub fn block() -> Plan {
+        Plan {
+            main: vec![Planned::Run { step_locks: false }],
+            finally: Vec::new(),
+        }
+    }
+}
+
+/// Where a step is in its sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    /// Run-level locks are being acquired.
+    RunLocks,
+    /// The step's own locks are being acquired.
+    StepLocks,
+    /// The trees are being re-checked.
+    Trees,
+    /// The step's process runs.
+    Process,
+    /// Waiting for waivers.
+    Waiver,
+    /// Waiting at an approve step.
+    Approval,
+    /// A finally step is offered.
+    Offer,
+    /// Nothing more.
+    Done,
+}
+
+/// A run's state machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    plan: Plan,
+    state: RunState,
+    sub: Sub,
+    current: usize,
+    run_locked: bool,
+    step_locked: bool,
+    outcomes: Vec<Option<StepOutcome>>,
+    reasons: Vec<Option<&'static str>>,
+    pending: Vec<String>,
+    cancelling: bool,
+    /// A cancel ended a finally step: every later finally step is offered (D66).
+    cancelled_finally: bool,
+    spawned: bool,
+    result: Option<(RunState, &'static str)>,
+}
+
+impl Run {
+    /// A run whose document is shown to the human.
+    pub fn new(plan: Plan) -> Run {
+        let n = plan.main.len() + plan.finally.len();
+        Run {
+            plan,
+            state: RunState::AwaitingStart,
+            sub: Sub::RunLocks,
+            current: 0,
+            run_locked: false,
+            step_locked: false,
+            outcomes: vec![None; n],
+            reasons: vec![None; n],
+            pending: Vec::new(),
+            cancelling: false,
+            cancelled_finally: false,
+            spawned: false,
+            result: None,
+        }
+    }
+
+    /// The run's state.
+    pub fn state(&self) -> RunState {
+        self.state
+    }
+
+    /// The global index of the step in progress (main steps first, then finally steps).
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    /// Whether the current step is a finally step.
+    pub fn in_finally(&self) -> bool {
+        self.current >= self.plan.main.len()
+    }
+
+    /// A step's outcome, once known.
+    pub fn outcome(&self, index: usize) -> Option<StepOutcome> {
+        self.outcomes.get(index).copied().flatten()
+    }
+
+    /// A step's reason code, once known.
+    pub fn reason(&self, index: usize) -> Option<&'static str> {
+        self.reasons.get(index).copied().flatten()
+    }
+
+    /// Whether a run step's process was spawned (finally steps run only then, D46).
+    pub fn spawned(&self) -> bool {
+        self.spawned
+    }
+
+    fn set(&mut self, outcome: StepOutcome, reason: Option<&'static str>) {
+        if let Some(o) = self.outcomes.get_mut(self.current) {
+            *o = Some(outcome);
+        }
+        if let Some(r) = self.reasons.get_mut(self.current) {
+            *r = reason;
+        }
+    }
+
+    fn release_step(&mut self, actions: &mut Vec<Action>) {
+        if self.step_locked {
+            self.step_locked = false;
+            actions.push(Action::ReleaseStepLocks);
+        }
+    }
+
+    fn step_locks_at(&self, index: usize) -> bool {
+        match self.plan.main.get(index) {
+            Some(Planned::Run { step_locks }) => *step_locks,
+            Some(Planned::Approve) => false,
+            None => self
+                .plan
+                .finally
+                .get(index - self.plan.main.len())
+                .is_some_and(|f| f.step_locks),
+        }
+    }
+
+    /// Starts the step at `index`, or the finally phase, or the end.
+    fn begin(&mut self, index: usize) -> Vec<Action> {
+        self.current = index;
+        self.cancelling = false;
+        let main = self.plan.main.len();
+        if index == main && !self.spawned {
+            for k in main..self.outcomes.len() {
+                self.outcomes[k] = Some(StepOutcome::Skipped);
+            }
+            return self.finish();
+        }
+        if index >= self.outcomes.len() {
+            return self.finish();
+        }
+        self.state = RunState::Running;
+        if self.plan.main.get(index) == Some(&Planned::Approve) {
+            self.state = RunState::WaitingHuman;
+            self.sub = Sub::Approval;
+            return vec![Action::AskApproval];
+        }
+        if self.step_locks_at(index) {
+            self.sub = Sub::StepLocks;
+            return vec![Action::AcquireStepLocks];
+        }
+        self.sub = Sub::Trees;
+        vec![Action::CheckTrees]
+    }
+
+    /// The main phase ended with `result`: the finally phase follows.
+    fn stop_main(&mut self, state: RunState, reason: &'static str) -> Vec<Action> {
+        self.result = Some((state, reason));
+        let mut actions = Vec::new();
+        self.release_step(&mut actions);
+        actions.extend(self.begin(self.plan.main.len()));
+        actions
+    }
+
+    /// Ends the finally phase early: every finally step without an outcome is skipped.
+    fn skip_rest(&mut self) -> Vec<Action> {
+        for k in self.plan.main.len()..self.outcomes.len() {
+            if self.outcomes[k].is_none() {
+                self.outcomes[k] = Some(StepOutcome::Skipped);
+            }
+        }
+        let mut actions = Vec::new();
+        self.release_step(&mut actions);
+        actions.extend(self.finish());
+        actions
+    }
+
+    fn finish(&mut self) -> Vec<Action> {
+        let finally_failed = self.outcomes[self.plan.main.len()..]
+            .iter()
+            .any(|o| matches!(o, Some(StepOutcome::Failed)));
+        let (state, reason) = match self.result {
+            Some((s, r)) => (s, Some(r)),
+            None if finally_failed => (RunState::Failed, Some("finally-failed")),
+            None => (RunState::Succeeded, None),
+        };
+        self.state = state;
+        self.sub = Sub::Done;
+        let mut actions = Vec::new();
+        if self.run_locked {
+            self.run_locked = false;
+            actions.push(Action::ReleaseLocks);
+        }
+        actions.push(Action::End { state, reason });
+        actions
+    }
+
+    fn trees_checked(&mut self, changed: bool) -> Vec<Action> {
+        if !self.in_finally() {
+            if changed {
+                return self.stop_main(RunState::Failed, "tree-changed");
+            }
+            self.sub = Sub::Process;
+            return vec![Action::StartStep];
+        }
+        let k = self.current - self.plan.main.len();
+        let always = self.plan.finally.get(k).is_some_and(|f| f.always);
+        let auto = (always || self.result.is_none()) && !self.cancelled_finally;
+        if auto && !changed {
+            self.sub = Sub::Process;
+            return vec![Action::StartStep];
+        }
+        self.state = RunState::WaitingHuman;
+        self.sub = Sub::Offer;
+        vec![Action::AskFinally {
+            tree_changed: changed,
+        }]
+    }
+
+    fn step_ended(&mut self, end: StepEnd) -> Vec<Action> {
+        if !matches!(
+            end.cause,
+            Cause::Handoff | Cause::Spawn | Cause::Preamble | Cause::Journal
+        ) {
+            self.spawned = true;
+        }
+        let unknown = |o| {
+            if end.remote {
+                StepOutcome::UnknownOnTarget
+            } else {
+                o
+            }
+        };
+        let (outcome, reason) = match end.cause {
+            Cause::Cancelled => (unknown(StepOutcome::Cancelled), "cancelled"),
+            Cause::Timeout => (unknown(StepOutcome::Failed), "timeout"),
+            Cause::Handoff => (StepOutcome::Failed, "handoff"),
+            Cause::Spawn => (StepOutcome::Failed, "spawn"),
+            Cause::Preamble => (StepOutcome::Failed, "preamble-failed"),
+            Cause::Journal => (StepOutcome::Failed, "journal-failed"),
+            Cause::Exited if end.bad_value.is_some() => {
+                (StepOutcome::Failed, end.bad_value.unwrap_or("value"))
+            }
+            Cause::Exited if !end.rc_ok => (StepOutcome::Failed, "rc"),
+            Cause::Exited if end.failed.iter().any(|g| !g.waivable) => {
+                (StepOutcome::Failed, "gate")
+            }
+            Cause::Exited if !end.failed.is_empty() && self.in_finally() => {
+                (StepOutcome::Failed, "gate")
+            }
+            Cause::Exited if !end.failed.is_empty() => {
+                self.state = RunState::WaitingHuman;
+                self.sub = Sub::Waiver;
+                self.pending = end.failed.into_iter().map(|g| g.name).collect();
+                return vec![Action::AskWaiver {
+                    gates: self.pending.clone(),
+                }];
+            }
+            Cause::Exited => return self.passed(StepOutcome::Passed),
+        };
+        self.set(outcome, Some(reason));
+        if self.in_finally() {
+            // D66: after a cancel kills a finally step, every later one is offered.
+            if end.cause == Cause::Cancelled {
+                self.cancelled_finally = true;
+            }
+            let mut actions = Vec::new();
+            self.release_step(&mut actions);
+            actions.extend(self.begin(self.current + 1));
+            return actions;
+        }
+        let state = if end.cause == Cause::Cancelled {
+            RunState::Cancelled
+        } else {
+            RunState::Failed
+        };
+        self.stop_main(state, reason)
+    }
+
+    fn passed(&mut self, outcome: StepOutcome) -> Vec<Action> {
+        self.set(outcome, None);
+        let mut actions = Vec::new();
+        self.release_step(&mut actions);
+        actions.extend(self.begin(self.current + 1));
+        actions
+    }
+
+    fn cancel(&mut self) -> Option<Vec<Action>> {
+        let finally = self.in_finally();
+        let actions = match (self.state, self.sub) {
+            (RunState::Blocked, Sub::RunLocks) => {
+                self.result = Some((RunState::Cancelled, "cancelled"));
+                self.finish()
+            }
+            (RunState::Blocked, Sub::StepLocks) if finally => self.skip_rest(),
+            (RunState::Blocked, Sub::StepLocks) => self.stop_main(RunState::Cancelled, "cancelled"),
+            (RunState::Running, Sub::Process) if !self.cancelling => {
+                self.cancelling = true;
+                vec![Action::KillStep]
+            }
+            (RunState::WaitingHuman, Sub::Waiver) => {
+                self.set(StepOutcome::Failed, Some("gate"));
+                self.stop_main(RunState::Cancelled, "cancelled")
+            }
+            (RunState::WaitingHuman, Sub::Approval) => {
+                self.stop_main(RunState::Cancelled, "cancelled")
+            }
+            (RunState::WaitingHuman, Sub::Offer) => self.skip_rest(),
+            _ => return None,
+        };
+        Some(actions)
+    }
+
+    fn locks_acquired(&mut self) -> Vec<Action> {
+        self.state = RunState::Running;
+        if self.sub == Sub::RunLocks {
+            self.run_locked = true;
+            return self.begin(0);
+        }
+        self.step_locked = true;
+        self.sub = Sub::Trees;
+        vec![Action::CheckTrees]
+    }
+
+    /// Takes one input; returns the actions to perform in order.
+    pub fn input(&mut self, input: Input) -> Result<Vec<Action>, Unexpected> {
+        use RunState as S;
+        let locking = matches!(self.sub, Sub::RunLocks | Sub::StepLocks);
+        let actions = match (self.state, &input) {
+            (S::AwaitingStart, Input::Approved) => vec![Action::AcquireLocks],
+            (S::AwaitingStart, Input::Declined) => {
+                self.result = Some((S::Rejected, "declined"));
+                self.finish()
+            }
+            (S::AwaitingStart | S::Blocked | S::Running, Input::LocksBusy { holder })
+                if locking =>
+            {
+                self.state = S::Blocked;
+                vec![Action::WaitForLocks {
+                    holder: holder.clone(),
+                }]
+            }
+            (S::AwaitingStart | S::Blocked | S::Running, Input::LocksAcquired) if locking => {
+                self.locks_acquired()
+            }
+            (S::Running, Input::TreesChecked { changed }) if self.sub == Sub::Trees => {
+                self.trees_checked(*changed)
+            }
+            (S::Running, Input::StepEnded(end)) if self.sub == Sub::Process => {
+                self.step_ended(end.clone())
+            }
+            (S::WaitingHuman, Input::Waived { gate })
+                if self.sub == Sub::Waiver && self.pending.contains(gate) =>
+            {
+                self.pending.retain(|g| g != gate);
+                if !self.pending.is_empty() {
+                    return Ok(Vec::new());
+                }
+                self.passed(StepOutcome::Waived)
+            }
+            (S::WaitingHuman, Input::WaiverDeclined) if self.sub == Sub::Waiver => {
+                self.set(StepOutcome::Failed, Some("gate"));
+                self.stop_main(S::Failed, "gate")
+            }
+            (S::WaitingHuman, Input::StepApproved) if self.sub == Sub::Approval => {
+                self.passed(StepOutcome::Passed)
+            }
+            (S::WaitingHuman, Input::StepDeclined) if self.sub == Sub::Approval => {
+                self.set(StepOutcome::Failed, Some("declined"));
+                self.stop_main(S::Rejected, "declined")
+            }
+            (S::WaitingHuman, Input::FinallyAccepted) if self.sub == Sub::Offer => {
+                self.state = S::Running;
+                self.sub = Sub::Process;
+                vec![Action::StartStep]
+            }
+            (S::WaitingHuman, Input::FinallyDeclined) if self.sub == Sub::Offer => {
+                self.set(StepOutcome::Skipped, None);
+                let mut actions = Vec::new();
+                self.release_step(&mut actions);
+                actions.extend(self.begin(self.current + 1));
+                actions
+            }
+            (_, Input::Cancel) => match self.cancel() {
+                Some(a) => a,
+                None => {
+                    return Err(Unexpected {
+                        state: self.state,
+                        input,
+                    });
+                }
+            },
+            _ => {
+                return Err(Unexpected {
+                    state: self.state,
+                    input,
+                });
+            }
+        };
+        Ok(actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FailedGate;
+    use RunState as S;
+
+    fn exited(rc_ok: bool, failed: &[(&str, bool)]) -> Input {
+        Input::StepEnded(StepEnd {
+            cause: Cause::Exited,
+            remote: false,
+            rc_ok,
+            failed: failed
+                .iter()
+                .map(|(n, w)| FailedGate {
+                    name: (*n).into(),
+                    waivable: *w,
+                })
+                .collect(),
+            bad_value: None,
+        })
+    }
+
+    fn ended(cause: Cause) -> Input {
+        Input::StepEnded(StepEnd {
+            cause,
+            remote: false,
+            rc_ok: false,
+            failed: Vec::new(),
+            bad_value: None,
+        })
+    }
+
+    fn feed(r: &mut Run, inputs: Vec<Input>) -> Vec<Action> {
+        let mut all = Vec::new();
+        for i in inputs {
+            all.extend(r.input(i).unwrap_or_else(|e| panic!("{e}")));
+        }
+        all
+    }
+
+    fn plan(main: &[Planned], finally: &[(bool, bool)]) -> Plan {
+        Plan {
+            main: main.to_vec(),
+            finally: finally
+                .iter()
+                .map(|(always, step_locks)| FinallyPlan {
+                    always: *always,
+                    step_locks: *step_locks,
+                })
+                .collect(),
+        }
+    }
+
+    const RUN: Planned = Planned::Run { step_locks: false };
+    const LOCKED: Planned = Planned::Run { step_locks: true };
+
+    fn checked() -> Input {
+        Input::TreesChecked { changed: false }
+    }
+
+    #[test]
+    fn check_approve_real_post_check_runs_in_order_with_a_tree_check_before_each_run_step() {
+        let mut r = Run::new(plan(&[RUN, Planned::Approve, LOCKED, RUN], &[]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(
+            a,
+            [
+                Action::AcquireLocks,
+                Action::CheckTrees,
+                Action::StartStep,
+                Action::AskApproval
+            ]
+        );
+        assert_eq!((r.state(), r.current()), (S::WaitingHuman, 1));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::StepApproved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                checked(),
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(
+            a,
+            [
+                Action::AcquireStepLocks,
+                Action::CheckTrees,
+                Action::StartStep,
+                Action::ReleaseStepLocks,
+                Action::CheckTrees,
+                Action::StartStep,
+                Action::ReleaseLocks,
+                Action::End {
+                    state: S::Succeeded,
+                    reason: None
+                },
+            ]
+        );
+        assert_eq!(r.outcome(1), Some(StepOutcome::Passed));
+    }
+
+    #[test]
+    fn declining_an_approve_step_rejects_runs_always_and_offers_offer() {
+        let mut r = Run::new(plan(
+            &[RUN, Planned::Approve, RUN],
+            &[(true, false), (false, false)],
+        ));
+        feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+            ],
+        );
+        let a = feed(
+            &mut r,
+            vec![Input::StepDeclined, checked(), exited(true, &[]), checked()],
+        );
+        assert_eq!(
+            a,
+            [
+                Action::CheckTrees,
+                Action::StartStep,
+                Action::CheckTrees,
+                Action::AskFinally {
+                    tree_changed: false
+                },
+            ]
+        );
+        let a = feed(&mut r, vec![Input::FinallyDeclined]);
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Rejected,
+                reason: Some("declined")
+            })
+        );
+        assert_eq!(r.outcome(1), Some(StepOutcome::Failed));
+        assert_eq!(r.outcome(2), None);
+        assert_eq!(r.outcome(3), Some(StepOutcome::Passed));
+        assert_eq!(r.outcome(4), Some(StepOutcome::Skipped));
+    }
+
+    #[test]
+    fn after_success_offer_steps_run_automatically_and_a_finally_failure_fails_the_run() {
+        let mut r = Run::new(plan(&[RUN], &[(false, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                checked(),
+                exited(false, &[]),
+                checked(),
+                exited(true, &[("w", true)]),
+            ],
+        );
+        assert!(
+            !a.iter()
+                .any(|x| matches!(x, Action::AskFinally { .. } | Action::AskWaiver { .. }))
+        );
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Failed,
+                reason: Some("finally-failed")
+            })
+        );
+        assert_eq!(r.reason(2), Some("gate"));
+    }
+
+    #[test]
+    fn every_always_step_runs_after_a_failure_and_a_changed_tree_offers_instead() {
+        let mut r = Run::new(plan(&[RUN, RUN], &[(true, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(false, &[]),
+                checked(),
+                exited(false, &[]),
+                Input::TreesChecked { changed: true },
+                Input::FinallyAccepted,
+                exited(true, &[]),
+            ],
+        );
+        assert!(a.contains(&Action::AskFinally { tree_changed: true }));
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Failed,
+                reason: Some("rc")
+            })
+        );
+        assert_eq!(r.outcome(1), None);
+        assert_eq!(r.outcome(2), Some(StepOutcome::Failed));
+        assert_eq!(r.outcome(3), Some(StepOutcome::Passed));
+    }
+
+    #[test]
+    fn finally_steps_are_skipped_when_no_run_step_was_spawned() {
+        let mut r = Run::new(plan(&[RUN], &[(true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                ended(Cause::Spawn),
+            ],
+        );
+        assert_eq!(a.iter().filter(|x| **x == Action::CheckTrees).count(), 1);
+        assert_eq!(r.outcome(1), Some(StepOutcome::Skipped));
+        let mut changed = Run::new(plan(&[RUN], &[(true, false)]));
+        feed(
+            &mut changed,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                Input::TreesChecked { changed: true },
+            ],
+        );
+        assert_eq!(changed.outcome(1), Some(StepOutcome::Skipped));
+        assert_eq!(changed.state(), S::Failed);
+    }
+
+    #[test]
+    fn cancel_while_blocked_on_step_locks_and_during_finally() {
+        let mut r = Run::new(plan(&[RUN, LOCKED], &[(true, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                Input::LocksBusy { holder: "x".into() },
+                Input::Cancel,
+                checked(),
+                Input::Cancel,
+                ended(Cause::Cancelled),
+                checked(),
+            ],
+        );
+        assert!(a.contains(&Action::WaitForLocks { holder: "x".into() }));
+        assert!(a.contains(&Action::KillStep));
+        assert_eq!(
+            a.last(),
+            Some(&Action::AskFinally {
+                tree_changed: false
+            }),
+            "D66: an always step after a cancelled finally step is offered"
+        );
+        assert_eq!(r.outcome(2), Some(StepOutcome::Cancelled));
+        let a = feed(&mut r, vec![Input::Cancel]);
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Cancelled,
+                reason: Some("cancelled")
+            })
+        );
+        assert_eq!(r.outcome(3), Some(StepOutcome::Skipped));
+    }
+
+    #[test]
+    fn an_offer_after_a_cancelled_finally_step_can_be_accepted_d66() {
+        let mut r = Run::new(plan(&[RUN], &[(true, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                checked(),
+                ended(Cause::Cancelled),
+                checked(),
+                Input::FinallyAccepted,
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(r.outcome(1), Some(StepOutcome::Cancelled));
+        assert_eq!(r.outcome(2), Some(StepOutcome::Passed));
+        assert!(matches!(a.last(), Some(Action::End { .. })), "{a:?}");
+    }
+
+    #[test]
+    fn a_step_that_fails_before_spawn_is_not_spawned_and_finally_follows() {
+        for (cause, reason) in [
+            (Cause::Preamble, "preamble-failed"),
+            (Cause::Journal, "journal-failed"),
+        ] {
+            let mut r = Run::new(plan(&[RUN, RUN], &[(true, false)]));
+            let a = feed(
+                &mut r,
+                vec![
+                    Input::Approved,
+                    Input::LocksAcquired,
+                    checked(),
+                    exited(true, &[]),
+                    checked(),
+                    ended(cause),
+                    checked(),
+                ],
+            );
+            assert_eq!(r.outcome(1), Some(StepOutcome::Failed));
+            assert_eq!(r.reason(1), Some(reason));
+            assert_eq!(
+                a.last(),
+                Some(&Action::StartStep),
+                "{reason}: the always step runs"
+            );
+        }
+        let mut first = Run::new(plan(&[RUN], &[(true, false)]));
+        let a = feed(
+            &mut first,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                ended(Cause::Preamble),
+            ],
+        );
+        assert_eq!(
+            first.outcome(1),
+            Some(StepOutcome::Skipped),
+            "nothing was spawned"
+        );
+        assert!(matches!(a.last(), Some(Action::End { .. })));
+    }
+
+    #[test]
+    fn waivers_in_a_main_step_continue_the_run() {
+        let mut r = Run::new(plan(&[RUN, RUN], &[]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[("a", true)]),
+                Input::Waived { gate: "a".into() },
+                checked(),
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(r.outcome(0), Some(StepOutcome::Waived));
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Succeeded,
+                reason: None
+            })
+        );
+        let mut no = Run::new(plan(&[RUN, RUN], &[]));
+        feed(
+            &mut no,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[("a", true)]),
+                Input::WaiverDeclined,
+            ],
+        );
+        assert_eq!((no.state(), no.reason(0)), (S::Failed, Some("gate")));
+        assert!(no.input(Input::StepApproved).is_err());
+    }
+}
