@@ -95,3 +95,20 @@ fn with_a_ref_the_committed_definitions_are_used_and_the_worktree_is_not() {
         err(&o)
     );
 }
+
+#[test]
+fn a_semantic_error_is_exit_10_and_a_forbidden_script_exit_11_for_every_command() {
+    let f = Fixture::new("defs-checks");
+    with_pipelines(&f);
+    f.put(
+        ".ordo/pipelines/hello.toml",
+        &PIPELINE.replace("no_gates = \"demo\"", "no_gates = \"\""),
+    );
+    let o = f.run(&["submit", "block", "-"], BLOCK);
+    assert_eq!(code(&o), 10, "{}", err(&o));
+    assert!(err(&o).contains("step say"), "{}", err(&o));
+    f.put(".ordo/pipelines/hello.toml", PIPELINE);
+    f.put(".ordo/scripts/say.sh", "sops -d secrets.yaml\n");
+    let o = f.run(&["submit", "block", "-"], BLOCK);
+    assert_eq!(code(&o), 11, "{}", err(&o));
+}

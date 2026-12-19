@@ -7,6 +7,7 @@
 
 pub mod check;
 pub mod defs;
+pub mod pipeline;
 
 use std::path::{Path, PathBuf};
 

@@ -1,0 +1,673 @@
+//! Semantic checks of pipelines (spec 6.8 "Pipeline checks", 7.1, 7.5, 10.4; D29, D38, D39).
+//! Any error refuses the whole config (D51): exit 10; a forbid match in a pipeline's script is a
+//! policy refusal, exit 11.
+//!
+//! P1a runs pipelines without artifacts, parsers, obligations, multi choices and choices
+//! commands; a pipeline using one of them is refused at load, naming the feature, until P1b.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use ordo_model::names::{ident, input_name, value_name, var_name};
+use ordo_model::pipeline::{InputType, Pipeline, PipelineKind, RunStep, Step};
+use ordo_model::project::{Handoff, ProjectConfig};
+use regex::Regex;
+
+use crate::check::{forbid_hits, parse_duration};
+use crate::defs::{Definitions, check_path};
+
+/// Why the definitions were refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PipelineError {
+    /// Semantic errors (exit 10).
+    #[error("{}", .0.join("; "))]
+    Invalid(Vec<String>),
+    /// Forbid patterns matched a pipeline's script (exit 11).
+    #[error("forbid: {}", .0.join("; "))]
+    Forbidden(Vec<String>),
+}
+
+/// The text of a run step's script: inline, or the file as read with the definitions.
+pub fn script_text<'a>(step: &'a RunStep, scripts: &'a BTreeMap<String, String>) -> &'a str {
+    match (&step.script, &step.file) {
+        (Some(s), _) => s,
+        (None, Some(f)) => scripts.get(f).map_or("", String::as_str),
+        (None, None) => "",
+    }
+}
+
+/// Every main step in order with its stage id.
+pub fn main_steps(p: &Pipeline) -> impl Iterator<Item = (&str, &Step)> {
+    p.stages
+        .iter()
+        .flat_map(|s| s.steps.iter().map(move |step| (s.id.as_str(), step)))
+}
+
+/// Collects every `${...}` path of a gate's operands; unterminated ones are reported as `None`.
+struct Recorder(RefCell<Vec<String>>);
+
+impl ordo_gate::compare::Resolve for Recorder {
+    fn resolve(&self, path: &str) -> Option<String> {
+        self.0.borrow_mut().push(path.to_owned());
+        Some(String::new())
+    }
+}
+
+/// What a reference may name from where it stands.
+struct Scope<'a> {
+    inputs: &'a BTreeSet<&'a str>,
+    /// Run steps visible as `steps.<id>`: earlier main steps (finally: every main step).
+    visible: &'a BTreeMap<&'a str, &'a RunStep>,
+    own: &'a RunStep,
+}
+
+fn reference_error(path: &str, scope: &Scope) -> Option<String> {
+    if matches!(path, "run.started_at" | "step.started_at") {
+        return None;
+    }
+    if let Some(n) = path.strip_prefix("inputs.") {
+        return (!scope.inputs.contains(n)).then(|| format!("${{{path}}}: no input {n:?}"));
+    }
+    if let Some(rest) = path.strip_prefix("self.") {
+        return member_error(path, rest, scope.own);
+    }
+    let Some(rest) = path.strip_prefix("steps.") else {
+        return Some(format!("${{{path}}}: not a reference ordo knows (D39)"));
+    };
+    let Some((id, member)) = rest.split_once('.') else {
+        return Some(format!("${{{path}}}: incomplete"));
+    };
+    let Some(step) = scope.visible.get(id) else {
+        return Some(format!(
+            "${{{path}}}: {id:?} is not an earlier run step of this pipeline"
+        ));
+    };
+    if member == "rc" {
+        return None;
+    }
+    member_error(path, member, step)
+}
+
+fn member_error(path: &str, member: &str, step: &RunStep) -> Option<String> {
+    if let Some(n) = member.strip_prefix("gates.") {
+        let declared = step.gates.iter().any(|g| g.name == n);
+        return (!declared).then(|| format!("${{{path}}}: step {} declares no gate {n}", step.id));
+    }
+    if let Some(n) = member.strip_prefix("vars.") {
+        let declared = step.sets.iter().any(|s| s == n);
+        return (!declared).then(|| format!("${{{path}}}: {n} is not in step {}'s sets", step.id));
+    }
+    if member.starts_with("parsed.") {
+        return Some(format!(
+            "${{{path}}}: step {} declares no parser (parsers arrive in P1b)",
+            step.id
+        ));
+    }
+    Some(format!("${{{path}}}: not a reference ordo knows (D39)"))
+}
+
+fn not_yet(what: &str, feature: &str, errors: &mut Vec<String>) {
+    errors.push(format!(
+        "{what}: {feature} arrive in P1b; not yet supported"
+    ));
+}
+
+fn p1b_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
+    if !r.produces.is_empty() || !r.consumes.is_empty() {
+        not_yet(what, "artifacts", errors);
+    }
+    if !r.parsers.is_empty() {
+        not_yet(what, "parsers", errors);
+    }
+    if r.opens.is_some() || r.closes.is_some() {
+        not_yet(what, "obligations", errors);
+    }
+}
+
+struct Ctx<'a> {
+    config: &'a ProjectConfig,
+    scripts: &'a BTreeMap<String, String>,
+    inputs: BTreeSet<&'a str>,
+    vars: BTreeMap<String, String>,
+    errors: Vec<String>,
+}
+
+fn duration(what: &str, field: &str, value: Option<&str>, errors: &mut Vec<String>) {
+    if let Some(v) = value
+        && let Err(e) = parse_duration(v)
+    {
+        errors.push(format!("{what}: {field}: {e}"));
+    }
+}
+
+fn lock_names(what: &str, locks: &[String], config: &ProjectConfig, errors: &mut Vec<String>) {
+    let allowed: Vec<String> = config
+        .resources
+        .as_ref()
+        .map(|r| r.allowed.clone())
+        .unwrap_or_default();
+    for lock in locks {
+        if lock.contains("{{") {
+            continue;
+        }
+        if !ordo_store::locks::valid_name(lock) {
+            errors.push(format!("{what}: lock {lock:?} is not a valid name"));
+            continue;
+        }
+        if !allowed
+            .iter()
+            .any(|p| ordo_store::locks::pattern_matches(p, lock))
+        {
+            errors.push(format!(
+                "{what}: lock {lock:?} matches no pattern in resources.allowed"
+            ));
+        }
+    }
+}
+
+fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
+    let errors = &mut ctx.errors;
+    p1b_errors(what, r, errors);
+    match ctx.config.executors.get(&r.executor) {
+        None => errors.push(format!("{what}: executor {:?} is not defined", r.executor)),
+        Some(e) if r.tty && e.handoff != Handoff::File => errors.push(format!(
+            "{what}: tty steps need a file hand-off executor; {} uses stdin",
+            r.executor
+        )),
+        Some(_) => {}
+    }
+    match (&r.file, &r.script) {
+        (Some(_), Some(_)) | (None, None) => {
+            errors.push(format!("{what}: exactly one of file and script"));
+        }
+        _ => {}
+    }
+    let text = script_text(r, ctx.scripts);
+    if text.trim().is_empty() {
+        errors.push(format!("{what}: the script is empty"));
+    }
+    if text.contains('\0') {
+        errors.push(format!("{what}: the script contains NUL"));
+    }
+    duration(what, "timeout", r.timeout.as_deref(), errors);
+    duration(
+        what,
+        "expected_duration",
+        r.expected_duration.as_deref(),
+        errors,
+    );
+    lock_names(what, &r.locks, ctx.config, errors);
+    let mut names = BTreeSet::new();
+    for g in &r.gates {
+        if let Err(e) = ordo_gate::check_contract_gate(g) {
+            errors.push(format!("{what}: {e}"));
+        }
+        if !names.insert(g.name.as_str()) {
+            errors.push(format!("{what}: gate {} is declared twice", g.name));
+        }
+        let recorder = Recorder(RefCell::new(Vec::new()));
+        if ordo_gate::compare::resolve_gate(g, &recorder).is_none() {
+            errors.push(format!("{what}: gate {}: an unterminated ${{", g.name));
+        }
+        for path in recorder.0.into_inner() {
+            if let Some(e) = reference_error(&path, scope) {
+                errors.push(format!("{what}: gate {}: {e}", g.name));
+            }
+        }
+    }
+    let reason = r.no_gates.as_deref().map(str::trim).unwrap_or_default();
+    if r.gates.is_empty() && r.parsers.is_empty() && reason.is_empty() {
+        errors.push(format!(
+            "{what}: a run step needs at least one gate or a no_gates reason"
+        ));
+    }
+    let mut sets = BTreeSet::new();
+    for name in &r.sets {
+        if !value_name(name) {
+            errors.push(format!(
+                "{what}: sets: {name:?} must match [a-z][a-z0-9_.]*"
+            ));
+        }
+        if !sets.insert(name.as_str()) {
+            errors.push(format!("{what}: sets: {name} is declared twice"));
+        }
+        let var = var_name(&r.id, name);
+        let at = format!("step {} var {name}", r.id);
+        if let Some(other) = ctx.vars.insert(var.clone(), at.clone()) {
+            errors.push(format!("{what}: {at} and {other} both become {var} (D38)"));
+        }
+    }
+}
+
+fn template_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
+    let Ok(mut value) = serde_json::to_value(pipe) else {
+        return;
+    };
+    let blank = |v: &mut serde_json::Value, key: &str| {
+        if let Some(o) = v.as_object_mut() {
+            o.remove(key);
+        }
+    };
+    for key in ["title", "locks"] {
+        blank(&mut value, key);
+    }
+    let step_lists = ["stages", "finally"];
+    for list in step_lists {
+        let Some(items) = value.get_mut(list).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for item in items {
+            let steps: Vec<&mut serde_json::Value> = match item.get_mut("steps") {
+                Some(serde_json::Value::Array(steps)) => steps.iter_mut().collect(),
+                _ => vec![item],
+            };
+            for step in steps {
+                // D64: scripts are never scanned, inline or from a file.
+                for key in ["locks", "opens", "closes", "no_gates", "script"] {
+                    blank(step, key);
+                }
+            }
+        }
+    }
+    let text = value.to_string();
+    if text.contains("{{") {
+        errors.push(
+            "{{ is allowed only in title, locks, opens, closes, no_gates and scripts (spec 7.1, D64)"
+                .into(),
+        );
+    }
+}
+
+fn input_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
+    let mut mangled = BTreeMap::new();
+    for (name, spec) in &pipe.inputs {
+        let what = format!("inputs.{name}");
+        if !value_name(name) {
+            errors.push(format!("{what}: names match [a-z][a-z0-9_.]*"));
+        }
+        if let Some(other) = mangled.insert(input_name(name), name) {
+            errors.push(format!(
+                "{what}: {name} and {other} both become {}",
+                input_name(name)
+            ));
+        }
+        let choice = spec.input_type == InputType::Choice;
+        if choice != spec.choices.is_some() {
+            errors.push(format!(
+                "{what}: choices go with type = \"choice\", and only there"
+            ));
+        }
+        if spec.multi && !choice {
+            errors.push(format!("{what}: multi is only for choices"));
+        } else if spec.multi {
+            not_yet(&what, "multi choices", errors);
+        }
+        let string = spec.input_type == InputType::String;
+        if string != spec.pattern.is_some() {
+            errors.push(format!(
+                "{what}: pattern is required for type = \"string\", and only there"
+            ));
+        }
+        if let Some(p) = &spec.pattern
+            && let Err(e) = Regex::new(p)
+        {
+            errors.push(format!("{what}: pattern: {e}"));
+        }
+        let Some(choices) = &spec.choices else {
+            continue;
+        };
+        match (&choices.glob, &choices.command) {
+            (Some(g), None) => {
+                if let Err(e) = check_path(g, false) {
+                    errors.push(format!("{what}: choices.glob: {e}"));
+                }
+            }
+            (None, Some(_)) => not_yet(&what, "choices commands", errors),
+            _ => errors.push(format!(
+                "{what}: exactly one of choices.glob and choices.command"
+            )),
+        }
+    }
+}
+
+fn approve_errors(
+    what: &str,
+    show: &[String],
+    visible: &BTreeMap<&str, &RunStep>,
+    errors: &mut Vec<String>,
+) {
+    for item in show {
+        let parts = item.rsplit_once('.');
+        let ok = parts.is_some_and(|(step, kind)| {
+            visible.contains_key(step) && matches!(kind, "gates" | "output" | "infos")
+        });
+        if !ok {
+            errors.push(format!(
+                "{what}: show {item:?}: expected <earlier run step>.gates|output|infos (D29)"
+            ));
+        }
+    }
+}
+
+fn kind_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
+    match pipe.kind {
+        PipelineKind::Pipeline => {
+            if pipe.for_each.is_some() || pipe.stale_after.is_some() {
+                errors.push("for_each and stale_after are only for probes".into());
+            }
+        }
+        PipelineKind::Probe => {
+            if main_steps(pipe).any(|(_, s)| matches!(s, Step::Approve(_))) {
+                errors.push("a probe has no approve steps".into());
+            }
+            match &pipe.stale_after {
+                None => errors.push("a probe needs stale_after".into()),
+                Some(d) => duration("probe", "stale_after", Some(d), errors),
+            }
+            let choice = |n: &String| {
+                pipe.inputs
+                    .get(n)
+                    .is_some_and(|i| i.input_type == InputType::Choice)
+            };
+            if pipe.for_each.as_ref().is_some_and(|n| !choice(n)) {
+                errors.push("for_each must name a choice input".into());
+            }
+        }
+    }
+}
+
+/// The semantic errors of one pipeline; forbid matches separately.
+pub fn check_pipeline(
+    config: &ProjectConfig,
+    pipe: &Pipeline,
+    scripts: &BTreeMap<String, String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut ctx = Ctx {
+        config,
+        scripts,
+        inputs: pipe.inputs.keys().map(String::as_str).collect(),
+        vars: BTreeMap::new(),
+        errors: Vec::new(),
+    };
+    if !ident(&pipe.id) {
+        ctx.errors
+            .push(format!("id {:?}: ids match [a-z][a-z0-9-]*", pipe.id));
+    }
+    if pipe.title.trim().is_empty() {
+        ctx.errors.push("title is empty".into());
+    }
+    kind_errors(pipe, &mut ctx.errors);
+    input_errors(pipe, &mut ctx.errors);
+    template_errors(pipe, &mut ctx.errors);
+    lock_names("locks", &pipe.locks, config, &mut ctx.errors);
+    if pipe.stages.is_empty() {
+        ctx.errors
+            .push("a pipeline needs at least one stage".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut stage_ids = BTreeSet::new();
+    let mut visible: BTreeMap<&str, &RunStep> = BTreeMap::new();
+    let inputs = ctx.inputs.clone();
+    for stage in &pipe.stages {
+        if !ident(&stage.id) || !stage_ids.insert(stage.id.as_str()) {
+            ctx.errors
+                .push(format!("stage {:?}: invalid or repeated id", stage.id));
+        }
+        if stage.steps.is_empty() {
+            ctx.errors.push(format!("stage {}: no steps", stage.id));
+        }
+        for step in &stage.steps {
+            let what = format!("step {}", step.id());
+            if !ident(step.id()) || !ids.insert(step.id()) {
+                ctx.errors.push(format!("{what}: invalid or repeated id"));
+            }
+            match step {
+                Step::Approve(a) => approve_errors(&what, &a.show, &visible, &mut ctx.errors),
+                Step::Run(r) => {
+                    if r.when.is_some() {
+                        ctx.errors
+                            .push(format!("{what}: when is only for finally steps"));
+                    }
+                    let scope = Scope {
+                        inputs: &inputs,
+                        visible: &visible,
+                        own: r,
+                    };
+                    run_step_errors(&mut ctx, &what, r, &scope);
+                }
+            }
+            if let Step::Run(r) = step {
+                visible.insert(r.id.as_str(), r);
+            }
+        }
+    }
+    for step in &pipe.finally {
+        let what = format!("finally step {}", step.id());
+        if !ident(step.id()) || !ids.insert(step.id()) {
+            ctx.errors.push(format!("{what}: invalid or repeated id"));
+        }
+        let Step::Run(r) = step else {
+            ctx.errors
+                .push(format!("{what}: finally steps are run steps"));
+            continue;
+        };
+        if r.when.is_none() {
+            ctx.errors.push(format!(
+                "{what}: when = \"always\" or \"offer\" is required"
+            ));
+        }
+        let scope = Scope {
+            inputs: &inputs,
+            visible: &visible,
+            own: r,
+        };
+        run_step_errors(&mut ctx, &what, r, &scope);
+    }
+    let mut hits = Vec::new();
+    let runs = main_steps(pipe)
+        .map(|(_, s)| s)
+        .chain(pipe.finally.iter())
+        .filter_map(Step::as_run);
+    for r in runs {
+        for hit in forbid_hits(config, script_text(r, scripts)) {
+            hits.push(format!("step {}: {hit}", r.id));
+        }
+    }
+    (ctx.errors, hits)
+}
+
+/// Checks every pipeline of the definitions; errors name the pipeline's file.
+pub fn check_definitions(config: &ProjectConfig, defs: &Definitions) -> Result<(), PipelineError> {
+    let mut errors = Vec::new();
+    let mut hits = Vec::new();
+    for loaded in defs.pipelines.values() {
+        let (e, h) = check_pipeline(config, &loaded.pipeline, &defs.scripts);
+        errors.extend(e.into_iter().map(|e| format!("{}: {e}", loaded.path)));
+        hits.extend(h.into_iter().map(|h| format!("{}: {h}", loaded.path)));
+    }
+    if !errors.is_empty() {
+        return Err(PipelineError::Invalid(errors));
+    }
+    if !hits.is_empty() {
+        return Err(PipelineError::Forbidden(hits));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROJECT: &str = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors.sh]\nprogram = \"sh\"\nargs = [\"-s\"]\nhandoff = \"stdin\"\ndialect = \"sh\"\nos = \"linux\"\ntarget = \"local\"\n[resources]\nallowed = [\"host:*\"]\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[[policy.forbid]]\npattern = 'sops\\s+-d'\nreason = \"no decryption\"\n[policy.release]\ndefault = \"required\"\n";
+
+    const BASE: &str = r#"schema = 1
+id = "demo"
+kind = "pipeline"
+title = "demo {{ inputs.stack }}"
+locks = ["host:{{ inputs.stack }}"]
+[inputs.stack]
+type = "string"
+pattern = '^[a-z]+$'
+[[stages]]
+id = "pre"
+  [[stages.steps]]
+  id = "check"
+  type = "run"
+  executor = "sh"
+  script = "ordo_set before x"
+  sets = ["before"]
+  gates = [{ name = "n", eq = "${inputs.stack}" }]
+[[stages]]
+id = "gate"
+  [[stages.steps]]
+  id = "look"
+  type = "approve"
+  show = ["check.gates", "check.output"]
+[[stages]]
+id = "real"
+  [[stages.steps]]
+  id = "apply"
+  type = "run"
+  executor = "sh"
+  script = "true"
+  gates = [{ name = "same", eq = "${steps.check.vars.before}" }, { name = "rc", int = { eq = "${steps.check.rc}" } }]
+[[finally]]
+id = "cleanup"
+when = "always"
+type = "run"
+executor = "sh"
+script = "true"
+no_gates = "cleanup"
+"#;
+
+    fn check(text: &str) -> (Vec<String>, Vec<String>) {
+        let config = crate::project_from_toml(PROJECT).unwrap_or_else(|e| panic!("{e}"));
+        let pipe = crate::pipeline_from_toml("x.toml", text).unwrap_or_else(|e| panic!("{e}"));
+        check_pipeline(&config, &pipe, &BTreeMap::new())
+    }
+
+    fn errors(text: &str) -> String {
+        check(text).0.join("\n")
+    }
+
+    #[test]
+    fn a_valid_pipeline_has_no_errors() {
+        assert_eq!(check(BASE), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn references_follow_d39() {
+        let later = BASE.replace("${inputs.stack}", "${steps.apply.gates.same}");
+        assert!(
+            errors(&later).contains("not an earlier run step"),
+            "{}",
+            errors(&later)
+        );
+        let undeclared = BASE.replace("${steps.check.vars.before}", "${steps.check.vars.after}");
+        assert!(errors(&undeclared).contains("not in step check's sets"));
+        let gate = BASE.replace("${steps.check.rc}", "${steps.check.gates.nope}");
+        assert!(errors(&gate).contains("declares no gate nope"));
+        let input = BASE.replace("${inputs.stack}", "${inputs.other}");
+        assert!(errors(&input).contains("no input"));
+        let unknown = BASE.replace("${inputs.stack}", "${env.HOME}");
+        assert!(errors(&unknown).contains("D39"));
+        let parsed = BASE.replace("${inputs.stack}", "${self.parsed.tf.add}");
+        assert!(errors(&parsed).contains("P1b"));
+        let open = BASE.replace("${inputs.stack}", "${inputs.stack");
+        assert!(errors(&open).contains("unterminated"));
+        let own = BASE.replace("${inputs.stack}", "${self.vars.before}");
+        assert_eq!(errors(&own), "");
+    }
+
+    #[test]
+    fn finally_steps_may_name_any_main_step_and_need_when() {
+        let refs = BASE.replace(
+            "no_gates = \"cleanup\"",
+            "gates = [{ name = \"x\", eq = \"${steps.apply.gates.same}\" }]",
+        );
+        assert_eq!(errors(&refs), "");
+        let without = BASE.replace("when = \"always\"\n", "");
+        assert!(errors(&without).contains("when = \"always\" or \"offer\" is required"));
+        let main = BASE.replace(
+            "  id = \"apply\"\n",
+            "  id = \"apply\"\n  when = \"offer\"\n",
+        );
+        assert!(errors(&main).contains("only for finally steps"));
+    }
+
+    #[test]
+    fn declared_vars_must_not_collide_after_mangling() {
+        let two = BASE
+            .replace("id = \"check\"", "id = \"a-b\"")
+            .replace("steps.check.", "steps.a-b.")
+            .replace("show = [\"check.gates\", \"check.output\"]", "show = []")
+            .replace(
+                "  id = \"apply\"\n  type = \"run\"\n",
+                "  id = \"apply\"\n  type = \"run\"\n  sets = [\"x\"]\n",
+            )
+            .replace("sets = [\"before\"]", "sets = [\"c\"]")
+            .replace("vars.before", "vars.c")
+            .replace("id = \"apply\"", "id = \"a\"")
+            .replace("sets = [\"x\"]", "sets = [\"b.c\"]");
+        assert!(
+            errors(&two).contains("both become ORDO_VAR_A_B_C"),
+            "{}",
+            errors(&two)
+        );
+    }
+
+    #[test]
+    fn approve_steps_show_earlier_run_steps_only() {
+        let later = BASE.replace("\"check.output\"", "\"apply.output\"");
+        assert!(errors(&later).contains("D29"));
+        let kind = BASE.replace("\"check.output\"", "\"check.stderr\"");
+        assert!(errors(&kind).contains("D29"));
+    }
+
+    #[test]
+    fn templating_outside_display_fields_and_p1b_features_are_refused() {
+        let script = BASE.replace(
+            "script = \"true\"\n  gates",
+            "script = \"echo '{{ run.id }}'\"\n  gates",
+        );
+        assert!(
+            !errors(&script).contains("{{ is allowed only"),
+            "D64: an inline script may contain {{{{"
+        );
+        let executor = BASE.replacen("executor = \"sh\"", "executor = \"{{ inputs.stack }}\"", 1);
+        assert!(errors(&executor).contains("{{ is allowed only"));
+        let artifacts = BASE.replace(
+            "  script = \"true\"\n  gates",
+            "  script = \"true\"\n  produces = [{ name = \"p\", path = \"p.bin\" }]\n  gates",
+        );
+        assert!(errors(&artifacts).contains("artifacts arrive in P1b"));
+        let multi = BASE.replace(
+            "type = \"string\"\npattern = '^[a-z]+$'",
+            "type = \"choice\"\nchoices.glob = \"x/*/\"\nmulti = true",
+        );
+        assert!(errors(&multi).contains("multi choices arrive in P1b"));
+    }
+
+    #[test]
+    fn inputs_rules_and_probes_are_checked() {
+        let no_pattern = BASE.replace("pattern = '^[a-z]+$'\n", "");
+        assert!(errors(&no_pattern).contains("pattern is required"));
+        let probe = BASE.replace("kind = \"pipeline\"", "kind = \"probe\"");
+        let e = errors(&probe);
+        assert!(
+            e.contains("no approve steps") && e.contains("stale_after"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_forbidden_script_is_a_policy_hit_not_an_error() {
+        let bad = BASE.replace(
+            "script = \"true\"\n  gates",
+            "script = \"sops -d x\"\n  gates",
+        );
+        let (e, hits) = check(&bad);
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+}

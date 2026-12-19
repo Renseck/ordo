@@ -5,6 +5,7 @@
 //! `schema/v1/` are generated from these types by [`schema_json`] and checked by a drift test.
 
 pub mod gate;
+pub mod names;
 pub mod pipeline;
 pub mod project;
 pub mod record;

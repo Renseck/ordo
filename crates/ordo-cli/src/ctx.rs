@@ -153,8 +153,16 @@ pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
 }
 
 fn definitions(config: &ProjectConfig, tree: &dyn Tree) -> Result<Definitions, Fail> {
-    ordo_config::defs::load(config, tree)
-        .map_err(|errors| Fail::new(Exit::Invalid, errors.join("; ")))
+    use ordo_config::pipeline::PipelineError;
+    let defs = ordo_config::defs::load(config, tree)
+        .map_err(|errors| Fail::new(Exit::Invalid, errors.join("; ")))?;
+    match ordo_config::pipeline::check_definitions(config, &defs) {
+        Ok(()) => Ok(defs),
+        Err(PipelineError::Invalid(e)) => Err(Fail::new(Exit::Invalid, e.join("; "))),
+        Err(PipelineError::Forbidden(h)) => {
+            Err(Fail::new(Exit::Policy, format!("forbid: {}", h.join("; "))))
+        }
+    }
 }
 
 /// The definitions in the working tree (no ref). Symlinks are neither listed nor read.

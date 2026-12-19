@@ -21,19 +21,7 @@ pub enum PreambleError {
     Collision(String, String, String),
 }
 
-/// `name` upper-cased, every character outside `[A-Z0-9]` replaced by `_` (spec section 8.2).
-pub fn mangle(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            let u = c.to_ascii_uppercase();
-            if u.is_ascii_uppercase() || u.is_ascii_digit() {
-                u
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
+pub use ordo_model::names::mangle;
 
 /// Why a value cannot be quoted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
