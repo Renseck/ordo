@@ -1,99 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Submission",
-  "description": "A block submission.",
-  "type": "object",
-  "properties": {
-    "context": {
-      "description": "Where the block comes from (e.g. a plan step); shown and recorded.",
-      "type": [
-        "string",
-        "null"
-      ]
+  "title": "AnySubmission",
+  "description": "Any queued submission, by its `kind`: the schema `submission.json` describes this type.",
+  "anyOf": [
+    {
+      "description": "`kind = \"block\"`.",
+      "$ref": "#/$defs/Submission"
     },
-    "executor": {
-      "description": "The executor's name.",
-      "type": "string"
-    },
-    "gates": {
-      "description": "Contract gates.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/GateSpec"
-      }
-    },
-    "kind": {
-      "description": "The submission kind.",
-      "$ref": "#/$defs/SubmissionKind"
-    },
-    "locks": {
-      "description": "Step-level locks.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "no_gates": {
-      "description": "The reason the step has no gates.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "outcomes": {
-      "description": "The decision table.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Outcome"
-      }
-    },
-    "rc": {
-      "description": "The expected rc (default 0, shown at approval).",
-      "type": "integer",
-      "format": "int32",
-      "default": 0
-    },
-    "schema": {
-      "description": "The file-format major.",
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0
-    },
-    "script": {
-      "description": "The script, without the preamble.",
-      "type": "string"
-    },
-    "submitted_by": {
-      "description": "Who submitted it, as claimed.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "timeout": {
-      "description": "A timeout, `<int>(s|m|h)`.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "title": {
-      "description": "A one-line title.",
-      "type": "string"
-    },
-    "tty": {
-      "description": "Whether the step needs a terminal.",
-      "type": "boolean",
-      "default": false
+    {
+      "description": "`kind = \"start\"`.",
+      "$ref": "#/$defs/StartRequest"
     }
-  },
-  "additionalProperties": false,
-  "required": [
-    "schema",
-    "kind",
-    "title",
-    "executor",
-    "script"
   ],
   "$defs": {
     "GateSpec": {
@@ -169,6 +86,31 @@
       "additionalProperties": false,
       "required": [
         "name"
+      ]
+    },
+    "InputValue": {
+      "description": "An input value as an agent or the command line gives it.",
+      "anyOf": [
+        {
+          "description": "A bool input.",
+          "type": "boolean"
+        },
+        {
+          "description": "An int input.",
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "description": "A string or single choice (or any value given as text).",
+          "type": "string"
+        },
+        {
+          "description": "A multi choice.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       ]
     },
     "IntBounds": {
@@ -277,6 +219,75 @@
         "action"
       ]
     },
+    "ParserKind": {
+      "description": "The closed parser set (section 10.7).",
+      "oneOf": [
+        {
+          "description": "The `PLAY RECAP` block of the step's output.",
+          "type": "string",
+          "const": "ansible-recap"
+        },
+        {
+          "description": "`terraform show -json` of a plan, from the parser's script.",
+          "type": "string",
+          "const": "terraform-plan"
+        },
+        {
+          "description": "The `Apply complete!` line of the step's output.",
+          "type": "string",
+          "const": "terraform-apply"
+        }
+      ]
+    },
+    "ParserSpec": {
+      "description": "A parser of a step.",
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "description": "The artifact the parser's script reads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The parser's script file under `.ordo/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gates": {
+          "description": "Parser gates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateSpec"
+          }
+        },
+        "parser": {
+          "description": "Which parser.",
+          "$ref": "#/$defs/ParserKind"
+        },
+        "script": {
+          "description": "The parser's script text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "The parser script's timeout; none when absent (D45).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parser"
+      ]
+    },
     "Rotation": {
       "description": "`after = (base − removed) ∪ A`, `|A| = added`, A disjoint from base, every element of A\nfully matching `added_match`; `removed ⊆ base`.",
       "type": "object",
@@ -381,6 +392,166 @@
         }
       },
       "additionalProperties": false
+    },
+    "StartKind": {
+      "description": "The kind of a start request.",
+      "oneOf": [
+        {
+          "description": "A pipeline start request.",
+          "type": "string",
+          "const": "start"
+        }
+      ]
+    },
+    "StartRequest": {
+      "description": "A pipeline start request (section 7.4).",
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "Where the request comes from; shown and recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputs": {
+          "description": "The inputs the agent fixes; missing ones are asked for at take time (D35).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/InputValue"
+          }
+        },
+        "kind": {
+          "description": "`start`.",
+          "$ref": "#/$defs/StartKind"
+        },
+        "pipeline": {
+          "description": "The pipeline id.",
+          "type": "string"
+        },
+        "schema": {
+          "description": "The file-format major.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "submitted_by": {
+          "description": "Who submitted it, as claimed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "kind",
+        "pipeline"
+      ]
+    },
+    "Submission": {
+      "description": "A block submission.",
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "Where the block comes from (e.g. a plan step); shown and recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executor": {
+          "description": "The executor's name.",
+          "type": "string"
+        },
+        "gates": {
+          "description": "Contract gates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateSpec"
+          }
+        },
+        "kind": {
+          "description": "The submission kind.",
+          "$ref": "#/$defs/SubmissionKind"
+        },
+        "locks": {
+          "description": "Step-level locks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "no_gates": {
+          "description": "The reason the step has no gates.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcomes": {
+          "description": "The decision table.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Outcome"
+          }
+        },
+        "parsers": {
+          "description": "Parsers that need no artifact (`ansible-recap`, `terraform-apply`), in declaration order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ParserSpec"
+          }
+        },
+        "rc": {
+          "description": "The expected rc (default 0, shown at approval).",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "schema": {
+          "description": "The file-format major.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "script": {
+          "description": "The script, without the preamble.",
+          "type": "string"
+        },
+        "submitted_by": {
+          "description": "Who submitted it, as claimed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "A timeout, `<int>(s|m|h)`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A one-line title.",
+          "type": "string"
+        },
+        "tty": {
+          "description": "Whether the step needs a terminal.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "kind",
+        "title",
+        "executor",
+        "script"
+      ]
     },
     "SubmissionKind": {
       "description": "The submission kinds this binary reads.",

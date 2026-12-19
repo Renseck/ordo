@@ -1,0 +1,843 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pipeline",
+  "description": "A pipeline definition.",
+  "type": "object",
+  "properties": {
+    "finally": {
+      "description": "Finally steps, run after the main steps (section 11.4).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "for_each": {
+      "description": "Probes only: run once per discovered value of this choice input (P3).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "The pipeline id, `[a-z][a-z0-9-]*`, unique in the project.",
+      "type": "string"
+    },
+    "inputs": {
+      "description": "The inputs, by name; every input is required (D35).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/InputSpec"
+      }
+    },
+    "kind": {
+      "description": "A pipeline or a probe.",
+      "$ref": "#/$defs/PipelineKind"
+    },
+    "locks": {
+      "description": "Pipeline-level locks, held from run start to the end; display templating allowed.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "release": {
+      "description": "Overrides `policy.release.default` for this pipeline.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReleaseMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "description": "The file-format major.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "stages": {
+      "description": "The stages, run in order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Stage"
+      }
+    },
+    "stale_after": {
+      "description": "Probes only, required there: the age after which a probe result is stale (P3).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "description": "The title; display templating (`{{ inputs.<n> }}`, `{{ run.id }}`) allowed.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "title",
+    "stages"
+  ],
+  "$defs": {
+    "Choices": {
+      "description": "Where a choice's values come from: exactly one of `glob` and `command`.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "A script on an executor, one value per output line (D36).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChoicesCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "glob": {
+          "description": "A glob relative to the definitions tree; the value is the basename (D32).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChoicesCommand": {
+      "description": "A choices command (D36): run only from the operator client's input form.",
+      "type": "object",
+      "properties": {
+        "executor": {
+          "description": "The executor that runs it.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The script file under `.ordo/`; exactly one of `file` and `script`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "script": {
+          "description": "The script text; exactly one of `file` and `script`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "The timeout, `<int>(s|m|h)`; required.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "executor",
+        "timeout"
+      ]
+    },
+    "FinallyWhen": {
+      "description": "When a finally step runs (section 11.4).",
+      "oneOf": [
+        {
+          "description": "After success, failure and cancel.",
+          "type": "string",
+          "const": "always"
+        },
+        {
+          "description": "After success; offered to the human after failure or cancel.",
+          "type": "string",
+          "const": "offer"
+        }
+      ]
+    },
+    "GateSpec": {
+      "description": "One gate as declared.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Exact string equality.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "int": {
+          "description": "The value as an i64, with one or two bounds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "description": "A regex the whole value must match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The value's name, `[a-z][a-z0-9_.]*`.",
+          "type": "string"
+        },
+        "ne": {
+          "description": "Exact string inequality.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set": {
+          "description": "The value as a set of whitespace-separated tokens.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "description": "The value as an RFC 3339 timestamp with offset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waivable": {
+          "description": "Whether the human may waive a failure of this gate (spec section 10.6).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "InputSpec": {
+      "description": "One input.",
+      "type": "object",
+      "properties": {
+        "choices": {
+          "description": "Where a choice's values come from; required for `choice`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Choices"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "multi": {
+          "description": "A choice that takes a set of values (D37).",
+          "type": "boolean"
+        },
+        "pattern": {
+          "description": "The regex a string must fully match; required for `string`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The value's type.",
+          "$ref": "#/$defs/InputType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "InputType": {
+      "description": "The type of an input (section 7.5).",
+      "oneOf": [
+        {
+          "description": "One of the discovered values (or a set of them with `multi`).",
+          "type": "string",
+          "const": "choice"
+        },
+        {
+          "description": "Text that fully matches `pattern`.",
+          "type": "string",
+          "const": "string"
+        },
+        {
+          "description": "`true` or `false`.",
+          "type": "string",
+          "const": "bool"
+        },
+        {
+          "description": "An i64.",
+          "type": "string",
+          "const": "int"
+        }
+      ]
+    },
+    "IntBounds": {
+      "description": "Integer bounds; one or two of them.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ge": {
+          "description": "Greater than or equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gt": {
+          "description": "Greater than.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "le": {
+          "description": "Less than or equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lt": {
+          "description": "Less than.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ne": {
+          "description": "Not equal to.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntOperand": {
+      "description": "An integer operand: a literal or a `${...}` reference.",
+      "anyOf": [
+        {
+          "description": "A literal.",
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "description": "A string holding a `${...}` reference.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParserKind": {
+      "description": "The closed parser set (section 10.7).",
+      "oneOf": [
+        {
+          "description": "The `PLAY RECAP` block of the step's output.",
+          "type": "string",
+          "const": "ansible-recap"
+        },
+        {
+          "description": "`terraform show -json` of a plan, from the parser's script.",
+          "type": "string",
+          "const": "terraform-plan"
+        },
+        {
+          "description": "The `Apply complete!` line of the step's output.",
+          "type": "string",
+          "const": "terraform-apply"
+        }
+      ]
+    },
+    "ParserSpec": {
+      "description": "A parser of a step.",
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "description": "The artifact the parser's script reads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The parser's script file under `.ordo/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gates": {
+          "description": "Parser gates.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateSpec"
+          }
+        },
+        "parser": {
+          "description": "Which parser.",
+          "$ref": "#/$defs/ParserKind"
+        },
+        "script": {
+          "description": "The parser's script text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "The parser script's timeout; none when absent (D45).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parser"
+      ]
+    },
+    "PipelineKind": {
+      "description": "The kind of a pipeline.",
+      "oneOf": [
+        {
+          "description": "Started by the human, from a start request or `ordo start`.",
+          "type": "string",
+          "const": "pipeline"
+        },
+        {
+          "description": "Started by the console's refresh (P3).",
+          "type": "string",
+          "const": "probe"
+        }
+      ]
+    },
+    "Produce": {
+      "description": "A produced artifact.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The artifact's name, unique in the pipeline.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its path relative to `<artifacts.root>/<run-id>/`.",
+          "type": "string"
+        },
+        "sensitive": {
+          "description": "Deleted after the run on every exit path; never readable through the agent CLI.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path"
+      ]
+    },
+    "ReleaseMode": {
+      "description": "Whether records need a release.",
+      "oneOf": [
+        {
+          "description": "A human releases each record before the agent reads its output.",
+          "type": "string",
+          "const": "required"
+        },
+        {
+          "description": "Records are readable at once.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "Rotation": {
+      "description": "`after = (base − removed) ∪ A`, `|A| = added`, A disjoint from base, every element of A\nfully matching `added_match`; `removed ⊆ base`.",
+      "type": "object",
+      "properties": {
+        "added": {
+          "description": "How many elements were added.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "added_match": {
+          "description": "A regex every added element must fully match.",
+          "type": "string"
+        },
+        "base": {
+          "description": "The set before.",
+          "$ref": "#/$defs/SetOperand"
+        },
+        "removed": {
+          "description": "The elements removed.",
+          "$ref": "#/$defs/SetOperand"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "base",
+        "removed",
+        "added",
+        "added_match"
+      ]
+    },
+    "SetOperand": {
+      "description": "A set operand: a list of tokens, or a string (tokens split on ASCII whitespace, or a\n`${...}` reference).",
+      "anyOf": [
+        {
+          "description": "Explicit tokens.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Whitespace-separated tokens or a reference.",
+          "type": "string"
+        }
+      ]
+    },
+    "SetSpec": {
+      "description": "Set comparisons; exactly one key.",
+      "type": "object",
+      "properties": {
+        "empty": {
+          "description": "`true`: the value is the empty set.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "eq": {
+          "description": "The same set.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation": {
+          "description": "The rotation relation (spec section 10.3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subset": {
+          "description": "The value is a subset of the operand.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "superset": {
+          "description": "The value is a superset of the operand.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetOperand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Stage": {
+      "description": "One stage.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The stage id, unique in the pipeline.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "The steps, run in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "steps"
+      ]
+    },
+    "Step": {
+      "description": "A step: `type = \"run\"` or `type = \"approve\"`.",
+      "oneOf": [
+        {
+          "description": "Executes a script.",
+          "type": "object",
+          "properties": {
+            "closes": {
+              "description": "The obligation this step closes when it passes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "consumes": {
+              "description": "Artifacts this step consumes, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "executor": {
+              "description": "The executor's name.",
+              "type": "string"
+            },
+            "expected_duration": {
+              "description": "The expected duration, used by the blackout margin check.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "file": {
+              "description": "The script file under `.ordo/`, read with the definitions; exactly one of `file` and\n`script`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gates": {
+              "description": "Contract gates.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GateSpec"
+              }
+            },
+            "id": {
+              "description": "The step id, unique in the pipeline (finally steps included).",
+              "type": "string"
+            },
+            "locks": {
+              "description": "Step-level locks; display templating allowed.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "no_gates": {
+              "description": "The reason the step has no gates and no parsers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "opens": {
+              "description": "The obligation this step opens when it passes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parsers": {
+              "description": "Parsers, in declaration order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ParserSpec"
+              }
+            },
+            "produces": {
+              "description": "Artifacts this step produces.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Produce"
+              }
+            },
+            "rc": {
+              "description": "The expected rc (default 0, shown at approval).",
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            },
+            "script": {
+              "description": "The script text; exactly one of `file` and `script`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sets": {
+              "description": "The `::set` names this step declares (D38); exported to later steps.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "timeout": {
+              "description": "A timeout, `<int>(s|m|h)`; none when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tty": {
+              "description": "Whether the step needs a terminal (file hand-off executors only).",
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "run"
+            },
+            "when": {
+              "description": "Finally steps only, required there: `always` or `offer` (section 11.4).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FinallyWhen"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id",
+            "executor"
+          ]
+        },
+        {
+          "description": "Waits for the human (D29).",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "The step id, unique in the pipeline.",
+              "type": "string"
+            },
+            "show": {
+              "description": "What the approve-step view shows: `<step>.gates`, `<step>.output` or `<step>.infos` of\nan earlier run step.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "approve"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "id"
+          ]
+        }
+      ]
+    },
+    "TimeBounds": {
+      "description": "Timestamp bounds (RFC 3339 with offset, or a reference); one or two of them.",
+      "type": "object",
+      "properties": {
+        "eq": {
+          "description": "Equal to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ge": {
+          "description": "Not earlier than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gt": {
+          "description": "Later than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "le": {
+          "description": "Not later than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lt": {
+          "description": "Earlier than.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

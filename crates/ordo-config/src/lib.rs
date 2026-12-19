@@ -9,7 +9,7 @@ pub mod check;
 
 use std::path::{Path, PathBuf};
 
-use ordo_model::{ProjectConfig, SCHEMA_MAJORS, Submission, UserConfig};
+use ordo_model::{Pipeline, ProjectConfig, SCHEMA_MAJORS, StartRequest, Submission, UserConfig};
 use serde::de::DeserializeOwned;
 
 /// The version of this binary, compared with `min_ordo`.
@@ -173,6 +173,24 @@ pub fn submission_from_json(text: &str) -> Result<Submission, LoadError> {
     from_json("submission", text)
 }
 
+/// Loads a pipeline file; `what` names it (its path) in errors.
+pub fn pipeline_from_toml(what: &str, text: &str) -> Result<Pipeline, LoadError> {
+    from_toml(what, text)
+}
+
+/// Loads a pipeline start request.
+pub fn start_from_json(text: &str) -> Result<StartRequest, LoadError> {
+    from_json("start request", text)
+}
+
+/// A queued submission's kind, read leniently from its JSON: `Some("block")`, `Some("start")`,
+/// or whatever string `kind` holds; `None` when the text is not a JSON object with a string
+/// `kind`.
+pub fn submission_kind(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    value.get("kind")?.as_str().map(str::to_owned)
+}
+
 /// The `dirty_ignore` (and later `choices.glob`, `pipelines`) globs: globset syntax, `/` as the
 /// separator on every OS, case-insensitive on Windows and case-sensitive on Linux (spec 3).
 pub fn globs(patterns: &[String]) -> Result<globset::GlobSet, String> {
@@ -273,6 +291,87 @@ default = "required"
         let start = ok.replace("\"block\"", "\"start\"");
         assert_eq!(code(submission_from_json(&start)), Some("invalid"));
         assert_eq!(code(submission_from_json("{")), Some("syntax"));
+    }
+
+    const PIPELINE: &str = r#"
+schema = 1
+id = "tf-apply"
+kind = "pipeline"
+title = "plan, approve, apply ({{ inputs.stack }})"
+locks = ["tfstate:{{ inputs.stack }}"]
+
+[inputs.stack]
+type = "choice"
+choices.glob = "terraform/*/"
+
+[inputs.tags]
+type = "string"
+pattern = '^[a-z_,]*$'
+
+[[stages]]
+id = "plan"
+  [[stages.steps]]
+  id = "plan"
+  type = "run"
+  executor = "sh"
+  file = ".ordo/scripts/plan.sh"
+  timeout = "30m"
+  produces = [{ name = "plan", path = "plan.bin", sensitive = true }]
+  sets = ["count"]
+  gates = [{ name = "plan_written", eq = "1" }]
+    [[stages.steps.parsers]]
+    parser = "terraform-plan"
+    artifact = "plan"
+    script = 'terraform show -json "$ORDO_ARTIFACT_PLAN"'
+    gates = [{ name = "tf.destroy", int = { eq = 0 } }]
+
+[[stages]]
+id = "approve"
+  [[stages.steps]]
+  id = "approve"
+  type = "approve"
+  show = ["plan.gates", "plan.output"]
+
+[[finally]]
+id = "cleanup"
+when = "always"
+type = "run"
+executor = "sh"
+script = 'true'
+no_gates = "cleanup"
+"#;
+
+    #[test]
+    fn a_pipeline_loads_with_tagged_steps_and_unknown_step_fields_are_invalid() {
+        let p = pipeline_from_toml("x.toml", PIPELINE).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.stages.len(), 2);
+        assert_eq!(p.stages[0].steps[0].id(), "plan");
+        assert!(p.stages[1].steps[0].as_run().is_none());
+        assert_eq!(p.finally[0].as_run().map(|r| r.when.is_some()), Some(true));
+        let approve_with_script = PIPELINE.replace(
+            "show = [\"plan.gates\", \"plan.output\"]",
+            "show = []\n  script = 'true'",
+        );
+        assert_eq!(
+            code(pipeline_from_toml("x.toml", &approve_with_script)),
+            Some("invalid")
+        );
+        let bad_type = PIPELINE.replace("type = \"approve\"", "type = \"wait\"");
+        assert_eq!(
+            code(pipeline_from_toml("x.toml", &bad_type)),
+            Some("invalid")
+        );
+    }
+
+    #[test]
+    fn a_start_request_loads_and_the_kind_is_read_leniently() {
+        let text = r#"{"schema":1,"kind":"start","pipeline":"tf-apply","inputs":{"stack":"network","n":3,"on":true,"many":["a","b"]}}"#;
+        let s = start_from_json(text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.inputs.len(), 4);
+        assert_eq!(submission_kind(text).as_deref(), Some("start"));
+        assert_eq!(submission_kind("[1]"), None);
+        let block = text.replace("\"start\"", "\"block\"");
+        assert_eq!(code(start_from_json(&block)), Some("invalid"));
     }
 
     #[test]

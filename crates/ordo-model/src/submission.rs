@@ -1,9 +1,11 @@
-//! Submissions in the queue (spec section 7.3). P0 reads blocks; pipeline start requests are P1.
+//! Submissions in the queue: blocks (spec section 7.3) and pipeline start requests (section 7.4,
+//! [`crate::pipeline::StartRequest`]).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::gate::GateSpec;
+use crate::pipeline::{ParserSpec, StartRequest};
 
 /// The submission kinds this binary reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -61,7 +63,20 @@ pub struct Submission {
     /// The reason the step has no gates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_gates: Option<String>,
+    /// Parsers that need no artifact (`ansible-recap`, `terraform-apply`), in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parsers: Vec<ParserSpec>,
     /// The decision table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<Outcome>,
+}
+
+/// Any queued submission, by its `kind`: the schema `submission.json` describes this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum AnySubmission {
+    /// `kind = "block"`.
+    Block(Submission),
+    /// `kind = "start"`.
+    Start(StartRequest),
 }

@@ -255,7 +255,7 @@ fn schema(name: Option<&str>, write: bool) -> CmdResult {
         None => {
             return Err(Fail::new(
                 Exit::Usage,
-                "name a schema (project, record, submission) or pass --write",
+                "name a schema (pipeline, project, record, submission) or pass --write",
             ));
         }
     };
