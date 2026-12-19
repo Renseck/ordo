@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ordo_model::project::DirtyMode;
 use ordo_model::record::PolicyOutcome;
 
@@ -103,7 +102,7 @@ pub fn check(git: &Git, policy: &Policy<'_>, copy: &CopyPlace) -> Check {
 }
 
 fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -> Check {
-    let globs = match globs(policy.ignore) {
+    let globs = match ordo_config::globs(policy.ignore) {
         Ok(g) => g,
         Err(e) => return failed(head, e),
     };
@@ -122,20 +121,6 @@ fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -
         reason: None,
         error: None,
     }
-}
-
-/// The `dirty_ignore` globs: `/` separator, case-insensitive on Windows (spec 3).
-pub fn globs(patterns: &[String]) -> Result<GlobSet, String> {
-    let mut set = GlobSetBuilder::new();
-    for p in patterns {
-        let glob = GlobBuilder::new(p)
-            .literal_separator(true)
-            .case_insensitive(cfg!(windows))
-            .build()
-            .map_err(|e| format!("dirty_ignore {p:?}: {e}"))?;
-        set.add(glob);
-    }
-    set.build().map_err(|e| e.to_string())
 }
 
 enum Filters {

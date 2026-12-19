@@ -520,14 +520,23 @@ name = "ordo-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "jiff",
+ "ordo-config",
+ "ordo-exec",
  "ordo-model",
+ "ordo-store",
+ "serde_json",
 ]
 
 [[package]]
 name = "ordo-config"
 version = "0.1.0"
 dependencies = [
+ "globset",
+ "ordo-gate",
  "ordo-model",
+ "ordo-store",
+ "regex",
  "semver",
  "serde",
  "serde_json",
@@ -543,7 +552,7 @@ version = "0.1.0"
 name = "ordo-exec"
 version = "0.1.0"
 dependencies = [
- "globset",
+ "ordo-config",
  "ordo-model",
  "portable-pty",
  "proptest",

@@ -1,0 +1,219 @@
+//! A command's context: the definitions tree and its project config (spec 6.1, 6.7, 14.2), and
+//! the project's state dir (spec 4.1-4.3).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use ordo_exec::env::{child_env, resolve_program};
+use ordo_exec::git::{Git, Global, native};
+use ordo_model::ProjectConfig;
+use ordo_store::ProjectStore;
+use ordo_store::statedir::{self, Facts, Mode, Resolved};
+
+use crate::exit::{Exit, Fail};
+
+/// Where the project config came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The working tree (no `policy.definitions.ref`).
+    Worktree,
+    /// A git ref of the definitions tree.
+    Ref {
+        /// The ref.
+        name: String,
+        /// The commit it named when read.
+        commit: String,
+        /// Blob ids of the files read, by path.
+        blobs: BTreeMap<String, String>,
+    },
+}
+
+/// The definitions tree and the project config as loaded and checked.
+pub struct Project {
+    /// The definitions tree (the directory holding `.ordo/`).
+    pub root: PathBuf,
+    /// The config.
+    pub config: ProjectConfig,
+    /// Where it came from.
+    #[expect(dead_code, reason = "recorded by approve (P0-T14)")]
+    pub source: Source,
+}
+
+/// A process environment lookup.
+pub fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Native git on the console, hardened (spec 9.6), for `workdir`.
+pub fn console_git(workdir: &Path) -> Result<Git, Fail> {
+    let path = var("PATH");
+    let ext = var("PATHEXT");
+    let program = resolve_program("git", path.as_deref(), ext.as_deref())
+        .ok_or_else(|| Fail::new(Exit::State, "git is not on PATH"))?;
+    let own = std::env::temp_dir().join("ordo-git");
+    let lookup = |k: &str| var(k);
+    let place = native(&program, child_env(None, &lookup), &own)
+        .map_err(|e| Fail::new(Exit::Internal, format!("{}: {e}", own.display())))?;
+    Ok(Git {
+        place,
+        workdir: workdir.to_string_lossy().into_owned(),
+        global: Global::Excluded,
+    })
+}
+
+const CONFIG: &str = ".ordo/project.toml";
+
+fn parse(text: &str) -> Result<ProjectConfig, Fail> {
+    let config = ordo_config::project_from_toml(text)
+        .map_err(|e| Fail::new(Exit::Invalid, format!("{CONFIG}: {e}")))?;
+    let errors = ordo_config::check::check_project(&config);
+    if !errors.is_empty() {
+        return Err(Fail::new(
+            Exit::Invalid,
+            format!("{CONFIG}: {}", errors.join("; ")),
+        ));
+    }
+    Ok(config)
+}
+
+/// Finds and loads the project: `--project <dir>` or the first `.ordo/project.toml` at or above
+/// the current directory. With `policy.definitions.ref` set, the config is read again as a blob
+/// from that ref and that copy is the one used (spec 14.2).
+pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
+    let start = match flag {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir()
+            .map_err(|e| Fail::new(Exit::State, format!("current directory: {e}")))?,
+    };
+    let root = match flag {
+        Some(p) if p.join(CONFIG).is_file() => p.to_path_buf(),
+        Some(p) => {
+            return Err(Fail::new(
+                Exit::State,
+                format!("no {CONFIG} in {}", p.display()),
+            ));
+        }
+        None => ordo_config::discover(&start).ok_or_else(|| {
+            Fail::new(
+                Exit::State,
+                format!("no {CONFIG} at or above {}", start.display()),
+            )
+        })?,
+    };
+    let path = root.join(CONFIG);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", path.display())))?;
+    let worktree = parse(&text)?;
+    let Some(name) = worktree.policy.definitions.git_ref.clone() else {
+        return Ok(Project {
+            root,
+            config: worktree,
+            source: Source::Worktree,
+        });
+    };
+    let git = console_git(&root)?;
+    let refused = |e: ordo_exec::git::GitError| {
+        Fail::new(Exit::Policy, format!("policy.definitions.ref {name}: {e}"))
+    };
+    let commit = git
+        .rev_parse(&format!("{name}^{{commit}}"))
+        .map_err(refused)?;
+    let blob_id = git
+        .rev_parse(&format!("{commit}:{CONFIG}"))
+        .map_err(refused)?;
+    let bytes = git.blob(&commit, CONFIG).map_err(refused)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Fail::new(Exit::Invalid, format!("{CONFIG} at {name}: not UTF-8")))?;
+    let config = parse(&text)?;
+    Ok(Project {
+        root,
+        config,
+        source: Source::Ref {
+            name,
+            commit,
+            blobs: BTreeMap::from([(CONFIG.to_owned(), blob_id)]),
+        },
+    })
+}
+
+/// The resolution facts of this process (spec 4.1).
+pub fn facts() -> Result<Facts, Fail> {
+    let lookup = |k: &str| var(k);
+    let user_config_path = statedir::user_config_path(&lookup);
+    let mut user_state_dir = None;
+    if let Some(path) = &user_config_path
+        && path.is_file()
+    {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", path.display())))?;
+        let config = ordo_config::user_config_from_toml(&text)
+            .map_err(|e| Fail::new(Exit::Invalid, format!("{}: {e}", path.display())))?;
+        user_state_dir = config.state_dir;
+    }
+    let osrelease = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+    Ok(Facts {
+        override_dir: var("ORDO_STATE_DIR").map(PathBuf::from),
+        user_config_path,
+        user_state_dir,
+        os_default: statedir::os_default(&lookup),
+        in_wsl: statedir::in_wsl(&lookup, osrelease.as_deref()),
+    })
+}
+
+/// The project's state: its store, the resolution and the facts behind it.
+pub struct State {
+    /// The project's store.
+    pub store: ProjectStore,
+    /// How the root was resolved.
+    #[expect(dead_code, reason = "read by doctor and wait (P0-T15)")]
+    pub resolved: Resolved,
+    /// The facts.
+    #[expect(dead_code, reason = "read by doctor and wait (P0-T15)")]
+    pub facts: Facts,
+}
+
+/// Resolves the state dir (announcing an override on stderr) and runs the collision check. A
+/// writing command also probes the mode and refuses in read-only mode (exit 13).
+pub fn state(project: &Project, write: bool) -> Result<State, Fail> {
+    let facts = facts()?;
+    let resolved = statedir::resolve(&facts).map_err(|e| Fail::new(Exit::State, e.to_string()))?;
+    if let Some(dir) = &facts.override_dir {
+        eprintln!(
+            "ordo: state dir overridden by ORDO_STATE_DIR={}",
+            dir.display()
+        );
+    }
+    let dir = resolved.project_dir(&project.config.id);
+    let store = ProjectStore::new(dir.clone());
+    let state = State {
+        store,
+        resolved,
+        facts,
+    };
+    if !write {
+        return Ok(state);
+    }
+    let random = ordo_store::files::random_hex(4)
+        .map_err(|e| Fail::new(Exit::Internal, format!("random: {e}")))?;
+    let mode = statedir::probe_mode(&dir, &random)
+        .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", dir.display())))?;
+    if mode == Mode::ReadOnly {
+        return Err(Fail::new(
+            Exit::State,
+            format!("the state dir {} is read-only", dir.display()),
+        ));
+    }
+    let root = project.root.to_string_lossy().into_owned();
+    let clones: Vec<String> = project
+        .config
+        .clones
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+    let now = ordo_store::files::rfc3339(jiff::Timestamp::now());
+    state
+        .store
+        .check_root(&project.config.id, &root, &clones, &now)
+        .map_err(|e| Fail::new(Exit::State, e.to_string()))?;
+    Ok(state)
+}

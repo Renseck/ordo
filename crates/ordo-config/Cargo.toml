@@ -8,7 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+globset.workspace = true
+ordo-gate.workspace = true
 ordo-model.workspace = true
+ordo-store.workspace = true
+regex.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

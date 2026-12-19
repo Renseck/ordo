@@ -5,6 +5,8 @@
 //! table, so a version mismatch is reported before any unknown-field error. Pass 2 deserializes
 //! into the typed model, which denies unknown fields.
 
+pub mod check;
+
 use std::path::{Path, PathBuf};
 
 use ordo_model::{ProjectConfig, SCHEMA_MAJORS, Submission, UserConfig};
@@ -169,6 +171,21 @@ pub fn user_config_from_toml(text: &str) -> Result<UserConfig, LoadError> {
 /// Loads a block submission.
 pub fn submission_from_json(text: &str) -> Result<Submission, LoadError> {
     from_json("submission", text)
+}
+
+/// The `dirty_ignore` (and later `choices.glob`, `pipelines`) globs: globset syntax, `/` as the
+/// separator on every OS, case-insensitive on Windows and case-sensitive on Linux (spec 3).
+pub fn globs(patterns: &[String]) -> Result<globset::GlobSet, String> {
+    let mut set = globset::GlobSetBuilder::new();
+    for p in patterns {
+        let glob = globset::GlobBuilder::new(p)
+            .literal_separator(true)
+            .case_insensitive(cfg!(windows))
+            .build()
+            .map_err(|e| format!("{p:?}: {e}"))?;
+        set.add(glob);
+    }
+    set.build().map_err(|e| e.to_string())
 }
 
 /// The definitions tree: the first directory at or above `start` that holds

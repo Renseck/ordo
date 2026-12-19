@@ -1,6 +1,8 @@
 //! The `ordo` binary: agent commands (submit and read) and operator commands (approve, release,
 //! prune). Every command carries its agent mode in `after_help` (spec section 13.1).
 
+mod agent;
+mod ctx;
 mod exit;
 
 use std::io::Write;
@@ -16,8 +18,25 @@ use exit::{CmdResult, Exit, Fail};
 #[derive(Parser)]
 #[command(name = "ordo", version, about)]
 struct Cli {
+    /// The definitions tree (the directory holding .ordo/project.toml); default: the first one
+    /// at or above the current directory.
+    #[arg(long, global = true)]
+    project: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum Submit {
+    /// Submit an ad-hoc block (JSON, spec 7.3) for the human to approve; prints its id.
+    #[command(after_help = "Agent: safe")]
+    Block {
+        /// The submission file, or - for stdin.
+        file: String,
+        /// Print {"schema":1,"id":...}.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -31,6 +50,28 @@ enum Command {
         #[arg(long)]
         write: bool,
     },
+    /// List the project's executors.
+    #[command(after_help = "Agent: safe")]
+    Executors {
+        /// JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a block submission against the project without queueing it.
+    #[command(after_help = "Agent: safe")]
+    Validate {
+        /// The submission file, or - for stdin.
+        file: String,
+    },
+    /// Queue a submission for the human.
+    #[command(subcommand, after_help = "Agent: safe")]
+    Submit(Submit),
+    /// Withdraw a queued submission the operator client has not taken yet.
+    #[command(after_help = "Agent: safe")]
+    Withdraw {
+        /// The submission id.
+        id: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -42,8 +83,13 @@ fn main() -> ExitCode {
             return if usage { Exit::Usage } else { Exit::Ok }.into();
         }
     };
+    let project = cli.project.as_deref();
     let result = match cli.command {
         Command::Schema { name, write } => schema(name.as_deref(), write),
+        Command::Executors { json } => agent::executors(project, json),
+        Command::Validate { file } => agent::validate(project, &file),
+        Command::Submit(Submit::Block { file, json }) => agent::submit_block(project, &file, json),
+        Command::Withdraw { id } => agent::withdraw(project, &id),
     };
     match result {
         Ok(exit) => exit.into(),

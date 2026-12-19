@@ -194,6 +194,17 @@ impl Git {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
+    /// `rev-parse --verify --end-of-options <spec>`: an object id.
+    pub fn rev_parse(&self, spec: &str) -> Result<String, GitError> {
+        let out = self.run(
+            &["rev-parse", "--verify", "--end-of-options", spec],
+            None,
+            None,
+            &[],
+        )?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
     /// `cat-file blob <rev>:<path>`.
     pub fn blob(&self, rev: &str, path: &str) -> Result<Vec<u8>, GitError> {
         let spec = format!("{rev}:{path}");
