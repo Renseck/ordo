@@ -66,6 +66,7 @@ The gate for every task: fmt, clippy (warnings are errors) and test, with ORDO_R
 - Plans are generated, never hand-written: implement the approved spec in a planrun scratch clone, one commit per
   task, then `planrun generate`. Never edit a generated plan. No plan step runs tests only to see them fail.
 - One commit per task, message `P<N>-T<n>: <title>`. Never commit, push or rewrite history unless asked.
+- Commit messages end with a Co-Authored-By: Claude trailer.
 - Direct and technically precise, no flattery. Anything to paste elsewhere goes in a code block. Refer to code as
   path:line.
 - Rens works on Windows with PowerShell 7; commands in plans are PowerShell 7.
