@@ -7,9 +7,10 @@ use common::{Fixture, code, document_hash, err, record, submit};
 
 /// A tty block (the markers `st1>` .. `st3>` appear only when it runs, not in the approval
 /// view): Ctrl-C at the first read, a key after the cancel prompt at the second, then a
-/// long read that Ctrl-] and `y` cancel.
+/// long read that Ctrl-] and `y` cancel. Runs on bash in POSIX mode: there a trapped SIGINT
+/// ends a waiting `read` (outside POSIX mode bash restarts it).
 const TTY: &str = r#"{"schema":1,"kind":"block","title":"keys","executor":"box","tty":true,"no_gates":"keystroke test",
-  "script":"trap 'echo got-int' INT\nprintf '%s> ' st1\nIFS= read -rsn1 a\nprintf 'a=%d\\n' \"'$a\"\nprintf '%s> ' st2\nIFS= read -rsn1 b\nprintf 'b=%d\\n' \"'$b\"\nprintf '%s> ' st3\nread -r -t 60 z\n"}"#;
+  "script":"set -o posix\ntrap 'echo got-int' INT\nprintf '%s> ' st1\nIFS= read -rsn1 a\nprintf 'a=%d\\n' \"'$a\"\nprintf '%s> ' st2\nIFS= read -rsn1 b\nprintf 'b=%d\\n' \"'$b\"\nprintf '%s> ' st3\nread -r -t 60 z\n"}"#;
 
 const PASSING: &str = r#"{"schema":1,"kind":"block","title":"pass","executor":"sh",
   "script":"echo hello\nordo_gate n 7","gates":[{"name":"n","eq":"7"}]}"#;
@@ -86,9 +87,25 @@ fn a_failed_waivable_gate_is_waived_with_a_note() {
     );
 }
 
+/// Points the `box` executor at bash: the keys script needs `read -s`, `-n` and `-t`, which
+/// dash (`/bin/sh` on Debian and Ubuntu) refuses.
+fn box_on_bash(f: &Fixture) {
+    let path =
+        |shell| ordo_exec::shells::for_test(shell).map(|p| p.to_string_lossy().replace('\\', "/"));
+    let sh = path(ordo_exec::shells::Shell::Sh).unwrap_or_else(|| "sh".to_owned());
+    let bash = path(ordo_exec::shells::Shell::Bash).unwrap_or_else(|| "bash".to_owned());
+    let tail = "args = [\"{script}\"]\nhandoff = \"file\"\ndialect = ";
+    reconfigure(
+        f,
+        &format!("program = '{sh}'\n{tail}\"sh\""),
+        &format!("program = '{bash}'\n{tail}\"bash\""),
+    );
+}
+
 #[test]
 fn ctrl_c_goes_to_the_program_and_ctrl_bracket_asks_to_cancel() {
     let f = Fixture::new("keys");
+    box_on_bash(&f);
     let id = submit(&f, TTY);
     let mut pty = f.pty(&["approve", &id]);
     let text = pty.expect("approve: type the first 8 hex digits");

@@ -463,8 +463,9 @@ fn a_namespace_check_finds_the_user_s_global_only_filter() {
 }
 
 /// Windows: the same through a stub namespace, Git for Windows' `sh` as the `argv_prefix`
-/// (`sh -c 'PATH=/usr/bin:/bin:$PATH; exec "$@"' ns ...`, a PATH as a real namespace has), its `/mingw64/bin/git` as the namespace git; `env -i`,
-/// `printenv`, `mktemp`, `cp` and `rm` are MSYS2's.
+/// (`sh -c 'PATH=/usr/bin:/bin:$PATH; exec "$@"' ns ...`, a PATH as a real namespace has), and
+/// as the namespace git the `git` in the native git's `--exec-path` (no fixed install layout);
+/// `env -i`, `printenv`, `mktemp`, `cp` and `rm` are MSYS2's.
 #[cfg(windows)]
 #[test]
 fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
@@ -472,6 +473,9 @@ fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
         return;
     };
     let (repo, home) = global_filter_repo("stubns");
+    let exec_path = String::from_utf8_lossy(&repo.git(&["--exec-path"]))
+        .trim()
+        .replace('\\', "/");
     let lookup = |k: &str| std::env::var(k).ok();
     let mut env = child_env(None, &lookup);
     env.retain(|(k, _)| !k.eq_ignore_ascii_case("HOME") && !k.eq_ignore_ascii_case("USERPROFILE"));
@@ -484,7 +488,7 @@ fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
                 "PATH=/usr/bin:/bin:$PATH; exec \"$@\"".into(),
                 "ns".into(),
             ],
-            git: "/mingw64/bin/git".into(),
+            git: format!("{exec_path}/git"),
             env,
             user: Vec::new(),
         },

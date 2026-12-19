@@ -26,4 +26,5 @@ jobs:
       - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # --no-fail-fast: a failing test binary must not hide the results of the others.
+      - run: cargo test --locked --no-fail-fast
