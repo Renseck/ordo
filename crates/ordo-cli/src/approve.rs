@@ -349,6 +349,7 @@ fn probe_for(name: &str, e: &Executor, store: &ProjectStore) -> Result<Option<Pr
                         prefix,
                         git: git.clone(),
                         env: minimum,
+                        user: Vec::new(),
                     },
                     workdir: workdir.clone(),
                     global: Global::Excluded,
@@ -375,6 +376,7 @@ fn check_tree(name: &str, e: &Executor, probe: &Probe, config: &ProjectConfig) -
         dirty: c.error.is_none().then_some(!c.dirty.is_empty()),
         dirty_ignore: config.policy.adhoc.dirty_ignore.clone(),
         filters_ran: c.filters_ran,
+        filters_undefined: c.filters_undefined,
         global_config: c.global_config,
         policy: Some(c.outcome),
         error: c
@@ -427,6 +429,7 @@ fn prepare(
             dirty: None,
             dirty_ignore: Vec::new(),
             filters_ran: Vec::new(),
+            filters_undefined: Vec::new(),
             global_config: false,
             policy: None,
             error: None,

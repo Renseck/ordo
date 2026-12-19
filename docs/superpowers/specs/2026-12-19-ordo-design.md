@@ -661,8 +661,13 @@ Every git invocation by ordo goes through one function that builds the argv and 
   -c status.submoduleSummary=false --no-pager -C <workdir> <plumbing command> ...`;
 - environment: every inherited `GIT_*` variable is removed. Native executors: cleared, then the OS minimum, plus
   `GIT_CONFIG_GLOBAL=<an empty file ordo owns>`. Executor-namespace git (through `argv_prefix`):
-  `env -i PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null <git> ...`. The only `GIT_*` variables ordo sets are
-  `GIT_CONFIG_GLOBAL` and, for the tracked-file check, `GIT_INDEX_FILE` (below);
+  `env -i PATH=/usr/bin:/bin HOME=<home> [XDG_CONFIG_HOME=<dir>] GIT_CONFIG_GLOBAL=/dev/null <git> ...`, where `HOME`
+  and `XDG_CONFIG_HOME` are the namespace user's, resolved once per dirty check through the fixed argvs `<prefix>
+  printenv HOME` and `<prefix> printenv XDG_CONFIG_HOME` (exit 1: not set, left out). They let git find the user's
+  global config files (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config` or `~/.config/git/config`) exactly where it would,
+  as native git does through the OS minimum; `GIT_CONFIG_GLOBAL=/dev/null` still excludes them unless an allowed
+  global-only filter includes them. The only `GIT_*` variables ordo sets are `GIT_CONFIG_GLOBAL` and, for the
+  tracked-file check, `GIT_INDEX_FILE` (below);
 - config levels: **system and repository (local, worktree) config apply; global config does not**, by
   `GIT_CONFIG_GLOBAL`, not by relying on HOME (on Windows git derives a home from `USERPROFILE`). System config
   matters: Git for Windows sets `core.autocrlf` there;
@@ -693,7 +698,9 @@ Dirty-check requirements:
    - defined only at global level (e.g. LFS): with global config excluded it becomes a missing driver, so refuse
      (exit 11), naming it, unless listed in `allowed_filters`; then the check runs with global config included
      (`GIT_CONFIG_GLOBAL` not overridden) and the record says so;
-   - listed in `allowed_filters`: the check runs it; the record lists the filters that ran.
+   - listed in `allowed_filters`: the check runs it; the record lists the filters that ran;
+   - defined at no level: git runs no filter for it; the record lists it in `trees[].filters_undefined` instead of
+     skipping it silently.
 6. Which further config keys a dirty check can act on at the git version used is settled by V17; until then the list
    above is the minimum (I) (V17).
 
@@ -975,7 +982,7 @@ No step runs automatically. There is no resume in v1.
                   "blobs": { ".ordo/pipelines/x.toml": "<blob id>" }, "submission_sha256": null,
                   "submitted_by": "...", "context": "..." },
   "trees": [ { "executor": "wsl", "tree": "git|none", "workdir": "...", "head": "...", "dirty": false,
-               "dirty_ignore": [], "filters_ran": [], "global_config": false, "policy": "pass|flag|refuse",
+               "dirty_ignore": [], "filters_ran": [], "filters_undefined": [], "global_config": false, "policy": "pass|flag|refuse",
                "error": null } ],
   "approvals": [ { "what": "run|step:<id>|waiver:<step>/<gate>", "by": "<os user> (operator client, tty)",
                    "at": "...", "sha256": "...", "lints": [ { "severity": "warn", "message": "...", "line": 3 } ] } ],

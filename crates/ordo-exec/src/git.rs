@@ -59,6 +59,10 @@ pub enum Place {
         /// The environment of the prefix's program on the console: the OS minimum (no `GIT_*`
         /// survives); `env -i` clears it again inside the namespace.
         env: Vec<(String, String)>,
+        /// The namespace user's `HOME` and `XDG_CONFIG_HOME` (when set there), passed inside
+        /// `env -i` so git finds the global config files where it would for that user. The
+        /// dirty check resolves them once per check ([`crate::dirty::check`]).
+        user: Vec<(String, String)>,
     },
 }
 
@@ -95,9 +99,12 @@ impl Git {
         let mut argv = Vec::new();
         match &self.place {
             Place::Native { git, .. } => argv.push(git.to_string_lossy().into_owned()),
-            Place::Namespace { prefix, git, .. } => {
+            Place::Namespace {
+                prefix, git, user, ..
+            } => {
                 argv.extend(prefix.iter().cloned());
                 argv.extend(["env".into(), "-i".into(), "PATH=/usr/bin:/bin".into()]);
+                argv.extend(user.iter().map(|(k, v)| format!("{k}={v}")));
                 if self.global == Global::Excluded {
                     argv.push("GIT_CONFIG_GLOBAL=/dev/null".into());
                 }
@@ -286,6 +293,7 @@ mod tests {
                 prefix: vec!["wsl.exe".into(), "-e".into()],
                 git: "git".into(),
                 env: Vec::new(),
+                user: Vec::new(),
             },
             workdir: "/w".into(),
             global: Global::Excluded,
@@ -321,6 +329,19 @@ mod tests {
             "HEAD",
         ];
         assert_eq!(argv, expected);
+        let mut with_user = ns();
+        if let Place::Namespace { user, .. } = &mut with_user.place {
+            user.push(("HOME".into(), "/home/u".into()));
+        }
+        let argv = with_user.argv(&["x"], None);
+        assert_eq!(
+            argv[4..7],
+            [
+                "PATH=/usr/bin:/bin",
+                "HOME=/home/u",
+                "GIT_CONFIG_GLOBAL=/dev/null"
+            ]
+        );
         let mut included = ns();
         included.global = Global::Included;
         assert!(

@@ -26,6 +26,8 @@ pub struct Check {
     pub dirty: Vec<String>,
     /// Filter drivers the check ran.
     pub filters_ran: Vec<String>,
+    /// Filter drivers referenced by tracked paths but defined at no config level.
+    pub filters_undefined: Vec<String>,
     /// Whether global config applied.
     pub global_config: bool,
     /// The outcome under the policy.
@@ -62,6 +64,7 @@ fn failed(head: Option<String>, message: String) -> Check {
         head,
         dirty: Vec::new(),
         filters_ran: Vec::new(),
+        filters_undefined: Vec::new(),
         global_config: false,
         outcome: PolicyOutcome::Refuse,
         reason: Some(FAILED),
@@ -69,10 +72,21 @@ fn failed(head: Option<String>, message: String) -> Check {
     }
 }
 
-/// Runs the check. `git.global` is ignored: the check decides it from the filters.
+/// Runs the check. `git.global` is ignored: the check decides it from the filters. In an
+/// executor namespace the user's `HOME` and `XDG_CONFIG_HOME` are resolved first, so global
+/// config is found as git would find it there.
 pub fn check(git: &Git, policy: &Policy<'_>, copy: &CopyPlace) -> Check {
     let mut git = git.clone();
     git.global = Global::Excluded;
+    if let Place::Namespace { prefix, env, .. } = &git.place {
+        let found = match namespace_user(prefix, env) {
+            Ok(found) => found,
+            Err(e) => return failed(None, e),
+        };
+        if let Place::Namespace { user, .. } = &mut git.place {
+            *user = found;
+        }
+    }
     let head = match git.head() {
         Ok(h) => h,
         Err(e) => return failed(None, e.to_string()),
@@ -81,13 +95,17 @@ pub fn check(git: &Git, policy: &Policy<'_>, copy: &CopyPlace) -> Check {
         Ok(f) => f,
         Err(e) => return failed(Some(head), e.to_string()),
     };
-    let (ran, global) = match filters {
+    let (ran, undefined, global) = match filters {
         Filters::Refused(message) => {
             let mut c = failed(Some(head), message);
             c.reason = Some(FILTER);
             return c;
         }
-        Filters::Run { ran, global } => (ran, global),
+        Filters::Run {
+            ran,
+            undefined,
+            global,
+        } => (ran, undefined, global),
     };
     if global {
         git.global = Global::Included;
@@ -97,8 +115,51 @@ pub fn check(git: &Git, policy: &Policy<'_>, copy: &CopyPlace) -> Check {
         Err(message) => failed(Some(head), message),
     };
     c.filters_ran = ran;
+    c.filters_undefined = undefined;
     c.global_config = global;
     c
+}
+
+/// The namespace user's `HOME` and `XDG_CONFIG_HOME`, each through the fixed argv
+/// `<prefix> printenv <name>` (exit 1: not set there). Anything else fails the check.
+fn namespace_user(
+    prefix: &[String],
+    env: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let mut user = Vec::new();
+    for name in ["HOME", "XDG_CONFIG_HOME"] {
+        let mut argv: Vec<String> = prefix.to_vec();
+        argv.extend(["printenv".to_owned(), name.to_owned()]);
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .envs(
+                env.iter()
+                    .filter(|(k, _)| !crate::git::is_git_var(k))
+                    .cloned(),
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("{}: {e}", argv[0]))?;
+        match out.status.code() {
+            Some(0) => {}
+            Some(1) => continue,
+            rc => {
+                return Err(format!(
+                    "printenv {name} exited {rc:?}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
+        let value = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_owned();
+        if value.is_empty() || value.contains(['\n', '\0']) {
+            return Err(format!("printenv {name} gave {value:?}"));
+        }
+        user.push((name.to_owned(), value));
+    }
+    Ok(user)
 }
 
 fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -> Check {
@@ -116,6 +177,7 @@ fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -
         head,
         dirty,
         filters_ran: Vec::new(),
+        filters_undefined: Vec::new(),
         global_config: false,
         outcome,
         reason: None,
@@ -124,7 +186,11 @@ fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -
 }
 
 enum Filters {
-    Run { ran: Vec<String>, global: bool },
+    Run {
+        ran: Vec<String>,
+        undefined: Vec<String>,
+        global: bool,
+    },
     Refused(String),
 }
 
@@ -150,6 +216,7 @@ fn filters(git: &Git, allowed: &[String]) -> Result<Filters, GitError> {
     if tracked.stdout.is_empty() {
         return Ok(Filters::Run {
             ran: Vec::new(),
+            undefined: Vec::new(),
             global: false,
         });
     }
@@ -161,9 +228,11 @@ fn filters(git: &Git, allowed: &[String]) -> Result<Filters, GitError> {
     )?;
     let referenced = referenced_drivers(&attrs.stdout);
     let mut ran = Vec::new();
+    let mut undefined = Vec::new();
     let mut global = false;
     for driver in referenced {
         let Some(scopes) = defined.get(&driver) else {
+            undefined.push(driver);
             continue;
         };
         let is_allowed = allowed.contains(&driver);
@@ -183,7 +252,11 @@ fn filters(git: &Git, allowed: &[String]) -> Result<Filters, GitError> {
         global |= global_only;
         ran.push(driver);
     }
-    Ok(Filters::Run { ran, global })
+    Ok(Filters::Run {
+        ran,
+        undefined,
+        global,
+    })
 }
 
 /// `config --show-scope --null --get-regexp`: `<scope>\0<key>\n<value>\0` per entry; the driver

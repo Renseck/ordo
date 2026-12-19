@@ -348,6 +348,7 @@ fn the_namespace_check_copies_and_removes_its_index_through_fixed_argvs() {
             prefix: Vec::new(),
             git: "git".into(),
             env: child_env(None, &lookup),
+            user: Vec::new(),
         },
         workdir: repo.work().to_string_lossy().into_owned(),
         global: Global::Excluded,
@@ -366,4 +367,130 @@ fn the_namespace_check_copies_and_removes_its_index_through_fixed_argvs() {
         &CopyPlace::Namespace,
     );
     assert_eq!(dirty.dirty, ["b.txt"]);
+}
+
+#[test]
+fn a_filter_defined_nowhere_is_recorded_as_undefined() {
+    let repo = Repo::new("undefined");
+    repo.write(".gitattributes", b"*.dat filter=nowhere\n");
+    repo.write("a.dat", b"x\n");
+    repo.commit_all();
+    let c = check(&repo.git, &policy(DirtyMode::Refuse, &[], &[]), &repo.tmp());
+    assert_eq!(c.error, None);
+    assert_eq!(
+        (c.filters_ran, c.filters_undefined, c.outcome),
+        (
+            Vec::<String>::new(),
+            vec!["nowhere".to_owned()],
+            PolicyOutcome::Pass
+        )
+    );
+}
+
+/// A home with a global-only filter `glob.al`, and a repo whose `.gitattributes` uses it.
+fn global_filter_repo(tag: &str) -> (Repo, PathBuf) {
+    let home = std::env::temp_dir().join(format!("ordo-dirty-nshome-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(
+        home.join(".gitconfig"),
+        b"[filter \"glob.al\"]\n\tclean = cat\n\tsmudge = cat\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let repo = Repo::with_home(tag, Some(&home));
+    repo.write(".gitattributes", b"*.dat filter=glob.al\n");
+    repo.write("a.dat", b"x\n");
+    repo.commit_all();
+    (repo, home)
+}
+
+/// Runs the global-filter checks through a namespace `git` place: refused while not allowed,
+/// run with global config once allowed. Before the namespace user's HOME was resolved, the
+/// listing saw no global config and the driver was skipped as undefined.
+fn namespace_sees_global_only_filters(ns: &Git, repo: &Repo) {
+    let none: [String; 0] = [];
+    let refused = check(
+        ns,
+        &policy(DirtyMode::Allow, &none, &none),
+        &CopyPlace::Namespace,
+    );
+    assert_eq!(refused.reason, Some(FILTER), "{:?}", refused.error);
+    let allowed = ["glob.al".to_owned()];
+    let ran = check(
+        ns,
+        &policy(DirtyMode::Refuse, &none, &allowed),
+        &CopyPlace::Namespace,
+    );
+    assert_eq!(ran.error, None);
+    assert_eq!(
+        (
+            ran.filters_ran,
+            ran.filters_undefined,
+            ran.global_config,
+            ran.outcome
+        ),
+        (
+            vec!["glob.al".to_owned()],
+            Vec::<String>::new(),
+            true,
+            PolicyOutcome::Pass
+        )
+    );
+    let _ = repo;
+}
+
+/// Linux (CI): an executor namespace with an empty prefix; HOME comes from `printenv HOME`
+/// run as the namespace user would.
+#[cfg(unix)]
+#[test]
+fn a_namespace_check_finds_the_user_s_global_only_filter() {
+    let (repo, home) = global_filter_repo("nsglobal");
+    let lookup = |k: &str| std::env::var(k).ok();
+    let mut env = child_env(None, &lookup);
+    env.retain(|(k, _)| k != "HOME" && k != "XDG_CONFIG_HOME");
+    env.push(("HOME".into(), home.to_string_lossy().into_owned()));
+    let ns = Git {
+        place: crate::git::Place::Namespace {
+            prefix: Vec::new(),
+            git: "git".into(),
+            env,
+            user: Vec::new(),
+        },
+        workdir: repo.work().to_string_lossy().into_owned(),
+        global: Global::Excluded,
+    };
+    namespace_sees_global_only_filters(&ns, &repo);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Windows: the same through a stub namespace, Git for Windows' `sh` as the `argv_prefix`
+/// (`sh -c 'PATH=/usr/bin:/bin:$PATH; exec "$@"' ns ...`, a PATH as a real namespace has), its `/mingw64/bin/git` as the namespace git; `env -i`,
+/// `printenv`, `mktemp`, `cp` and `rm` are MSYS2's.
+#[cfg(windows)]
+#[test]
+fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
+    let Some(sh) = crate::shells::for_test(crate::shells::Shell::Sh) else {
+        return;
+    };
+    let (repo, home) = global_filter_repo("stubns");
+    let lookup = |k: &str| std::env::var(k).ok();
+    let mut env = child_env(None, &lookup);
+    env.retain(|(k, _)| !k.eq_ignore_ascii_case("HOME") && !k.eq_ignore_ascii_case("USERPROFILE"));
+    env.push(("HOME".into(), home.to_string_lossy().into_owned()));
+    let ns = Git {
+        place: crate::git::Place::Namespace {
+            prefix: vec![
+                sh.to_string_lossy().into_owned(),
+                "-c".into(),
+                "PATH=/usr/bin:/bin:$PATH; exec \"$@\"".into(),
+                "ns".into(),
+            ],
+            git: "/mingw64/bin/git".into(),
+            env,
+            user: Vec::new(),
+        },
+        workdir: repo.work().to_string_lossy().replace('\\', "/"),
+        global: Global::Excluded,
+    };
+    namespace_sees_global_only_filters(&ns, &repo);
+    let _ = std::fs::remove_dir_all(&home);
 }

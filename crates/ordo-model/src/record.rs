@@ -188,6 +188,9 @@ pub struct TreeRecord {
     pub dirty_ignore: Vec<String>,
     /// Filter drivers the check ran.
     pub filters_ran: Vec<String>,
+    /// Filter drivers a tracked path references through `.gitattributes` but no config level
+    /// defines; git runs no filter for them.
+    pub filters_undefined: Vec<String>,
     /// Whether global git config applied to the check.
     pub global_config: bool,
     /// The policy outcome; `None` when not checked.

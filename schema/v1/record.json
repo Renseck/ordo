@@ -1338,6 +1338,13 @@
             "type": "string"
           }
         },
+        "filters_undefined": {
+          "description": "Filter drivers a tracked path references through `.gitattributes` but no config level\ndefines; git runs no filter for them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "global_config": {
           "description": "Whether global git config applied to the check.",
           "type": "boolean"
@@ -1378,6 +1385,7 @@
         "tree",
         "dirty_ignore",
         "filters_ran",
+        "filters_undefined",
         "global_config"
       ]
     },
