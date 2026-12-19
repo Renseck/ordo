@@ -550,9 +550,10 @@ ordo_info() { ordo__emit info "$1" "$2"; }
 ordo_set()  { ordo__emit set  "$1" "$2"; }
 ```
 
-sh: the same, with the newline test written as `case "$3" in (*'<newline>'*)` using a literal newline. pwsh:
-functions that validate the name against `^[a-z][a-z0-9_.]*$`, throw on a value containing `` `n ``, and write the
-line with `[Console]::Out.WriteLine`. The exact helper text is part of the preamble and therefore shown and recorded.
+sh: the same, with the newline test written as `case "$3" in (*'<newline>'*)` using a literal newline. pwsh: first
+`[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false` (UTF-8 without a BOM, so a non-ASCII value
+reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then functions that validate the name against
+`^[a-z][a-z0-9_.]*$`, throw on a value containing `` `n ``, and write the line with `[Console]::Out.WriteLine`. The exact helper text is part of the preamble and therefore shown and recorded.
 
 ### 8.4 Hand-off
 

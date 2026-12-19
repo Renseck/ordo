@@ -102,7 +102,10 @@ ordo_gate() { ordo__emit gate \"$1\" \"$2\"; }
 ordo_info() { ordo__emit info \"$1\" \"$2\"; }
 ordo_set()  { ordo__emit set  \"$1\" \"$2\"; }";
 
-const PWSH_HELPERS: &str = r#"function ordo__emit([string]$Kind, [string]$Name, [string]$Value) {
+/// pwsh: UTF-8 without a BOM on stdout first, so a non-ASCII contract value reaches ordo as
+/// UTF-8 in PowerShell 7 and Windows PowerShell 5.1 alike (V30), then the helpers.
+const PWSH_HELPERS: &str = r#"[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+function ordo__emit([string]$Kind, [string]$Name, [string]$Value) {
   if ($Name -cnotmatch '^[a-z][a-z0-9_.]*$') { throw "ordo: bad name $Name" }
   if ($Value.Contains("`n")) { throw "ordo: newline in value of $Name" }
   [Console]::Out.WriteLine("::$Kind $env:ORDO_NONCE $Name=$Value")
@@ -274,16 +277,19 @@ mod tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-        let ext = if shell == Shell::Pwsh { "ps1" } else { "sh" };
+        let powershell = matches!(shell, Shell::Pwsh | Shell::WindowsPowerShell);
+        let ext = if powershell { "ps1" } else { "sh" };
         let path = dir.join(format!("t.{ext}"));
         let mut bytes = script.as_bytes().to_vec();
-        if shell == Shell::Pwsh {
+        if powershell {
             bytes.splice(0..0, [0xEF, 0xBB, 0xBF]);
         }
         std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("{e}"));
         let mut cmd = Command::new(program);
         match shell {
-            Shell::Pwsh => cmd.args(["-NoProfile", "-NonInteractive", "-File"]),
+            Shell::Pwsh | Shell::WindowsPowerShell => {
+                cmd.args(["-NoProfile", "-NonInteractive", "-File"])
+            }
             Shell::Bash => cmd.args(["--noprofile", "--norc"]),
             Shell::Sh => &mut cmd,
         };
@@ -318,7 +324,7 @@ mod tests {
                 Dialect::Sh,
                 "PATH=/usr/bin:/bin:$PATH; printf '%s' \"$V\" | od -An -v -tx1 | tr -d ' \\n'",
             ),
-            Shell::Pwsh => (
+            Shell::Pwsh | Shell::WindowsPowerShell => (
                 Dialect::Pwsh,
                 "[Console]::Out.Write(([Text.Encoding]::UTF8.GetBytes($env:V) | ForEach-Object { $_.ToString('x2') }) -join '')",
             ),
@@ -421,6 +427,40 @@ mod tests {
     #[test]
     fn pwsh_quoting_round_trips() {
         round_trips(Shell::Pwsh, 24);
+    }
+
+    /// A non-ASCII gate value built at run time (so the script file's encoding plays no part)
+    /// reaches stdout as UTF-8 (V30).
+    fn non_ascii_gate_value_is_utf8(shell: Shell) {
+        let Some(program) = shells::for_test(shell) else {
+            return;
+        };
+        let values = Values {
+            run_id: "r".into(),
+            step_id: "s".into(),
+            nonce: "abc".into(),
+            ..Values::default()
+        };
+        let preamble = render(Dialect::Pwsh, &values, None).unwrap_or_default();
+        let script = "ordo_gate v ('h' + [char]0x00E4 + [char]0x20AC + [char]0x2713)\n";
+        let out = run(shell, &program, &step_text(&preamble, script));
+        let text = String::from_utf8(out).unwrap_or_else(|e| panic!("{shell:?}: {e}"));
+        assert_eq!(
+            text.trim_end(),
+            "::gate abc v=h\u{e4}\u{20ac}\u{2713}",
+            "{shell:?}"
+        );
+    }
+
+    #[test]
+    fn pwsh_7_writes_non_ascii_gate_values_as_utf8() {
+        non_ascii_gate_value_is_utf8(Shell::Pwsh);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_writes_non_ascii_gate_values_as_utf8() {
+        non_ascii_gate_value_is_utf8(Shell::WindowsPowerShell);
     }
 
     #[test]

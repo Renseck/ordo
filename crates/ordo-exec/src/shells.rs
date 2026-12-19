@@ -20,6 +20,8 @@ pub enum Shell {
     Sh,
     /// PowerShell 7.
     Pwsh,
+    /// Windows PowerShell 5.1 (`powershell.exe`), dialect pwsh; Windows only.
+    WindowsPowerShell,
 }
 
 /// Finds `shell`; `Err` says why it is unavailable.
@@ -28,6 +30,7 @@ pub fn locate(shell: Shell) -> Result<PathBuf, String> {
         Shell::Bash => locate_bash(),
         Shell::Sh => locate_sh(),
         Shell::Pwsh => locate_pwsh(),
+        Shell::WindowsPowerShell => locate_windows_powershell(),
     }
 }
 
@@ -111,6 +114,28 @@ fn locate_pwsh() -> Result<PathBuf, String> {
         Ok(major) if out.status.success() && major >= 7 => Ok(PathBuf::from("pwsh")),
         Ok(major) => Err(format!("PowerShell {major} is older than 7")),
         Err(_) => Err("`pwsh` did not report its version".to_owned()),
+    }
+}
+
+/// `powershell.exe` from `PATH`, when it reports major version 5 (Windows only).
+fn locate_windows_powershell() -> Result<PathBuf, String> {
+    if !cfg!(windows) {
+        return Err("Windows PowerShell exists on Windows only".to_owned());
+    }
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$PSVersionTable.PSVersion.Major",
+        ])
+        .output()
+        .map_err(|e| format!("`powershell.exe` did not start: {e}"))?;
+    let major = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>();
+    match major {
+        Ok(5) if out.status.success() => Ok(PathBuf::from("powershell.exe")),
+        Ok(major) => Err(format!("powershell.exe reported version {major}, not 5")),
+        Err(_) => Err("`powershell.exe` did not report its version".to_owned()),
     }
 }
 
