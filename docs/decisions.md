@@ -1,0 +1,228 @@
+# Decisions
+
+Each decision: what was decided, why, and the options rejected with a one-line reason. A change is a new D that
+supersedes the old one; old entries are never edited except to add "superseded by D<n>". Sources: `docs/brainstorm.md`
+(cited as B<section>) and the design spec `docs/superpowers/specs/2026-12-19-ordo-design.md` (cited as S<section>).
+
+## D1 Priorities
+
+Decision: correctness (including operational predictability: no hidden retries, no implicit defaults, same input gives
+the same behaviour) > maintainability/extensibility > execution speed > low memory > stable UI and output layout. When
+two conflict, the earlier one wins. (B1, S1)
+
+Rationale: ordo runs operations on live systems; a wrong or surprising action costs more than a slow one.
+
+Rejected: none considered; the order was confirmed in topic a.
+
+## D2 Separate tool; copied modules; extraction trigger
+
+Decision: ordo is a separate Rust tool with no crate shared with planrun. planrun's kill-tree and shell-resolution
+modules are copied with a provenance header (source repo, path, commit). The first fix that has to go into both copies
+triggers extracting a shared crate instead. (B1, S1)
+
+Rationale: planrun applies a reviewed plan to a repo and commits; ordo runs operations on live systems with agent
+submission, human approval and records. The overlap is two modules.
+
+Rejected:
+
+- One tool with planrun: trust models, formats and the meaning of a step differ.
+- A shared engine crate now: planrun keeps one long-lived shell per kind; ordo runs a fresh process per step, in a PTY
+  when needed; the overlap is small.
+- Go, C#, Python: Go loses planrun's code; C# has runtime/AOT size and a weaker Linux story; Python has poor
+  pinned-binary distribution.
+
+## D3 Only the operator client executes
+
+Decision: only the operator client (`ordo approve` in line mode from P0, `ordo console` from P2) executes, and only after
+a human action in it. Runs are its children (job object with kill-on-close on Windows, process group on Linux). Agent
+commands write submissions and read records. Approval pins the step text, not what it calls; HEAD and dirty status of
+each execution tree are recorded at approval and re-checked at the actual start. The executed text is the in-memory
+approved copy. (B2, S3, S11.1, S14.2)
+
+Rationale: sudo, ssh host-key and passphrase prompts need the human's terminal; with no operator client open nothing
+runs.
+
+Rejected:
+
+- The agent CLI executes after approval: no human terminal for prompts; runs without the human's client open.
+- A detached runner per run: outlives the human client, a service in all but name.
+- A named pipe or Unix socket: a local listener after all, ACL work on Windows, a second durability mechanism.
+- A localhost web UI: reachable by any local process and browser pages (DNS rebinding, CSRF); needs authentication.
+- An async runtime: threads and channels suffice for one human and a few runs.
+- A terminal emulator in the TUI: cost without need for now (O8).
+
+## D4 File queue, journal, OS locks
+
+Decision: the state dir holds a file queue (`queue/<sub-id>.json`), an append-only journal per run (`events.jsonl`),
+`record.json` at run end, and lock files (`console.lock`, `locks/<resource>.lock`) locked with `std::fs::File::lock`.
+Writes are atomic (temp file, flush, rename). Lock files hold no data. A run with no end event whose `console.lock` is
+free means the operator client died. `ordo wait` polls every 500 ms. (B2, S4)
+
+Rationale: no listener, one durability mechanism, crash detection from OS lock release.
+
+Sources (V20, settled): `File::lock` is `#[stable(feature = "file_lock", since = "1.89.0")]`; its documentation states
+"This function currently corresponds to the `flock` function on Unix with the `LOCK_EX` flag, and the `LockFileEx`
+function on Windows with the `LOCKFILE_EXCLUSIVE_LOCK` flag" (Rust standard library source, `library/std/src/fs.rs`,
+read at rustc 1.100.1). LockFileEx locks are mandatory byte-range locks: Microsoft Learn, "LockFileEx function
+(fileapi.h)", https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-lockfileex.
+
+Rejected:
+
+- The `notify` crate for waiting: a dependency for no gain at this speed priority.
+- Trusting journal or queue files as approvals: anything on disk can be written by the agent.
+
+## D5 State-dir resolution and read-only mode
+
+Decision: `ORDO_STATE_DIR` (tests and evals only; announced on stderr and by doctor) > `state_dir` in the user config >
+OS default (`%LOCALAPPDATA%\ordo`, `$XDG_STATE_HOME/ordo`). Inside WSL with no `state_dir` configured, commands that
+need the state dir refuse with exit 13. A state dir that fails the writability probe puts the process in read-only
+mode: reading commands work, writing commands refuse with exit 13. (B2, S4.1, S4.2)
+
+Rationale: one state dir per operator across Windows and WSL; never a silently empty local queue; a distro that mounts
+the Windows drive read-only can still read records.
+
+Rejected:
+
+- The state dir in the project config: it is per operator, not per project (S5).
+- A local state dir inside WSL by default: a silently empty queue that no console reads (B2).
+
+## D6 Formats and schemas
+
+Decision: TOML for files people write (project config, pipelines), JSON for what machines exchange (submissions,
+records). One Rust type model with `deny_unknown_fields`; a lenient first pass reads `schema` and `min_ordo` before
+the strict pass. Schemas are generated from the types with schemars into `schema/v1/`; a drift test fails when the
+committed files are stale. No runtime JSON Schema validator. (B3, S6.1)
+
+Rationale: the types are the schema; the lenient pass gives a readable version error before an unknown-field error.
+
+Rejected:
+
+- YAML: `serde_yaml` is archived, forks are uneven, and implicit typing cuts against "no implicit defaults".
+- A runtime JSON Schema validator: the types already are the schema.
+
+## D7 Preamble instead of templating
+
+Decision: values reach scripts only through a preamble rendered in the executor's dialect (bash, sh, pwsh), quoted for
+that dialect, which is part of the approved and recorded step text. Templating (`{{ ... }}`) is allowed only in
+non-executable strings (title, locks, opens, closes, display strings). Parser commands are scripts run through the
+executor like steps; artifact paths reach them as `ORDO_ARTIFACT_<NAME>`. (B3, S8, S10.7)
+
+Rationale: no injection by construction; what is approved is what runs.
+
+Rejected:
+
+- Templating into executable text: injection by construction.
+- Environment variables as the carrier for inputs: they do not cross `wsl.exe` without `WSLENV` and never cross ssh.
+- Parser commands as fixed argv through `argv_prefix`: they would run without the executor's environment and `init`.
+
+## D8 Gate syntax and nonce
+
+Decision: contract lines `::gate|::info|::set <nonce> <name>=<value>` at column 0 of the normalised stdout (or merged
+tty stream), with a 32-hex-digit per-step nonce from the OS RNG. One gate form everywhere: `{ name, <one comparator>,
+waivable? }`; comparators `eq`, `ne`, `int`, `time`, `set` (including `rotation`), `match`; `${...}` references resolved
+before comparison. rc and gates are both required; every run step declares a gate or a `no_gates` reason. Waivers are
+opt-in per gate and offered only at the stop. The step-type and parser sets are closed. (B4, S7.2, S10)
+
+Rationale: a contract gate proves only what the script reports; the nonce stops replayed or stray text; the human's
+review is the control.
+
+Rejected:
+
+- Gate lines without a nonce: a replayed line could pass a step whose own line never printed.
+- A general expression language: typed comparators and references cover the cases; more belongs in the script.
+- A relative-time comparator: ages are computed on the target clock and gated as `int`.
+- Parsing stderr: nondeterministic order across streams.
+- `terraform apply -json`: it replaces the human-readable output the operator watches.
+
+## D9 Dependencies
+
+One line each; no other dependency without a new line here.
+
+- clap: CLI parsing, derive; `after_help` carries the agent mode.
+- serde, serde_json: the type model and JSON I/O.
+- toml: TOML project config and pipelines.
+- schemars: JSON Schema generation from the types (`schema/v1`).
+- regex: lint, forbid, redact and `match` patterns; linear-time engine, so config patterns cannot backtrack
+  catastrophically.
+- sha2: approval hashes, hand-off and output hashes.
+- getrandom: the per-step nonce and random suffixes from the OS RNG.
+- jiff: RFC 3339 timestamps, durations, IANA time zones (blackout, P1).
+- portable-pty: ConPTY on Windows and Unix PTYs for `tty = true` steps.
+- thiserror: error types with stable codes in library crates.
+- windows-sys: job objects and console mode where hand-declared FFI is not enough.
+- libc: process groups where hand-declared FFI is not enough.
+- globset: `dirty_ignore`, `choices.glob` and `pipelines` globs (`*`, `**`, `?`, `[...]`; `/` separator; case-insensitive
+  on Windows, case-sensitive on Linux).
+- semver: `min_ordo`, semver 2.0 precedence.
+- crossterm: raw mode and alternate screen for passthrough in line mode (P0); ratatui uses it in P2.
+- ratatui (P2): the console TUI.
+- insta (dev): snapshot tests of renderings and engine state sequences.
+- proptest (dev): property tests of quoting per dialect.
+
+Resource-lock and obligation name patterns (`*` = `[A-Za-z0-9._-]+`) use ordo's own matcher, not globset.
+
+## D10 Trust statement and enforcement
+
+Decision: ordo is not a sandbox. Agent and operator are the same OS user. ordo makes the reviewed path the convenient
+one and keeps an honest record; it is designed for a cooperative but fallible agent. Disk is history, never authority
+to execute. Enforcement layers and their bypasses are the table in S14.3: Claude Code deny rules are the primary control;
+the TTY and `CLAUDECODE` check stops accidents only; the human's review is the actual control. Git calls go through one
+hardened module (S9.6). Environment allowlist per executor; redaction before disk; forbid patterns and lints are
+advisory. (B5, S14)
+
+Rationale: the OS separates nothing between agent and operator; claiming more would be false.
+
+Rejected:
+
+- Auto-starting probes declared read-only: ordo cannot verify read-only.
+- Redaction on read only: secrets would sit on disk in plain text.
+- A permanent deny through the plugin in v1: kit 1.5.0 denies once per session and requires evidence (O2).
+- Command rules without transcript evidence (kit C5).
+
+## D11 Records and release
+
+Decision: per run `events.jsonl`, `steps/<n>/{out.raw, err.raw, index.jsonl}` (stored bytes after redaction) and
+`record.json` (record_schema 1). Nothing on disk is truncated. With release required, the agent CLI shows only state,
+rc and gate pass/fail until the human releases; release hashes `record.json`, which carries every raw file's sha256
+(integrity against accidents, not tampering). `release = "none"` per pipeline for probes and drift checks. Sensitive
+artifacts are deleted on every exit path and first in crash recovery. (B6, S11.8, S12)
+
+Sources (V21, pending): Terraform documentation on sensitive values in saved plan files and in `terraform show -json`
+output; to be cited from developer.hashicorp.com when V21 is settled.
+
+Rejected:
+
+- Resume after a crash: unknown in-flight outcome, sensitive artifacts deleted.
+- Automatic finally steps after a crash: the human decides once the state is visible.
+- Automatic retention pruning: deletion only through operator actions.
+- Artifacts in the state dir: an executor may not reach it, and state must never sit on the Windows drive for some
+  executors.
+
+## D12 Exit codes
+
+Decision: 0 done or succeeded; 1 failed; 2 usage; 3 cancelled; 4 interrupted, `unknown_on_target` or operator client
+died; 5 rejected or withdrawn (`wait`/`approve`); 6 `wait` timeout; 8 output withheld; 10 invalid definition, config or
+submission; 11 policy refusal; 12 not found; 13 project or state error; 14 operator command in an agent context; 70
+internal. Gaps (7, 9, 15-69, 71 and up) are reserved; a code is never reused. `show`, `status` and `runs` exit 0 when
+they printed what was asked. (B6, S13.3)
+
+Rationale: agents map outcomes from exit codes; stable codes keep that mapping safe.
+
+Rejected:
+
+- Reusing a gap code for a new meaning: breaks agents written against the old table.
+
+## D13 Phases
+
+Decision: P0 blocks end to end (engine, records, CLI, `ordo approve` line mode, lints, timeouts); P1 pipelines (inputs,
+artifacts, parsers, waivers, finally, multi choice, blackout, obligations); P2 TUI console; P3 probes and status page;
+P4 Claude Code plugin; P5 release (Windows msvc, Linux musl). Each phase ends with fmt, clippy (warnings are errors)
+and test on Windows and Linux, its exit criteria, and a handover. (B1, S19)
+
+Rationale: the first useful slice is an approved block with a record; the TUI and plugin build on a working engine.
+
+Rejected:
+
+- Storybloq for tracking: its session ceremony pays off where tickets track live state; here the state is the code and
+  the spec.
+- A glibc Linux build: version mismatch across distros.
