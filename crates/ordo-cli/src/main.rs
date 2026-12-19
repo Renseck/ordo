@@ -4,6 +4,7 @@
 mod agent;
 mod approve;
 mod ctx;
+mod driver;
 mod exit;
 mod read;
 mod runs;
