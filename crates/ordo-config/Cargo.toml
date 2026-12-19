@@ -1,0 +1,13 @@
+[package]
+name = "ordo-config"
+description = "ordo: discovery, two-pass loading, semantic validation, user config, policy evaluation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

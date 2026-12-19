@@ -1,0 +1,13 @@
+[package]
+name = "ordo-model"
+description = "ordo: serde types for project config, submissions and records; schema generation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
