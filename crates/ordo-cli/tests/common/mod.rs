@@ -131,6 +131,62 @@ impl Drop for Fixture {
     }
 }
 
+impl Fixture {
+    /// Runs hardened git in the repo for setup (global config excluded, identity given on the
+    /// command line); the user's git config is never read or written.
+    pub fn git(&self, args: &[&str]) -> Vec<u8> {
+        use ordo_exec::env::{child_env, resolve_program};
+        use ordo_exec::git::{Git, Global, native};
+        let lookup = |k: &str| std::env::var(k).ok();
+        let path = std::env::var("PATH").ok();
+        let ext = std::env::var("PATHEXT").ok();
+        let program = resolve_program("git", path.as_deref(), ext.as_deref())
+            .unwrap_or_else(|| panic!("git not on PATH"));
+        let place = native(
+            &program,
+            child_env(None, &lookup),
+            &self.root.join("git-own"),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let git = Git {
+            place,
+            workdir: self.repo().to_string_lossy().into_owned(),
+            global: Global::Excluded,
+        };
+        let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        all.extend_from_slice(args);
+        git.run(&all, None, None, &[])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .stdout
+    }
+
+    /// Writes `text` at `rel` under the repo, creating directories.
+    pub fn put(&self, rel: &str, text: &str) {
+        let p = self.repo().join(rel);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+        }
+        std::fs::write(&p, text).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// Edits the project config: `from` must occur.
+    pub fn edit_project(&self, from: &str, to: &str) {
+        let path = self.repo().join(".ordo").join("project.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains(from), "{from}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// Makes the repo a git repository with everything committed on `main`.
+    pub fn commit_all(&self) {
+        if !self.repo().join(".git").exists() {
+            self.git(&["init", "-q", "-b", "main"]);
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "c"]);
+    }
+}
+
 /// The exit code.
 pub fn code(o: &Output) -> i32 {
     o.status.code().unwrap_or(-1)

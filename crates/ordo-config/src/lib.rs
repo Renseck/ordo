@@ -6,6 +6,7 @@
 //! into the typed model, which denies unknown fields.
 
 pub mod check;
+pub mod defs;
 
 use std::path::{Path, PathBuf};
 
@@ -194,11 +195,17 @@ pub fn submission_kind(text: &str) -> Option<String> {
 /// The `dirty_ignore` (and later `choices.glob`, `pipelines`) globs: globset syntax, `/` as the
 /// separator on every OS, case-insensitive on Windows and case-sensitive on Linux (spec 3).
 pub fn globs(patterns: &[String]) -> Result<globset::GlobSet, String> {
+    globs_with(patterns, cfg!(windows))
+}
+
+/// Globs with an explicit case rule: git tree paths at the policy ref match case-sensitively on
+/// every OS (D32).
+pub fn globs_with(patterns: &[String], case_insensitive: bool) -> Result<globset::GlobSet, String> {
     let mut set = globset::GlobSetBuilder::new();
     for p in patterns {
         let glob = globset::GlobBuilder::new(p)
             .literal_separator(true)
-            .case_insensitive(cfg!(windows))
+            .case_insensitive(case_insensitive)
             .build()
             .map_err(|e| format!("{p:?}: {e}"))?;
         set.add(glob);

@@ -223,26 +223,62 @@ impl Git {
     /// `ls-tree -r -z <rev> <path>`: (mode, type, object id, path) per entry.
     pub fn ls_tree(&self, rev: &str, path: &str) -> Result<Vec<TreeEntry>, GitError> {
         let out = self.run(&["ls-tree", "-r", "-z", rev, "--", path], None, None, &[])?;
-        let mut entries = Vec::new();
-        for item in split_z(&out.stdout) {
-            let text = String::from_utf8_lossy(item);
-            let Some((meta, path)) = text.split_once('\t') else {
-                continue;
-            };
-            let mut parts = meta.split(' ');
-            let (Some(mode), Some(kind), Some(id)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            entries.push(TreeEntry {
-                mode: mode.to_owned(),
-                kind: kind.to_owned(),
-                id: id.to_owned(),
-                path: path.to_owned(),
-            });
-        }
-        Ok(entries)
+        Ok(parse_tree(&out.stdout))
     }
+
+    /// `ls-tree --full-tree -z [-r -t] <rev> [-- <path>]`: paths relative to the repository's
+    /// top level whatever the working directory; with `recursive`, tree entries are listed
+    /// too (`-t`), so directories can be matched (D32).
+    pub fn ls_tree_full(
+        &self,
+        rev: &str,
+        path: Option<&str>,
+        recursive: bool,
+    ) -> Result<Vec<TreeEntry>, GitError> {
+        let mut args = vec!["ls-tree", "--full-tree", "-z"];
+        if recursive {
+            args.extend(["-r", "-t"]);
+        }
+        args.extend(["--end-of-options", rev]);
+        if let Some(p) = path {
+            args.extend(["--", p]);
+        }
+        let out = self.run(&args, None, None, &[])?;
+        Ok(parse_tree(&out.stdout))
+    }
+
+    /// `cat-file blob <id>`: the bytes of the blob with this object id.
+    pub fn blob_by_id(&self, id: &str) -> Result<Vec<u8>, GitError> {
+        Ok(self
+            .run(
+                &["cat-file", "blob", "--end-of-options", id],
+                None,
+                None,
+                &[],
+            )?
+            .stdout)
+    }
+}
+
+fn parse_tree(stdout: &[u8]) -> Vec<TreeEntry> {
+    let mut entries = Vec::new();
+    for item in split_z(stdout) {
+        let text = String::from_utf8_lossy(item);
+        let Some((meta, path)) = text.split_once('\t') else {
+            continue;
+        };
+        let mut parts = meta.split(' ');
+        let (Some(mode), Some(kind), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        entries.push(TreeEntry {
+            mode: mode.to_owned(),
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            path: path.to_owned(),
+        });
+    }
+    entries
 }
 
 /// One `ls-tree` entry.

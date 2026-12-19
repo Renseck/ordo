@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ordo_config::defs::{Definitions, Entry, EntryKind, Tree};
 use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::git::{Git, Global, native};
 use ordo_model::ProjectConfig;
@@ -36,6 +37,12 @@ pub struct Project {
     pub config: ProjectConfig,
     /// Where it came from.
     pub source: Source,
+    /// The pipelines and the scripts they name, read from the same source (D32).
+    #[expect(
+        dead_code,
+        reason = "read by the pipeline commands, which follow in P1a"
+    )]
+    pub defs: Definitions,
 }
 
 /// A process environment lookup.
@@ -104,10 +111,12 @@ pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
         .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", path.display())))?;
     let worktree = parse(&text)?;
     let Some(name) = worktree.policy.definitions.git_ref.clone() else {
+        let defs = definitions(&worktree, &WorktreeTree { root: root.clone() })?;
         return Ok(Project {
             root,
             config: worktree,
             source: Source::Worktree,
+            defs,
         });
     };
     let git = console_git(&root)?;
@@ -124,15 +133,154 @@ pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
     let text = String::from_utf8(bytes)
         .map_err(|_| Fail::new(Exit::Invalid, format!("{CONFIG} at {name}: not UTF-8")))?;
     let config = parse(&text)?;
+    let tree = GitTree {
+        git,
+        commit: commit.clone(),
+    };
+    let defs = definitions(&config, &tree)?;
+    let mut blobs = BTreeMap::from([(CONFIG.to_owned(), blob_id)]);
+    blobs.extend(defs.blobs.clone());
     Ok(Project {
         root,
         config,
         source: Source::Ref {
             name,
             commit,
-            blobs: BTreeMap::from([(CONFIG.to_owned(), blob_id)]),
+            blobs,
         },
+        defs,
     })
+}
+
+fn definitions(config: &ProjectConfig, tree: &dyn Tree) -> Result<Definitions, Fail> {
+    ordo_config::defs::load(config, tree)
+        .map_err(|errors| Fail::new(Exit::Invalid, errors.join("; ")))
+}
+
+/// The definitions in the working tree (no ref). Symlinks are neither listed nor read.
+pub struct WorktreeTree {
+    /// The definitions tree.
+    pub root: PathBuf,
+}
+
+impl WorktreeTree {
+    fn walk(&self, rel: &str, out: &mut Vec<Entry>) -> Result<(), String> {
+        let dir = self.root.join(rel);
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for item in read {
+            let item = item.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let meta = std::fs::symlink_metadata(item.path())
+                .map_err(|e| format!("{}: {e}", item.path().display()))?;
+            let path = format!("{rel}{name}");
+            if meta.is_file() {
+                out.push(Entry {
+                    path,
+                    kind: EntryKind::File,
+                });
+            } else if meta.is_dir() {
+                out.push(Entry {
+                    path: path.clone(),
+                    kind: EntryKind::Dir,
+                });
+                self.walk(&format!("{path}/"), out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Tree for WorktreeTree {
+    fn list(&self, prefix: &str) -> Result<Vec<Entry>, String> {
+        let mut out = Vec::new();
+        self.walk(prefix, &mut out)?;
+        Ok(out)
+    }
+
+    fn read(&self, path: &str) -> Result<(Vec<u8>, Option<String>), String> {
+        let mut at = self.root.clone();
+        for part in path.split('/') {
+            at.push(part);
+            let meta = std::fs::symlink_metadata(&at).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "{} is a symlink; ordo does not follow it",
+                    at.display()
+                ));
+            }
+        }
+        if !std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+            return Err("not a regular file".into());
+        }
+        let bytes = std::fs::read(&at).map_err(|e| e.to_string())?;
+        Ok((bytes, None))
+    }
+
+    fn case_insensitive(&self) -> bool {
+        cfg!(windows)
+    }
+}
+
+/// The definitions as blobs of one commit (D32): paths from `ls-tree --full-tree`, matched
+/// case-sensitively; only regular blobs (mode 100644 or 100755) are files.
+pub struct GitTree {
+    /// Hardened git at the definitions tree.
+    pub git: Git,
+    /// The commit the ref resolved to.
+    pub commit: String,
+}
+
+fn regular(mode: &str) -> bool {
+    mode == "100644" || mode == "100755"
+}
+
+impl Tree for GitTree {
+    fn list(&self, prefix: &str) -> Result<Vec<Entry>, String> {
+        let path = (!prefix.is_empty()).then_some(prefix);
+        let entries = self
+            .git
+            .ls_tree_full(&self.commit, path, true)
+            .map_err(|e| e.to_string())?;
+        let found = entries
+            .into_iter()
+            .filter(|e| e.path.starts_with(prefix))
+            .filter_map(|e| {
+                let kind = match e.kind.as_str() {
+                    "tree" => EntryKind::Dir,
+                    "blob" if regular(&e.mode) => EntryKind::File,
+                    _ => return None,
+                };
+                Some(Entry { path: e.path, kind })
+            })
+            .collect();
+        Ok(found)
+    }
+
+    fn read(&self, path: &str) -> Result<(Vec<u8>, Option<String>), String> {
+        let entries = self
+            .git
+            .ls_tree_full(&self.commit, Some(path), false)
+            .map_err(|e| e.to_string())?;
+        let Some(entry) = entries.into_iter().find(|e| e.path == path) else {
+            return Err(format!("not in commit {}", self.commit));
+        };
+        if entry.kind != "blob" || !regular(&entry.mode) {
+            return Err(format!(
+                "not a regular file in commit {} (mode {})",
+                self.commit, entry.mode
+            ));
+        }
+        let bytes = self.git.blob_by_id(&entry.id).map_err(|e| e.to_string())?;
+        Ok((bytes, Some(entry.id)))
+    }
+
+    fn case_insensitive(&self) -> bool {
+        false
+    }
 }
 
 /// The resolution facts of this process (spec 4.1).
