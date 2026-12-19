@@ -5,14 +5,17 @@
 //! (planrun v0.4.3 is e9d40aee70368aefc93bc5c2afeef427319d2a25). Adapted: an `INTERRUPTED` flag
 //! records a Ctrl-C swallowed while interrupts are ignored ([`take_interrupt`]), so the operator
 //! client can ask whether to cancel; [`Adopted`] puts a process spawned elsewhere (the PTY
-//! child portable-pty starts) in a tree; the module test spawns sh instead of git (hard rule 6);
+//! child portable-pty starts) in a tree; on Windows [`Tree::spawn`] starts the process suspended
+//! and resumes it only once it is in its job, and [`contain_self`] puts the operator client in
+//! an outer job (V29); the module test spawns sh instead of git (hard rule 6);
 //! references to planrun's decisions keep their planrun numbers. A fix needed here and in planrun triggers a shared crate (D2).
 //!
-//! Every `unsafe` call of ordo lives in this module (D20): the job object, the handle wait and
-//! the console control handler on Windows; `setsid`, `prctl`, `getppid`, `waitid`, `kill`,
+//! Every `unsafe` call of ordo lives in this module (D20): the job object, the handle wait, the
+//! thread snapshot that resumes a suspended child and the console control handler on Windows; `setsid`, `prctl`, `getppid`, `waitid`, `kill`,
 //! `signal` and `raise` on Unix, each declared by hand. The rest of the crate sees safe
 //! operations: [`Tree::spawn`], [`Tree::exited`], [`Tree::kill`], [`Tree::wait`], [`Adopted`],
-//! [`install_interrupts`], [`ignore_interrupts`], [`take_interrupt`] and [`end_now`].
+//! [`contain_self`], [`install_interrupts`], [`ignore_interrupts`], [`take_interrupt`] and
+//! [`end_now`].
 
 #![allow(unsafe_code)]
 
@@ -55,7 +58,8 @@ impl Tree {
     /// planrun's terminal (Windows: a console of its own; Unix: a session of its own, killed
     /// when planrun dies on Linux), and puts it in a tree. When the tree cannot be made
     /// (Windows: a job that refuses nesting), the process is killed and the spawn fails: there
-    /// is no session without the tree kill.
+    /// is no session without the tree kill. On Windows the process starts suspended and runs
+    /// only once it is in the job, so no descendant can start outside it (V29).
     pub(crate) fn spawn(command: &mut Command, stdin: bool) -> io::Result<(Tree, Pipes)> {
         let input = if stdin { Stdio::piped() } else { Stdio::null() };
         command
@@ -64,10 +68,19 @@ impl Tree {
             .stderr(Stdio::piped());
         detach(command);
         #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Replaces the flags `detach` set: the same CREATE_NO_WINDOW, plus suspended.
+            command.creation_flags(windows::CREATE_NO_WINDOW | windows::CREATE_SUSPENDED);
+        }
+        #[cfg(windows)]
         let job = windows::Job::new()?;
         let mut child = command.spawn()?;
         #[cfg(windows)]
-        if let Err(e) = job.assign(&child) {
+        if let Err(e) = job
+            .assign(&child)
+            .and_then(|()| windows::resume(child.id()))
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
@@ -238,11 +251,22 @@ pub(crate) fn detach(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(windows::CREATE_NO_WINDOW);
     }
     #[cfg(unix)]
     unix::setsid_on_exec(command);
+}
+
+/// Puts this process (the operator client) in a job of its own with `KILL_ON_JOB_CLOSE`, kept
+/// open until the process ends (V29, spec 9.1). Its children start in that job, the PTY child
+/// too, which portable-pty creates with flags ordo cannot change: a grandchild the PTY child
+/// starts before [`Adopted::adopt`] escapes a per-run cancel, but not this job, which kills it
+/// when the operator client ends. Nothing to do on Unix, where the PTY child leads its own
+/// process group from its first instruction. Calling it twice is harmless.
+pub(crate) fn contain_self() -> io::Result<()> {
+    #[cfg(windows)]
+    windows::contain_self()?;
+    Ok(())
 }
 
 /// Installs planrun's interrupt handling (D73). Unix: SIGINT, SIGTERM and SIGHUP kill every
@@ -488,6 +512,27 @@ mod windows {
     /// `PROCESS_TERMINATE | PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`.
     const ADOPT_ACCESS: u32 = 0x0001 | 0x0100 | 0x1000 | 0x0010_0000;
     const CTRL_BREAK_EVENT: u32 = 1;
+    /// `CREATE_NO_WINDOW`: a console of the child's own.
+    pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    /// `CREATE_SUSPENDED`: the primary thread waits for `ResumeThread`.
+    pub(super) const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const RESUME_FAILED: u32 = 0xFFFF_FFFF;
+
+    /// `THREADENTRY32`, laid out by hand; the size is tested.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ThreadEntry {
+        size: u32,
+        usage: u32,
+        thread_id: u32,
+        owner_process_id: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -545,6 +590,105 @@ mod windows {
         fn CloseHandle(handle: Handle) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn SetConsoleCtrlHandler(handler: Option<CtrlHandler>, add: i32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Thread32First(snapshot: Handle, entry: *mut ThreadEntry) -> i32;
+        fn Thread32Next(snapshot: Handle, entry: *mut ThreadEntry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> Handle;
+        fn ResumeThread(thread: Handle) -> u32;
+        fn GetCurrentProcess() -> Handle;
+        #[cfg(test)]
+        fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+    }
+
+    /// A handle closed on drop.
+    struct Owned(Handle);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened by this module and is closed only here, once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The thread ids of process `pid`, from a Toolhelp snapshot.
+    fn threads_of(pid: u32) -> io::Result<Vec<u32>> {
+        // SAFETY: plain integer arguments; an invalid result is checked.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = Owned(snapshot);
+        let mut entry = ThreadEntry {
+            size: size_of::<ThreadEntry>() as u32,
+            ..ThreadEntry::default()
+        };
+        let mut ids = Vec::new();
+        // SAFETY: `entry` is a writable `THREADENTRY32` with `dwSize` set; the snapshot is live.
+        let mut more = unsafe { Thread32First(snapshot.0, &raw mut entry) } != 0;
+        while more {
+            if entry.owner_process_id == pid {
+                ids.push(entry.thread_id);
+            }
+            // SAFETY: as above.
+            more = unsafe { Thread32Next(snapshot.0, &raw mut entry) } != 0;
+        }
+        Ok(ids)
+    }
+
+    /// Resumes process `pid`, created with [`CREATE_SUSPENDED`]: its one thread is resumed.
+    pub(super) fn resume(pid: u32) -> io::Result<()> {
+        let threads = threads_of(pid)?;
+        if threads.is_empty() {
+            return Err(io::Error::other("the suspended process has no thread"));
+        }
+        for id in threads {
+            // SAFETY: plain integer arguments; a null result is checked.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, id) };
+            if thread.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let thread = Owned(thread);
+            // SAFETY: `thread.0` is a live thread handle with THREAD_SUSPEND_RESUME access.
+            if unsafe { ResumeThread(thread.0) } == RESUME_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// The operator client's own job, kept open (never closed) until the process ends.
+    static OUTER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+    /// See [`super::contain_self`].
+    pub(super) fn contain_self() -> io::Result<()> {
+        if OUTER.get().is_some() {
+            return Ok(());
+        }
+        let job = Job::new()?;
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no closing; the job
+        // handle is live.
+        if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The handle stays open for the life of the process; closing it would kill ordo.
+        let handle = job.0 as usize;
+        std::mem::forget(job);
+        let _ = OUTER.set(handle);
+        Ok(())
+    }
+
+    /// Whether the process behind `process` is in the operator client's own job.
+    #[cfg(test)]
+    pub(super) fn in_outer_job(process: Handle) -> io::Result<bool> {
+        let Some(job) = OUTER.get() else {
+            return Ok(false);
+        };
+        let mut result = 0i32;
+        // SAFETY: `process` and the job handle are live; `result` is a valid out pointer.
+        if unsafe { IsProcessInJob(process, *job as Handle, &raw mut result) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(result != 0)
     }
 
     /// A job object that kills its processes when its last handle closes.
@@ -728,6 +872,11 @@ mod windows {
         }
 
         #[test]
+        fn the_thread_entry_has_windows_size() {
+            assert_eq!(size_of::<ThreadEntry>(), 28);
+        }
+
+        #[test]
         fn a_new_job_kills_on_close() {
             let job = Job::new().unwrap_or_else(|e| panic!("{e}"));
             let flags = job.limit_flags().unwrap_or_else(|e| panic!("{e}"));
@@ -747,6 +896,54 @@ mod windows {
     }
 }
 
+/// Whether process `pid` still runs (tests: a cancel must kill a step's grandchildren). Windows:
+/// the process can be opened and has not exited. Linux: `/proc/<pid>/stat` exists and the
+/// process is not a zombie.
+#[cfg(test)]
+pub(crate) fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    let alive = windows::Process::open(pid)
+        .and_then(|p| p.exited())
+        .is_ok_and(|exited| !exited);
+    #[cfg(unix)]
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
+        .unwrap_or(false);
+    alive
+}
+
+/// Waits up to 10 s for process `pid` to end (tests).
+#[cfg(test)]
+pub(crate) fn gone(pid: u32) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while alive(pid) {
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+/// A script for the dialect `sh` that starts a busy grandchild, prints `gc=<pid>` (the Windows
+/// pid under MSYS2, from `/proc/<pid>/winpid`) and waits for it; only shell builtins, so the
+/// environment allowlist's `PATH` does not matter (tests).
+#[cfg(test)]
+pub(crate) const GRANDCHILD: &str = "sh -c 'while :; do :; done' &\nif [ -r /proc/$!/winpid ]; then read w < /proc/$!/winpid; else w=$!; fi\necho \"gc=$w\"\nwait\n";
+
+/// The pid a [`GRANDCHILD`] script printed, if it did.
+#[cfg(test)]
+pub(crate) fn grandchild_pid(output: &[u8]) -> Option<u32> {
+    let text = String::from_utf8_lossy(output);
+    let at = text.find("gc=")?;
+    let digits: String = text[at + 3..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -754,6 +951,25 @@ mod tests {
 
     use super::Tree;
     use crate::shells::{self, Shell};
+
+    #[cfg(windows)]
+    #[test]
+    fn a_contained_client_s_children_start_in_its_job() {
+        use std::os::windows::io::AsRawHandle;
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        super::contain_self().unwrap_or_else(|e| panic!("{e}"));
+        super::contain_self().unwrap_or_else(|e| panic!("{e}"));
+        let mut command = Command::new(sh);
+        command.args(["-c", "read x"]);
+        let (mut tree, pipes) = Tree::spawn(&mut command, true).unwrap_or_else(|e| panic!("{e}"));
+        let inside = super::windows::in_outer_job(tree.child.as_raw_handle().cast());
+        tree.kill().unwrap_or_else(|e| panic!("{e}"));
+        let _ = tree.wait();
+        drop(pipes);
+        assert!(inside.unwrap_or_else(|e| panic!("{e}")));
+    }
 
     #[test]
     fn a_killed_tree_ends_and_kill_after_wait_does_nothing() {

@@ -18,6 +18,12 @@ pub fn install_interrupts() {
     kill::install_interrupts();
 }
 
+/// Puts the operator client in a kill-on-close job of its own on Windows, so every process it
+/// starts, the PTY child included, dies with it (V29, spec 9.1). Nothing to do on Unix.
+pub fn contain_self() -> std::io::Result<()> {
+    kill::contain_self()
+}
+
 /// While `on`, Ctrl-C does not end ordo; it is recorded for [`take_interrupt`].
 pub fn ignore_interrupts(on: bool) {
     kill::ignore_interrupts(on);

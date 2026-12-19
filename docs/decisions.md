@@ -316,7 +316,8 @@ Rejected:
 Decision: `unsafe` is allowed only in these modules, each with its reason:
 
 - `ordo-exec::kill` (copied from planrun with a provenance header): job objects with `KILL_ON_JOB_CLOSE`, the process
-  handle wait and the console control handler on Windows; `setsid`, `prctl`, `waitid`, `kill`, `signal` and `raise`
+  handle wait, the thread snapshot and `ResumeThread` that start a suspended child once it is in its job (V29), the
+  operator client's own job, and the console control handler on Windows; `setsid`, `prctl`, `waitid`, `kill`, `signal` and `raise`
   on Unix, declared by hand. The process tree cannot be killed reliably without them.
 
 portable-pty's own `unsafe` (ConPTY and Unix PTY calls) belongs to that dependency, not to ordo, and is covered by its

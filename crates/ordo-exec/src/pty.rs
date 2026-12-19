@@ -489,6 +489,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Collects the screen; shares what it saw with [`CancelOnGrandchild`].
+    struct Watcher(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Screen for Watcher {
+        fn show(&mut self, bytes: &[u8]) {
+            self.0.borrow_mut().extend_from_slice(bytes);
+        }
+        fn keys(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    struct CancelOnGrandchild(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl Control for CancelOnGrandchild {
+        fn cancel_requested(&mut self) -> bool {
+            crate::kill::grandchild_pid(&self.0.borrow()).is_some()
+        }
+        fn now(&self) -> String {
+            "t".into()
+        }
+    }
+
+    #[test]
+    fn a_cancel_kills_a_grandchild_of_a_tty_step() {
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let dir = temp("grandchild");
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut screen = Watcher(seen.clone());
+        let mut control = CancelOnGrandchild(seen.clone());
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s = spec(&sh, &dir, crate::kill::GRANDCHILD);
+        let run = run_pty_step(&s, &mut streams, &mut control, Some(&mut screen));
+        let shown = String::from_utf8_lossy(&seen.borrow()).into_owned();
+        assert_eq!((run.killed, run.end), (true, End::Cancelled), "{shown:?}");
+        let pid =
+            crate::kill::grandchild_pid(&seen.borrow()).unwrap_or_else(|| panic!("{shown:?}"));
+        assert!(
+            crate::kill::gone(pid),
+            "grandchild {pid} survived the cancel"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_tty_step_with_the_stdin_handoff_is_refused() {
         let dir = temp("stdin");

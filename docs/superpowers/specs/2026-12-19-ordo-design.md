@@ -575,7 +575,17 @@ line with `[Console]::Out.WriteLine`. The exact helper text is part of the pream
   and only `WSLENV` crosses.
 - Working directory: for native executors with `workdir`, the child's current directory; for others, whatever the
   executor's arguments establish.
-- Process tree: job object (Windows) or process group (Linux), from the copied kill-tree module.
+- Process tree: job object (Windows) or process group (Linux), from the copied kill-tree module. No descendant may
+  start outside the tree (V29):
+  - Pipe steps on Windows start suspended (`CREATE_SUSPENDED`), go into their job, and only then resume.
+  - PTY steps on Windows: portable-pty creates the child with fixed flags, so it cannot start suspended. The operator
+    client puts itself in a kill-on-close job at start; its children, the PTY child included, start inside that job.
+    The per-run job is assigned right after the spawn. Residual: a grandchild the PTY child starts before that
+    assignment escapes a per-run cancel, but not the outer job, which kills it when the operator client ends.
+  - Linux: a pipe step runs `setsid` before `exec`, and portable-pty runs `setsid` in the PTY child, so both lead their
+    own process group from their first instruction; a cancel kills the group.
+  - Tests: a cancel kills a grandchild of a pipe step and of a PTY step (Windows locally, Linux in CI); a child of the
+    contained operator client starts in its job.
 
 ### 9.2 I/O
 

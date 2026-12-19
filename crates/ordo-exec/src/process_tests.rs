@@ -172,3 +172,43 @@ fn a_program_that_does_not_start_is_a_spawn_failure() {
     assert_eq!(run.rc, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cancels once the step printed its grandchild's pid.
+#[derive(Default)]
+struct CancelOnGrandchild {
+    out: Vec<u8>,
+}
+
+impl Control for CancelOnGrandchild {
+    fn cancel_requested(&mut self) -> bool {
+        crate::kill::grandchild_pid(&self.out).is_some()
+    }
+    fn now(&self) -> String {
+        "t".into()
+    }
+    fn output(&mut self, _stream: crate::stream::Stream, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn a_cancel_kills_a_grandchild_of_a_pipe_step() {
+    let Some(sh) = shells::for_test(Shell::Sh) else {
+        return;
+    };
+    let dir = temp("grandchild");
+    let mut control = CancelOnGrandchild::default();
+    let (run, out, _) = run(
+        &spec(&sh, &["-s"], crate::kill::GRANDCHILD),
+        &dir,
+        &mut control,
+    );
+    assert_eq!((run.killed, run.end), (true, End::Cancelled));
+    let pid = crate::kill::grandchild_pid(&out)
+        .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&out)));
+    assert!(
+        crate::kill::gone(pid),
+        "grandchild {pid} survived the cancel"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

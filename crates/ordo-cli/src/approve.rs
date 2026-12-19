@@ -62,6 +62,11 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
         ));
     };
     ordo_exec::install_interrupts();
+    if let Err(e) = ordo_exec::contain_self() {
+        eprintln!(
+            "ordo: warning: the operator client's own job object failed ({e}); a process a tty step starts before its job assignment may outlive a cancel"
+        );
+    }
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
         eprintln!("ordo: {line}");
     }
