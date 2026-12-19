@@ -300,3 +300,11 @@ pub fn record(f: &Fixture) -> serde_json::Value {
         std::fs::read_to_string(run.path().join("record.json")).unwrap_or_else(|e| panic!("{e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"))
 }
+
+/// Approves `id` through a PTY by typing the document hash; returns the exit code.
+pub fn approve(f: &Fixture, id: &str) -> u32 {
+    let mut pty = f.pty(&["approve", id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.wait()
+}

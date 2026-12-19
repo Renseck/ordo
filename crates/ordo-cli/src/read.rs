@@ -1,0 +1,638 @@
+//! Agent commands that read (spec 12.4, 13.1, 13.4): `show`, `log`, `runs`, `status`, `wait`,
+//! `doctor`. Before release (when required) they show state, rc and gate pass/fail only: no
+//! output, actual values, parsed values, vars or infos (hard rule 4).
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ordo_model::RunRecord;
+use ordo_model::record::RunState;
+use ordo_store::locks::console_lock_free;
+use ordo_store::{Event, ProjectStore, QueueState};
+use serde_json::{Value, json};
+
+use crate::ctx::{self, State};
+use crate::exit::{CmdResult, Exit, Fail};
+use crate::runs::{self, exit_for, state_name};
+
+/// What an id names now.
+enum Target {
+    /// A queued (or taken, not yet created) submission.
+    Queued { id: String, state: QueueState },
+    /// A run.
+    Run { id: String, sub: Option<String> },
+}
+
+fn target(store: &ProjectStore, id: &str) -> Result<Target, Fail> {
+    if ordo_store::files::is_id('r', id) {
+        if !store.run_dir(id).is_dir() {
+            return Err(Fail::new(Exit::NotFound, format!("no run {id}")));
+        }
+        return Ok(Target::Run {
+            id: id.into(),
+            sub: None,
+        });
+    }
+    if !ordo_store::files::is_id('s', id) {
+        return Err(Fail::new(
+            Exit::Usage,
+            format!("{id:?} is neither a run nor a submission id"),
+        ));
+    }
+    let run = store
+        .run_for_submission(id)
+        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
+    if let Some(run) = run {
+        return Ok(Target::Run {
+            id: run,
+            sub: Some(id.into()),
+        });
+    }
+    match store.queue_state(id) {
+        QueueState::Absent => Err(Fail::new(Exit::NotFound, format!("no submission {id}"))),
+        state => Ok(Target::Queued {
+            id: id.into(),
+            state,
+        }),
+    }
+}
+
+/// A run as the journal and record say now.
+struct Seen {
+    state: RunState,
+    reason: Option<String>,
+    outcome: Option<String>,
+    ended: bool,
+    released: bool,
+    release_required: bool,
+    record: Option<RunRecord>,
+    title: String,
+}
+
+fn str_of(e: &Event, k: &str) -> Option<String> {
+    e.str_field(k).map(str::to_owned)
+}
+
+fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
+    let events = store
+        .events(run)
+        .map_err(|e| Fail::new(Exit::Internal, format!("{run}: {e}")))?;
+    let record = store
+        .read_record(run)
+        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
+    let created = events.first();
+    let title = created.and_then(|e| str_of(e, "title")).unwrap_or_default();
+    let release_required = created
+        .and_then(|e| e.fields.get("release_required"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let released = events.iter().any(|e| e.ev == "released");
+    if let Some(end) = runs::ended(&events) {
+        let state = end
+            .str_field("state")
+            .and_then(|s| serde_json::from_value(Value::String(s.into())).ok())
+            .unwrap_or(RunState::Failed);
+        return Ok(Seen {
+            state,
+            reason: str_of(end, "reason"),
+            outcome: str_of(end, "outcome"),
+            ended: true,
+            released,
+            release_required,
+            record,
+            title,
+        });
+    }
+    let last_block = events.iter().rposition(|e| e.ev == "blocked");
+    let last_acquired = events.iter().rposition(|e| e.ev == "lock-acquired");
+    let state = match (last_block, last_acquired) {
+        (Some(b), a) if a.is_none_or(|a| a < b) => RunState::Blocked,
+        _ if events.iter().any(|e| e.ev == "approved") => RunState::Running,
+        _ => RunState::AwaitingStart,
+    };
+    Ok(Seen {
+        state,
+        reason: None,
+        outcome: None,
+        ended: false,
+        released,
+        release_required,
+        record,
+        title,
+    })
+}
+
+impl Seen {
+    fn withheld(&self) -> bool {
+        self.release_required && !self.released
+    }
+}
+
+fn failed_gates(record: Option<&RunRecord>) -> Vec<String> {
+    record
+        .into_iter()
+        .flat_map(|r| r.steps.iter())
+        .flat_map(|s| s.gates.iter())
+        .filter(|g| g.result == ordo_model::record::GateResult::Fail)
+        .map(|g| g.name.clone())
+        .collect()
+}
+
+/// The record as the agent may see it: before release, without output summaries' hashes kept,
+/// actual values, parsed values, vars, infos and step texts' output removed.
+fn visible(record: &RunRecord, withheld: bool) -> Value {
+    let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("released".into(), Value::Bool(!withheld));
+    }
+    if !withheld {
+        return v;
+    }
+    for step in v["steps"].as_array_mut().into_iter().flatten() {
+        let Some(s) = step.as_object_mut() else {
+            continue;
+        };
+        for k in [
+            "parsed",
+            "infos",
+            "vars",
+            "output",
+            "redactions",
+            "lossy_chars",
+        ] {
+            s.remove(k);
+        }
+        for gate in s
+            .get_mut("gates")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(g) = gate.as_object_mut() {
+                g.remove("actual");
+                g.remove("line");
+            }
+        }
+    }
+    v
+}
+
+/// `ordo show <id> [--json] [--output]`.
+pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdResult {
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, false)?;
+    let store = &state.store;
+    let (run, _sub) = match target(store, id)? {
+        Target::Queued { id, state } => {
+            let s = match state {
+                QueueState::Withdrawn => "withdrawn",
+                QueueState::Taken => "taken by the operator client",
+                _ => "queued",
+            };
+            if as_json {
+                println!(
+                    "{}",
+                    json!({ "schema": 1, "id": id, "state": s, "released": false })
+                );
+            } else {
+                println!("{id}: {s}");
+            }
+            return if output {
+                Err(Fail::new(Exit::Withheld, "output withheld: no run yet"))
+            } else {
+                Ok(Exit::Ok)
+            };
+        }
+        Target::Run { id, sub } => (id, sub),
+    };
+    let seen = seen(store, &run)?;
+    if output && seen.withheld() {
+        return Err(Fail::new(
+            Exit::Withheld,
+            format!("output withheld until release (`ordo release {run}`)"),
+        ));
+    }
+    if as_json {
+        let v = match &seen.record {
+            Some(r) => visible(r, seen.withheld()),
+            None => {
+                json!({ "record_schema": 1, "run": run, "state": state_name(seen.state), "title": seen.title, "released": false })
+            }
+        };
+        println!("{v}");
+        return Ok(Exit::Ok);
+    }
+    println!(
+        "{run}: {} — {}{}",
+        seen.title,
+        state_name(seen.state),
+        seen.reason
+            .as_deref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default()
+    );
+    let Some(record) = &seen.record else {
+        return Ok(Exit::Ok);
+    };
+    for t in &record.trees {
+        if let Some(head) = &t.head {
+            println!("tree {}: HEAD {head}", t.executor);
+        }
+    }
+    for a in &record.approvals {
+        println!("approved {} by {} at {}", a.what, a.by, a.at);
+    }
+    for s in &record.steps {
+        let outcome = s.outcome.map(|o| o.as_str()).unwrap_or("?");
+        let rc = s.rc.map_or_else(|| "-".into(), |r| r.to_string());
+        println!(
+            "step {} {}: {outcome} rc {rc} (expected {})",
+            s.n, s.id, s.rc_expected
+        );
+        for g in &s.gates {
+            let expected = serde_json::to_value(&g.declared)
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let actual = if seen.withheld() {
+                "(withheld)".into()
+            } else {
+                g.actual.clone().unwrap_or_else(|| "-".into())
+            };
+            println!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
+        }
+        if seen.withheld() {
+            continue;
+        }
+        for i in &s.infos {
+            println!("  info {} = {}", i.name, i.value);
+        }
+        for w in &s.warnings {
+            println!("  warning {}: {}", w.code, w.detail);
+        }
+    }
+    if seen.withheld() {
+        println!("output withheld until release");
+        return Ok(Exit::Ok);
+    }
+    if output {
+        for s in &record.steps {
+            let raw = std::fs::read(
+                store
+                    .run_dir(&run)
+                    .join("steps")
+                    .join(s.n.to_string())
+                    .join("out.raw"),
+            )
+            .unwrap_or_default();
+            println!("--- step {} output ---", s.n);
+            for line in ordo_exec::normalise::normalise(&raw).lines {
+                println!("{line}");
+            }
+        }
+    }
+    Ok(Exit::Ok)
+}
+
+/// `ordo log <id> [--step N] [--stream out|err|merged] [--raw] [--tail N]`.
+pub fn log(
+    flag: Option<&Path>,
+    id: &str,
+    step: u32,
+    stream: &str,
+    raw: bool,
+    tail: Option<usize>,
+) -> CmdResult {
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, false)?;
+    let store = &state.store;
+    let Target::Run { id: run, .. } = target(store, id)? else {
+        return Err(Fail::new(Exit::Withheld, "output withheld: no run yet"));
+    };
+    let seen = seen(store, &run)?;
+    if seen.withheld() {
+        return Err(Fail::new(
+            Exit::Withheld,
+            format!("output withheld until release (`ordo release {run}`)"),
+        ));
+    }
+    let dir = store.run_dir(&run).join("steps").join(step.to_string());
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default();
+    let bytes = match stream {
+        "out" => read("out.raw"),
+        "err" => read("err.raw"),
+        "merged" => merged(&dir),
+        other => {
+            return Err(Fail::new(
+                Exit::Usage,
+                format!("--stream {other}: out, err or merged"),
+            ));
+        }
+    };
+    if raw {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(&bytes);
+        return Ok(Exit::Ok);
+    }
+    let lines = ordo_exec::normalise::normalise(&bytes).lines;
+    let skip = tail.map_or(0, |n| lines.len().saturating_sub(n));
+    if skip > 0 {
+        println!("-- {skip} earlier lines omitted --");
+    }
+    for line in &lines[skip..] {
+        println!("{line}");
+    }
+    Ok(Exit::Ok)
+}
+
+/// The two streams interleaved by the index (approximate order, spec 9.2).
+fn merged(dir: &Path) -> Vec<u8> {
+    let out = std::fs::read(dir.join("out.raw")).unwrap_or_default();
+    let err = std::fs::read(dir.join("err.raw")).unwrap_or_default();
+    let index = std::fs::read_to_string(dir.join("index.jsonl")).unwrap_or_default();
+    let mut bytes = Vec::new();
+    for line in index.lines() {
+        let Ok(e) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let (Some(offset), Some(len)) = (e["offset"].as_u64(), e["len"].as_u64()) else {
+            continue;
+        };
+        let src = if e["stream"] == "err" { &err } else { &out };
+        let (a, b) = (offset as usize, (offset + len) as usize);
+        if let Some(chunk) = src.get(a..b) {
+            bytes.extend_from_slice(chunk);
+        }
+    }
+    bytes
+}
+
+/// `ordo runs [--state s] [--limit N] [--json]`.
+pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool) -> CmdResult {
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, false)?;
+    let store = &state.store;
+    let mut rows = Vec::new();
+    for run in store
+        .runs()
+        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?
+        .iter()
+        .rev()
+    {
+        let Ok(s) = seen(store, run) else { continue };
+        let name = state_name(s.state);
+        if want.is_some_and(|w| w != name) {
+            continue;
+        }
+        rows.push(json!({ "run": run, "state": name, "title": s.title, "released": s.released }));
+        if rows.len() >= limit {
+            break;
+        }
+    }
+    if as_json {
+        println!("{}", json!({ "schema": 1, "runs": rows }));
+        return Ok(Exit::Ok);
+    }
+    for r in &rows {
+        println!(
+            "{}  {:<14} {}",
+            r["run"].as_str().unwrap_or(""),
+            r["state"].as_str().unwrap_or(""),
+            r["title"].as_str().unwrap_or("")
+        );
+    }
+    Ok(Exit::Ok)
+}
+
+/// One `wait`/`status` observation.
+struct Observed {
+    json: Value,
+    exit: Option<Exit>,
+    note_once: Option<&'static str>,
+}
+
+fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fail> {
+    let store = &state.store;
+    let observable = ordo_store::statedir::locks_observable(&state.facts, &state.resolved);
+    let console_free = observable.then(|| console_lock_free(store.dir()).unwrap_or(false));
+    match target(store, id)? {
+        Target::Queued { id, state: q } => {
+            let (name, exit) = match q {
+                QueueState::Withdrawn => ("withdrawn", Some(Exit::Rejected)),
+                QueueState::Taken => ("awaiting_start", None),
+                _ => ("queued", None),
+            };
+            let note = match console_free {
+                None => Some("operator client status unknown"),
+                Some(true) if exit.is_none() => Some("no operator client running; waiting"),
+                _ => None,
+            };
+            let json = json!({ "schema": 1, "id": id, "run": null, "state": name, "outcome": null,
+                "failed_gates": [], "released": false, "next": if exit.is_some() { "none" } else { "start" }, "note": note });
+            Ok(Observed {
+                json,
+                exit,
+                note_once: note.filter(|_| console_free == Some(true)),
+            })
+        }
+        Target::Run { id: run, sub } => {
+            let s = seen(store, &run)?;
+            let failed = failed_gates(s.record.as_ref());
+            let next = match s.state {
+                RunState::WaitingHuman => "waiver block",
+                _ if s.ended && s.withheld() => "release",
+                _ => "none",
+            };
+            let mut note = None;
+            let mut exit = None;
+            if s.ended {
+                if !until_released {
+                    exit = Some(exit_for(s.state, s.outcome.as_deref()));
+                } else if s.released || !s.release_required {
+                    exit = Some(Exit::Ok);
+                }
+            } else {
+                match console_free {
+                    None => note = Some("operator client status unknown"),
+                    Some(true) => {
+                        note = Some(
+                            "operator client not running; outcome recorded at next console start",
+                        );
+                        exit = Some(Exit::Interrupted);
+                    }
+                    Some(false) => {}
+                }
+            }
+            let json = json!({ "schema": 1, "id": sub.unwrap_or_else(|| run.clone()), "run": run,
+                "state": state_name(s.state), "outcome": s.outcome, "reason": s.reason, "failed_gates": failed,
+                "released": s.released, "next": next, "note": note });
+            Ok(Observed {
+                json,
+                exit,
+                note_once: None,
+            })
+        }
+    }
+}
+
+/// `ordo wait <id> [--until terminal|released] [--timeout <dur>] [--json]`.
+pub fn wait(
+    flag: Option<&Path>,
+    id: &str,
+    until: &str,
+    timeout: Option<&str>,
+    as_json: bool,
+) -> CmdResult {
+    let until_released = match until {
+        "terminal" => false,
+        "released" => true,
+        other => {
+            return Err(Fail::new(
+                Exit::Usage,
+                format!("--until {other}: terminal or released"),
+            ));
+        }
+    };
+    let limit = timeout
+        .map(ordo_config::check::parse_duration)
+        .transpose()
+        .map_err(|e| Fail::new(Exit::Usage, format!("--timeout: {e}")))?;
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, false)?;
+    let started = Instant::now();
+    let mut said = false;
+    loop {
+        let o = observe(&state, id, until_released)?;
+        if let Some(note) = o.note_once.filter(|_| !said) {
+            eprintln!("ordo: {note}");
+            said = true;
+        }
+        let expired = limit.is_some_and(|l| started.elapsed() >= l);
+        let exit = o.exit.or(expired.then_some(Exit::Timeout));
+        if let Some(exit) = exit {
+            print_observed(&o.json, as_json);
+            return Ok(exit);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn print_observed(v: &Value, as_json: bool) {
+    if as_json {
+        println!("{v}");
+        return;
+    }
+    let s = |k: &str| v[k].as_str().unwrap_or("-").to_owned();
+    println!(
+        "{} {} state {} outcome {} next {}",
+        s("id"),
+        s("run"),
+        s("state"),
+        s("outcome"),
+        s("next")
+    );
+    if let Some(n) = v["note"].as_str() {
+        println!("note: {n}");
+    }
+}
+
+/// `ordo status [<id>]`: one observation, or the project overview.
+pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult {
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, false)?;
+    if let Some(id) = id {
+        let o = observe(&state, id, false)?;
+        print_observed(&o.json, as_json);
+        return Ok(Exit::Ok);
+    }
+    let store = &state.store;
+    let queued = store.queued().unwrap_or_default();
+    let observable = ordo_store::statedir::locks_observable(&state.facts, &state.resolved);
+    let console = if !observable {
+        "unknown"
+    } else if console_lock_free(store.dir()).unwrap_or(false) {
+        "not running"
+    } else {
+        "running"
+    };
+    let mut active = Vec::new();
+    for run in store.runs().unwrap_or_default() {
+        if let Ok(s) = seen(store, &run)
+            && !s.ended
+        {
+            active.push(json!({ "run": run, "state": state_name(s.state), "title": s.title }));
+        }
+    }
+    if as_json {
+        println!(
+            "{}",
+            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active })
+        );
+        return Ok(Exit::Ok);
+    }
+    println!("project {}: operator client {console}", project.config.id);
+    println!(
+        "queued: {}",
+        if queued.is_empty() {
+            "none".into()
+        } else {
+            queued.join(", ")
+        }
+    );
+    for a in &active {
+        println!(
+            "active: {} {} {}",
+            a["run"].as_str().unwrap_or(""),
+            a["state"].as_str().unwrap_or(""),
+            a["title"].as_str().unwrap_or("")
+        );
+    }
+    Ok(Exit::Ok)
+}
+
+/// `ordo doctor [--json]`: what this ordo sees; changes nothing.
+pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
+    let facts = ctx::facts()?;
+    let resolved = ordo_store::statedir::resolve(&facts);
+    let project = ctx::load_project(flag);
+    let shells: Vec<Value> = [ordo_exec::shells::Shell::Bash, ordo_exec::shells::Shell::Sh, ordo_exec::shells::Shell::Pwsh]
+        .into_iter()
+        .map(|s| json!({ "shell": format!("{s:?}").to_lowercase(), "path": ordo_exec::shells::locate(s).ok() }))
+        .collect();
+    let mut checks = json!({
+        "schema": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "state_dir": resolved.as_ref().map(|r| r.root.display().to_string()).ok(),
+        "state_dir_how": resolved.as_ref().map(|r| r.how.describe()).ok(),
+        "state_dir_error": resolved.as_ref().err().map(ToString::to_string),
+        "override": facts.override_dir.as_ref().map(|d| d.display().to_string()),
+        "in_wsl": facts.in_wsl,
+        "user_config": facts.user_config_path.as_ref().map(|p| p.display().to_string()),
+        "project": project.as_ref().map(|p| p.config.id.clone()).ok(),
+        "project_error": project.as_ref().err().map(|f| f.message.clone()),
+        "shells": shells,
+        "agent_context": crate::term::agent_context(),
+    });
+    if let (Ok(p), Ok(r)) = (&project, &resolved) {
+        let dir = r.project_dir(&p.config.id);
+        let observable = ordo_store::statedir::locks_observable(&facts, r);
+        checks["locks_observable"] = Value::Bool(observable);
+        checks["operator_client_running"] = observable
+            .then(|| console_lock_free(&dir).map(|free| !free).ok())
+            .flatten()
+            .map_or(Value::Null, Value::Bool);
+        checks["mode"] = json!(dir.is_dir().then(|| {
+            match std::fs::metadata(&dir).map(|m| m.permissions().readonly()) {
+                Ok(true) => "read-only",
+                _ => "read-write (not probed)",
+            }
+        }));
+    }
+    if as_json {
+        println!("{checks}");
+        return Ok(Exit::Ok);
+    }
+    for (k, v) in checks.as_object().into_iter().flatten() {
+        println!("{k}: {v}");
+    }
+    Ok(Exit::Ok)
+}

@@ -5,6 +5,7 @@ mod agent;
 mod approve;
 mod ctx;
 mod exit;
+mod read;
 mod runs;
 mod term;
 
@@ -75,6 +76,83 @@ enum Command {
         /// The submission id.
         id: String,
     },
+    /// Wait for a submission or run to end (or be released).
+    #[command(after_help = "Agent: safe")]
+    Wait {
+        /// A submission or run id.
+        id: String,
+        /// terminal (default) or released.
+        #[arg(long, default_value = "terminal")]
+        until: String,
+        /// Give up after this long: <int>(s|m|h); exit 6.
+        #[arg(long)]
+        timeout: Option<String>,
+        /// JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The project's queue and active runs, or one submission or run.
+    #[command(after_help = "Agent: safe")]
+    Status {
+        /// A submission or run id.
+        id: Option<String>,
+        /// JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List runs, newest first.
+    #[command(after_help = "Agent: safe")]
+    Runs {
+        /// Only runs in this state.
+        #[arg(long)]
+        state: Option<String>,
+        /// At most this many.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a run's record; output and values only after release.
+    #[command(after_help = "Agent: safe")]
+    Show {
+        /// A submission or run id.
+        id: String,
+        /// The record as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Append the normalised output (exit 8 before release).
+        #[arg(long)]
+        output: bool,
+    },
+    /// Print a step's stored output (exit 8 before release).
+    #[command(after_help = "Agent: safe")]
+    Log {
+        /// A submission or run id.
+        id: String,
+        /// The step number.
+        #[arg(long, default_value_t = 1)]
+        step: u32,
+        /// out, err or merged.
+        #[arg(long, default_value = "out")]
+        stream: String,
+        /// Normalised text (default).
+        #[arg(long, conflicts_with = "raw")]
+        text: bool,
+        /// The stored bytes.
+        #[arg(long)]
+        raw: bool,
+        /// Only the last N lines.
+        #[arg(long)]
+        tail: Option<usize>,
+    },
+    /// What this ordo sees: state dir, mode, project, shells, operator client.
+    #[command(after_help = "Agent: safe")]
+    Doctor {
+        /// JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Take a queued submission, show it, and run it here once the human types its hash.
     #[command(after_help = "Agent: interactive")]
     Approve {
@@ -108,6 +186,24 @@ fn main() -> ExitCode {
         Command::Validate { file } => agent::validate(project, &file),
         Command::Submit(Submit::Block { file, json }) => agent::submit_block(project, &file, json),
         Command::Withdraw { id } => agent::withdraw(project, &id),
+        Command::Wait {
+            id,
+            until,
+            timeout,
+            json,
+        } => read::wait(project, &id, &until, timeout.as_deref(), json),
+        Command::Status { id, json } => read::status(project, id.as_deref(), json),
+        Command::Runs { state, limit, json } => read::list(project, state.as_deref(), limit, json),
+        Command::Show { id, json, output } => read::show(project, &id, json, output),
+        Command::Log {
+            id,
+            step,
+            stream,
+            text: _,
+            raw,
+            tail,
+        } => read::log(project, &id, step, &stream, raw, tail),
+        Command::Doctor { json } => read::doctor(project, json),
         Command::Approve { id } => approve::approve(project, id.as_deref()),
         Command::Release { run } => approve::release(project, &run),
         Command::Prune => approve::prune(project),
