@@ -638,6 +638,9 @@ Cursor addressing across lines is not resolved. The normaliser version is record
 ### 9.4 Redaction
 
 - Per project rules (`policy.redact`), regex, applied before any byte reaches disk.
+- Redaction never fails open: a rule that does not compile is a load error (exit 10), and the operator client compiles
+  the rules again when it takes a block; a rule that fails there rejects the run (reason `invalid`, exit 10, naming
+  the rule) before anything runs. No rule is ever dropped.
 - Each stream is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
   form; a match in either replaces the matched raw bytes (or, when the match exists only after normalisation, the
   whole raw line) with `[REDACTED:<rule>]` and counts it per rule.

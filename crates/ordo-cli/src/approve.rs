@@ -209,6 +209,22 @@ fn take_and_run(
             ));
         }
     };
+    if let Err(fail) = redact_rules(config) {
+        let created =
+            json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
+        let run = refuse(
+            store,
+            config,
+            sub,
+            created,
+            RunState::Rejected,
+            runs::INVALID,
+        )?;
+        return Err(Fail::new(
+            fail.exit,
+            format!("{sub} ({run}): {}", fail.message),
+        ));
+    }
     if let Some(message) = tty_refusal(block.tty, outer) {
         let created =
             json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
@@ -297,14 +313,21 @@ fn tree_kind(tree: &TreeRecord) -> &'static str {
     }
 }
 
-fn redact_rules(config: &ProjectConfig) -> Rules {
-    let rules = config
-        .policy
-        .redact
-        .iter()
-        .filter_map(|r| Rule::new(&r.name, &r.pattern).ok())
-        .collect();
-    Rules::new(rules)
+/// The project's redaction rules, compiled. A rule that does not compile is an error naming it
+/// (exit 10), never dropped: redaction must not fail open. The semantic checks at load refuse
+/// such a rule already; this is the second line.
+fn redact_rules(config: &ProjectConfig) -> Result<Rules, Fail> {
+    let mut rules = Vec::with_capacity(config.policy.redact.len());
+    for r in &config.policy.redact {
+        let rule = Rule::new(&r.name, &r.pattern).map_err(|e| {
+            Fail::new(
+                Exit::Invalid,
+                format!("policy.redact.{}: the rule does not compile: {e}", r.name),
+            )
+        })?;
+        rules.push(rule);
+    }
+    Ok(Rules::new(rules))
 }
 
 fn probe_for(name: &str, e: &Executor, store: &ProjectStore) -> Result<Option<Probe>, Fail> {
@@ -647,7 +670,7 @@ fn run_the_step(
 ) -> Result<Ran, Fail> {
     let dir = store.run_dir(&p.run_id).join("steps").join("1");
     let mut streams =
-        StepStreams::create(&dir, redact_rules(config)).map_err(internal("streams"))?;
+        StepStreams::create(&dir, redact_rules(config)?).map_err(internal("streams"))?;
     let spec = spec_for(p);
     let started = now();
     let (run, io): (StepRun, Io) = if p.block.tty {
@@ -1203,7 +1226,34 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use super::tty_refusal;
+    use ordo_model::project::Redact;
+
+    use super::{redact_rules, tty_refusal};
+    use crate::exit::Exit;
+
+    #[test]
+    fn a_redaction_rule_that_does_not_compile_is_an_error_naming_it() {
+        let text = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors]\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n";
+        let mut config = ordo_config::project_from_toml(text).unwrap_or_else(|e| panic!("{e}"));
+        config.policy.redact.push(Redact {
+            name: "token".into(),
+            pattern: "tok-[a-z]+".into(),
+        });
+        assert!(redact_rules(&config).is_ok());
+        config.policy.redact.push(Redact {
+            name: "broken".into(),
+            pattern: "(unclosed".into(),
+        });
+        let Err(fail) = redact_rules(&config) else {
+            panic!("a broken rule compiled");
+        };
+        assert_eq!(fail.exit, Exit::Invalid);
+        assert!(
+            fail.message.contains("policy.redact.broken"),
+            "{}",
+            fail.message
+        );
+    }
 
     #[test]
     fn without_the_outer_job_only_tty_blocks_are_refused() {
