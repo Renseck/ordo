@@ -4,6 +4,9 @@ Date: 2026-12-19. Status: draft for Rens' review. Source: `docs/brainstorm.md` (
 makes them precise and resolves the syntax it left open). Items tagged (I) rest on behaviour not yet verified; each
 carries its VERIFY number (section 22). No plan step or test may rely on an (I) item before its VERIFY is settled.
 
+Amended for P1 (2026-12-19): D28-D55 and D57-D63 as decided in the P1 review (D56 withdrawn), D60 amended and
+D64-D75 added in the P1a review; their texts are in the sections they change and in `docs/decisions.md`.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -89,8 +92,9 @@ console mode), libc (process groups), globset (globs), semver (`min_ordo`), cros
 for passthrough in line mode, P0; ratatui uses it in P2); P2: ratatui; dev: insta, proptest.
 
 - Globs (`dirty_ignore`, `choices.glob`, `pipelines`): globset syntax: `*` (within a path segment), `**` (any number
-  of segments), `?`, character classes `[...]`; paths use `/` as separator on every OS; matching is case-insensitive
-  on Windows and case-sensitive on Linux.
+  of segments), `?`, character classes `[...]`; paths use `/` as separator on every OS. Against the working tree,
+  matching is case-insensitive on Windows and case-sensitive on Linux. Against git tree paths at the policy ref
+  (`pipelines`, `choices.glob`), matching is case-sensitive on every OS (D32).
 - `min_ordo`: semver 2.0 versions, compared by semver precedence.
 - Resource-lock and obligation name patterns (`*` = `[A-Za-z0-9._-]+`) keep their own small matcher; they are not
   globs.
@@ -230,7 +234,8 @@ locks = ["host:main"]              # optional; taken by every step on this execu
 argv_prefix = ["..."]              # optional: runs a fixed argv in the executor's namespace without a shell
 workdir = '<path in the executor namespace>'   # optional: the execution tree
 git = "git"                        # required when workdir is set: git program in the executor namespace
-check = ["..."]                    # optional fixed argv, run through argv_prefix at console start
+check = ["..."]                    # optional fixed argv, run through argv_prefix at operator-client start
+check_timeout = "30s"              # required when check is set (D34); grammar <int>(s|m|h)
 init = '''...'''                   # optional snippet in the executor's dialect, part of the preamble
 
 [executors.<name>.file]            # required when handoff = "file"
@@ -267,6 +272,16 @@ Rules:
 - `check` runs only from a project config that passed the definitions policy (section 14.2); otherwise no check runs
   and the executor shows as unverified. Without `check`, ordo verifies only that `program` resolves. The result goes
   into each run's record as part of the executor snapshot.
+- Passing the definitions policy (D33) means: `policy.definitions.ref` is set, and the project config and the
+  pipeline were read as blobs of the commit it resolved to. Definitions from the working tree never pass: their
+  executors show as unverified, and a pipeline with a `choices.command` input is refused at start (exit 11, reason
+  `policy-definitions`); `ordo pipelines` marks it "needs definitions ref".
+- Executor check (D34, O14): at each operator-client start (`ordo approve`, `ordo start`), for every executor with
+  `check`, ordo runs the argv through `argv_prefix`, without preamble and `init`, bounded by `check_timeout`
+  (required when `check` is set; a missing one is a load error). rc 0 passes. The rc and the output, redacted before
+  anything reaches disk, go into the executor snapshot (`verified`, `check: "passed" | "failed" | "none"`). A failed
+  check (rc not 0, timeout, spawn error) refuses every run on that executor when it is taken, blocks included: the
+  run ends `rejected`, reason `policy-executor-check`, exit 11.
 - `tty = true` steps require `handoff = "file"`. For a remote tty step, the script reaches the remote side by being
   copied first or through a file descriptor other than stdin (I) (V5).
 - `init` is the place for a tool manager's environment (its activation, or running tools through it), instead of
@@ -285,7 +300,7 @@ resource = "host:*"                # pattern
 weekdays = ["Sun"]                 # Mon..Sun; at least one of weekdays/days
 days = "1-7"                       # optional day-of-month range
 from = "13:00"
-to = "14:00"                       # to <= from means the window crosses midnight
+to = "14:00"                       # to < from: the window crosses midnight; to = from is a load error (D49)
 tz = "Europe/Amsterdam"            # IANA name, required
 margin_minutes = 5                 # required; no step starts within this many minutes before `from`
 ```
@@ -352,6 +367,27 @@ not use a reserved parser prefix (`ansible.`, `tf.`, `tf_apply.`); every run ste
 blocks at submit); multi-choice values contain no whitespace (checked when choices are discovered); `::set` variable
 names do not collide after mangling (section 8.2).
 
+Pipeline checks (P1):
+
+- Paths (D32): `pipelines` globs and every `file =` path lie under `.ordo/`. Every path in a definition (`file`,
+  `produces[].path`) is relative, uses `/`, and has no empty, `.` or `..` segment and no `\`.
+- Declared vars (D38): the mangled `ORDO_VAR_<STEP>_<NAME>` of every declared `sets` name of every step is unique
+  across the pipeline (for example step `a-b` with var `c` and step `a` with var `b.c` both mangle to
+  `ORDO_VAR_A_B_C`: a load error). Blocks have no `sets`.
+- References (D39): `${inputs.<n>}` names an input; `${steps.<id>....}` names an earlier main step (a finally step
+  may name any main step); `gates.<n>` is declared on that step; `vars.<n>` is in that step's `sets`; `parsed.<n>`
+  belongs to a parser declared on that step (the exact `tf.*` and `tf_apply.*` names of section 10.7, or the
+  `ansible.<host>.<counter>`, `ansible.total.<counter>`, `ansible.hosts`, `ansible.changed_tasks` shapes);
+  `self.vars.<n>` is in the step's own `sets`. Any other reference is a load error.
+- Approve steps: every `show` entry names an earlier run step (D29).
+- Parser gate names follow section 10.7 (D40).
+- Blackouts: `to` differs from `from` (D49).
+- `check_timeout` is present when `check` is (D34).
+- One invalid pipeline file refuses the whole config (exit 10), and with it every command that loads the config,
+  `submit block` included; there are no partial configs (D51).
+- A forbid pattern that matches a pipeline's script is a policy refusal (D65): every command that loads the config
+  exits 11, not 10.
+
 ## 7. Pipelines and submissions
 
 ### 7.1 Pipeline file
@@ -369,7 +405,7 @@ for_each = "stack"                 # probe only: run once per discovered value o
 [inputs.stack]
 type = "choice"
 choices.glob = "terraform/*/"      # relative to the definitions tree; value = basename
-# choices.command = { executor = "host", file = ".ordo/scripts/list.sh" }   # one value per output line
+# choices.command = { executor = "host", file = ".ordo/scripts/list.sh", timeout = "1m" }   # one value per output line; timeout required (D36)
 multi = false
 
 [inputs.tags]
@@ -393,11 +429,13 @@ id = "plan"
   opens = ""                                 # optional obligation name (display templating allowed)
   closes = ""                                # optional
   no_gates = ""                              # reason, when the step has no gates and no parsers
+  sets = []                                  # declared ::set names (D38); exported to later steps
   gates = [{ name = "plan_written", eq = "1" }]          # contract gates
     [[stages.steps.parsers]]
     parser = "terraform-plan"
     artifact = "plan"
     script = '''terraform show -json "$ORDO_ARTIFACT_PLAN"'''   # or: file = ".ordo/scripts/tf-show.sh"
+    timeout = "5m"                           # optional, no default (D45)
     gates = [
       { name = "tf.destroy", int = { eq = 0 } },
       { name = "tf.replace", int = { eq = 0 }, waivable = true },
@@ -441,10 +479,17 @@ Rules:
 - Stages run in order; steps within a stage run in order. No parallel steps in v1.
 - A `probe` pipeline has no `approve` steps and requires `stale_after` (a duration, section 16). Its `release`
   defaults to the project default like any pipeline; probes usually set `release = "none"`.
+- Probes in P1 (D52): probe pipelines are parsed and validated in full; `ordo start` and `ordo approve` refuse
+  `kind = "probe"` until P3 (exit 10, "probes run from the console's refresh (P3)").
+- No input has a default; every input is required (D35).
 - `{{ inputs.<n> }}` and `{{ run.id }}` are allowed only in `title`, `locks`, `opens`, `closes` and display strings.
-  Anywhere else `{{` is a load error.
-- `file` paths are relative to the definitions tree and read as blobs at the policy ref with the definitions; the
-  script text becomes part of the approved text.
+  Anywhere else `{{` is a load error, except in a step's `script` (D64): scripts legitimately contain `{{` (Go
+  templates, `docker --format`, Jinja), and inline scripts are treated like script files, which are never scanned.
+- `file` paths are relative to the definitions tree, lie under `.ordo/`, and are read as blobs at the policy ref
+  with the definitions (D32); the script text becomes part of the approved text. Without a ref they are read from
+  the working tree. Every blob read is recorded with its id.
+- `pipelines` globs (D32) are matched against the git tree paths of the resolved commit (`ls-tree`),
+  case-sensitively on every OS; without a ref, against the working tree with the OS rule of section 3.
 
 ### 7.2 Gate syntax (one form everywhere)
 
@@ -484,6 +529,10 @@ A block has exactly one run step and no artifacts, parsers referencing artifacts
 no artifact (`ansible-recap`, `terraform-apply`) are allowed in a `parsers` array with the same shape as in
 pipelines.
 
+`::set` in a block (D38) keeps P0's behaviour exactly: blocks have no `sets`; every `::set` line is recorded as a
+var; `${self.vars.<n>}` resolves when exactly one `::set` line named `<n>` exists, and is unresolved (the gate
+fails, reason `unresolved-reference`) when there is none or more than one; a value with CR or NUL fails the step.
+
 ### 7.4 Pipeline start request
 
 ```json
@@ -492,6 +541,19 @@ pipelines.
 ```
 
 The human still approves the definition plus inputs (section 11.1).
+
+Inputs in a start request (D35):
+
+- `inputs` may omit inputs. Inputs the agent gives are fixed: shown in the approval document, not editable; the human
+  approves or declines. Missing inputs are filled in the operator client's input form at take time.
+- `ordo submit pipeline` validates what it can at submit (input names, types, string `pattern`, glob choices) and
+  refuses with exit 10 otherwise. A value for a `choices.command` input is validated at take time against the
+  command's output; a value not found ends the run `rejected`, reason `invalid`, exit 10.
+- On the command line, `--input k=v` gives one value; a multi choice repeats it (`--input prune=a --input prune=b`).
+- `ordo submit pipeline --context <text>` (D73) sets the request's `context`; `submitted_by` is not set from the
+  command line.
+- In the input form, an empty answer, Ctrl-C or end of input ends the run `rejected`, reason `declined`, exit 5; the
+  run record exists (D75). `ordo start` behaves the same.
 
 ### 7.5 Inputs
 
@@ -502,6 +564,24 @@ The human still approves the definition plus inputs (section 11.1).
 | `string` | text | `pattern` required, full match |
 | `bool` | `true`/`false` | rendered `true`/`false` |
 | `int` | i64 | decimal |
+
+- `choices.glob` (D32): with a ref, matched against the git tree paths of the resolved commit (`ls-tree` limited to
+  the glob's literal prefix), case-sensitively on every OS; without a ref, against the working tree with the OS rule
+  of section 3. A pattern ending in `/` matches directories (tree entries) only; any other pattern matches files
+  (blobs) only. The values are part of the approval document.
+- Multi values (D37): sorted by byte order; a duplicate is refused (exit 10); the empty set is allowed and renders
+  as the empty string. The preamble, `{{ inputs.<n> }}` and `${inputs.<n>}` use this same space-separated form.
+- `choices.command` (D36), in the operator client's input form only:
+  - the form shows the executor and the script text and asks `run choices command for <input>? [y/N]`; `y` is
+    recorded as approval `choices:<input>`;
+  - preamble: the helpers, `init` and `ORDO_RUN_ID`; no inputs, no gates;
+  - the executor's locks are tried, not waited for; a busy lock refuses the form, naming the lock;
+  - `timeout` is required; rc must be 0; empty lines are skipped; a duplicate value is an error; any error ends
+    the form and the run is `rejected`, reason `invalid`, exit 10;
+  - its output is redacted before it is recorded; its hand-off file is removed on every exit path, crash recovery
+    included;
+  - the run is created when the request is taken, so the command's rc, output and values are recorded in it even
+    when the run is declined; the values go into the approval document.
 
 ## 8. Preamble, quoting, hand-off
 
@@ -523,6 +603,27 @@ for pipelines the parts known at approval) and what the record keeps verbatim.
 For pipelines, the human approves the definition plus inputs at run start. Preambles of later steps carry per-run
 values (artifact paths, `::set` values) and are generated at step start. `::set` values are data, quoted for the
 dialect, never spliced into the script. Each step's final step text is recorded verbatim.
+
+Static and run-time parts (D28):
+
+- The run's approval document carries, per step, the static step text: the assignments known at approval
+  (`ORDO_RUN_ID`, `ORDO_STEP_ID`, `ORDO_ARTIFACTS`, `ORDO_ARTIFACT_<NAME>`, `ORDO_INPUT_<NAME>`), the helpers,
+  `init`, the separator and the script, with one placeholder line per run-time assignment (`ORDO_NONCE` and each
+  declared `ORDO_VAR_<STEP>_<NAME>`) that names the variable and carries no value.
+- At step start ordo fills only those placeholder lines, with values quoted for the dialect, into the in-memory
+  static text. Nothing else of the approved text changes. The final text is recorded verbatim.
+- The nonce is made at step start.
+- A placeholder whose source step never ran (a finally step, or a recovery run after an early stop) is not assigned:
+  its line becomes the comment `# ORDO_VAR_<STEP>_<NAME>: step <id> did not run`, the record says so, and a gate
+  referencing it fails with reason `unresolved-reference`. There is no implicit empty value.
+- A source step that ran but did not set the name exactly once (D67): the comment is
+  `# ORDO_VAR_<STEP>_<NAME>: step <id> did not set it`. Only names a step set exactly once are exported, and never a
+  value containing CR or NUL (that value fails its own step, section 10.1, and is not exported).
+- After either comment the line clears the variable, so no value inherited from the environment can stand in for it:
+  `unset ORDO_VAR_<STEP>_<NAME>` (bash, sh) or `Remove-Item Env:ORDO_VAR_<STEP>_<NAME> -ErrorAction Ignore` (pwsh).
+  Each unassigned slot is recorded as the step warning `var-unassigned`.
+- A fill or quoting error at step start fails that step before anything is spawned (outcome `failed`, reason
+  `preamble-failed`); the run goes on as after any failed step (finally steps included). It never aborts the run.
 
 ### 8.2 Names and quoting
 
@@ -659,7 +760,8 @@ Cursor addressing across lines is not resolved. The normaliser version is record
   the process group and is not killed; on Windows the job allows no breakaway. Processes a step starts on a remote
   host through its executor are unaffected.
 - Timeout (`timeout`, no default): on expiry kill, outcome `failed` (local) or `unknown_on_target` (remote). A
-  polling script bounds its own loop; the timeout is the backstop above it.
+  polling script bounds its own loop; the timeout is the backstop above it. A timeout that does not parse at run time
+  (the load checks refuse it first) is an internal error, never "no timeout".
 
 ### 9.6 Hardened git module
 
@@ -679,11 +781,14 @@ Every git invocation by ordo goes through one function that builds the argv and 
 - config levels: **system and repository (local, worktree) config apply; global config does not**, by
   `GIT_CONFIG_GLOBAL`, not by relying on HOME (on Windows git derives a home from `USERPROFILE`). System config
   matters: Git for Windows sets `core.autocrlf` there;
-- commands: `rev-parse HEAD`, `cat-file blob <ref>:<path>`, `ls-tree -r <ref> .ordo`,
+- commands: `rev-parse HEAD`, `rev-parse --verify --end-of-options <ref>^{commit}`, `cat-file blob <commit>:<path>`,
+  `ls-tree -r -z <commit> -- .ordo` (pipeline files and scripts, D32), `ls-tree -r -t -z <commit> -- <prefix>`
+  (`choices.glob`, limited to the glob's literal prefix; `-t` lists directories, D32),
   `diff --name-only -z --no-ext-diff --no-textconv --ignore-submodules=all HEAD --` on a private copy of the index
   (dirty, tracked; names, so `dirty_ignore` applies), `ls-files --others --exclude-standard -z --full-name` (dirty,
   untracked), `config --show-scope --null --get-regexp '^filter\.'` at every level, and `check-attr -z --stdin filter`
-  over `ls-files -z --full-name` (filter detection). Paths are repo-relative. In an executor namespace
+  over `ls-files -z --full-name` (filter detection), `config --type=bool --get-all core.ignoreStat` and
+  `config --get-all core.checkStat` (D63), and `ls-files -s -z` (gitlinks, mode 160000, for the approval view, D61). Paths are repo-relative. In an executor namespace
   `core.hooksPath` is `/dev/null`, and the index copy is made with `mktemp` and `cp` and removed with `rm`, each a
   fixed argv through `argv_prefix`;
 - the git module never invokes `status`, `update-index` or any command that writes the index or the working tree;
@@ -699,7 +804,8 @@ Dirty-check requirements:
 3. A clean tree reports clean under the repo's line-ending settings (`core.autocrlf` from system or repo config,
    `.gitattributes`).
 4. The check agrees with the user's own `git status --porcelain` on a clean and on a modified tree, given the config
-   levels above (V26).
+   levels above (V26), except for line-ending-only differences, which follow `git diff HEAD` (D60), and for the keys
+   of D62.
 5. Filter detection reads every config level that would apply to the user's own git, not only `--local`. For every
    filter driver referenced through `.gitattributes` by a tracked path:
    - defined at system or repo level and not listed in `policy.git.allowed_filters`: refuse (exit 11), naming it;
@@ -709,8 +815,41 @@ Dirty-check requirements:
    - listed in `allowed_filters`: the check runs it; the record lists the filters that ran;
    - defined at no level: git runs no filter for it; the record lists it in `trees[].filters_undefined` instead of
      skipping it silently.
-6. Which further config keys a dirty check can act on at the git version used is settled by V17; until then the list
-   above is the minimum (I) (V17).
+6. Which further config keys a dirty check can act on at the git version used is settled by V17: settled for
+   Windows (git 2.52.0.windows.1, 2026-12-19); the Linux cases stay open until the CI tests run them. Results:
+   - agree with `git status --porcelain`: `core.autocrlf` false, `core.filemode`, `core.symlinks` false,
+     `core.ignorecase` true, `core.trustctime`, `core.untrackedCache`, `core.excludesFile` (repo, `--worktree`,
+     `include.path`, `includeIf`), `core.attributesFile`, `index.version` 4, `index.skipHash`, sparse checkout (cone,
+     sparse index), non-ASCII names, and the default global ignore and attributes files
+     (`$HOME/.config/git/{ignore,attributes}`), which git reads even with `GIT_CONFIG_GLOBAL` set to an empty file;
+   - line endings (`core.autocrlf` true or input set after checkout, `core.eol` with `text=auto`, `core.safecrlf` with
+     mixed endings): `git diff HEAD` reads clean where status shows ` M`; ordo follows `git diff HEAD` (D60);
+   - submodules (`diff.ignoreSubmodules`): not pinned (D61);
+   - `status.showUntrackedFiles`, and `core.ignorecase` false on a case-insensitive filesystem: ordo's rule applies
+     (D62): untracked non-ignored files count, and a case-only rename reads dirty;
+   - `core.ignoreStat` true and `core.checkStat` minimal hide edits from both sides: refused (D63);
+   - not probed: `core.fsmonitor` (ordo forces it off), `core.precomposeUnicode` (macOS), `safe.directory` (needs a
+     repo owned by another user).
+
+Line endings (D60, amended in the P1a review). ordo has no byte rule: a line-ending-only difference follows
+`git diff HEAD` on the private index copy, which reads it clean. Probe (2026-12-19, git 2.52.0.windows.1, system
+`core.autocrlf=true`, `target/p1-probes/d-a.sh`): option A of the review (a stat-dirty candidate counts as dirty when
+its clean-filtered hash, `hash-object --path`, differs from its index blob) gave the same paths as `git status
+--porcelain` in the two P0 set-ups and differed in all four line-ending cases of V17 (`core.autocrlf` true or input
+set after checkout with a CRLF rewrite, `core.eol=crlf` with `text=auto`, `core.safecrlf` with mixed endings): status
+showed ` M`, option A and `git diff HEAD` read clean. So option C holds: a tree whose only differences are line
+endings reads clean. Known consequence: with `core.autocrlf=input` set after checkout, a CRLF worktree file reads
+clean although checkout would write LF; the step runs the worktree bytes, which differ from the committed ones by
+their line endings.
+
+Keys that hide edits (D63). `core.ignoreStat` true or `core.checkStat` minimal at any applying level is refused like
+`core.splitIndex`: reason `dirty-check-failed`, with a message naming the key. `core.ignoreStat` is read as a boolean
+(`config --type=bool --get-all`), so every spelling git takes as true counts (`yes`, `on`, `1`, `2`); a value git
+cannot read as a boolean is `dirty-check-failed` as well.
+
+Status-only keys (D62). `status.showUntrackedFiles` does not apply: the check counts every untracked non-ignored file
+(section 14.2.4). With `core.ignorecase` false on a case-insensitive filesystem, a case-only rename reads dirty on
+both sides with different path lists; ordo's list is recorded.
 
 Private index copy (D16, V26). `git diff HEAD` refreshes stale stat information and rewrites the index (observed with
 git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The tracked-file check therefore runs with
@@ -758,6 +897,26 @@ At step end:
 A step with a failed gate stops the run at that step (waiver offer: section 10.6). `::info` values are recorded and
 shown. `::set` values become available to later steps (section 8.1) and references.
 
+Order at step end (D42), after the step's process ended:
+
+1. rc is compared and recorded.
+2. Only if rc matched: the produced artifacts are hashed (section 11.8). A missing or non-regular file fails the
+   step, reason `artifact-missing`; this is not waivable.
+3. Parsers in declaration order. A scriptless parser (`ansible-recap`, `terraform-apply`) runs whether or not rc
+   matched, on the output already in memory, and its gates are recorded. A parser with a script (`terraform-plan`)
+   runs only if rc matched and step 2 passed. A parser that does not run for either reason fails each of its gates
+   with reason `parser-not-run`, which is not waivable.
+4. Contract gates are always evaluated (rule 5 above), after references are resolved.
+5. The waiver stop (section 10.6), when the only failures are waivable.
+
+`waived` counts as passed for consumers of the step's artifacts and for `opens`/`closes`.
+
+`::set` in pipelines (D38): a step declares the names it sets (`sets`). A declared name that is missing at step end
+fails the step (reason `set-missing`); a declared name set more than once fails it (`set-duplicate`); an
+undeclared `::set` is a warning (`undeclared-set`), is recorded and is not exported. Only declared names are
+exported to later preambles and resolve as `steps.<id>.vars.<n>` and `self.vars.<n>`. Blocks keep P0's behaviour
+(section 7.3).
+
 ### 10.3 Comparators
 
 | Comparator | Value parsed as | Operand forms |
@@ -786,7 +945,7 @@ recorded.
 | Reference | Value |
 |---|---|
 | `inputs.<n>` | the input value (a multi choice as its space-separated form) |
-| `steps.<id>.gates.<n>` | the recorded actual value of a gate of an earlier step |
+| `steps.<id>.gates.<n>` | the actual value of a gate of an earlier step (the record holds it redacted) |
 | `steps.<id>.parsed.<n>` | any value a parser of an earlier step exposed (gated or not) |
 | `steps.<id>.vars.<n>` | a `::set` value of an earlier step |
 | `steps.<id>.rc` | an earlier step's rc |
@@ -796,7 +955,9 @@ recorded.
 - An unresolved reference fails the gate; it is never empty.
 - A referenced gate that was waived yields its recorded actual value, and the referencing gate's record carries
   `input_waived: true`. A run never continues past an unwaived failure, so no reference resolves to a failing value.
-- The record keeps the declared and the resolved operand.
+- The record keeps the declared and the resolved operand. The resolved operand goes through the redaction rules like
+  the actual value; references resolve from the actual values the operator client keeps in memory, never from the
+  redacted record.
 - Clock rule: `run.started_at` is the console's clock. A step comparing with a remote timestamp stamps its own start
   on the target clock (`ordo_set start ...`).
 
@@ -808,6 +969,9 @@ approval and recorded. Load and submit refuse a step with neither (exit 10).
 ### 10.6 Waivers
 
 - Only gates declared `waivable = true`.
+- Only failures where a value was present (D41): reasons `mismatch`, `not-an-int`, `not-a-time`. Failures with reason
+  `missing`, `duplicate`, `unresolved-reference`, `parser-error` or `parser-not-run` are never offered for a waiver,
+  so a waived gate always has an actual value for later references (section 10.4).
 - Offered only at the stop the failure causes. Waiving and continuing is one human action in the operator client,
   with a mandatory note.
 - Recorded: note, approver, time, actual value; the step outcome becomes `waived`.
@@ -827,6 +991,12 @@ Contract: bytes (or a command's stdout held in memory) in; named values or a par
   `ansible.changed_tasks` (set of task names from `TASK [<name>]` headers followed by `changed: [...]` lines), computed
   only when a gate names it.
 - A gate on `ansible.<host>.*` for a host absent from the recap fails.
+- Gate names (D40): `ansible.<host>.<counter>`, where `<host>` is the recap's host token (`[A-Za-z0-9_.-]+`) and
+  `<counter>`, the last segment, is one of the seven counters; contract gate names keep the grammar of section 10.1.
+  A recap host named `total` is a parser error (it would collide with `ansible.total.*`).
+- `changed_tasks` header forms (D58, (I) until the V9 fixtures confirm or correct it): a `RUNNING HANDLER [<name>]`
+  header counts like a `TASK [<name>]` header, under its own name; loop lines (`changed: [<host>] => (item=...)`)
+  count once per task; `--diff` text between a header and its status lines is skipped.
 - The stdout callback is the project's business; the parser reads the default callback's format at the pinned
   version (I) (V9).
 
@@ -838,11 +1008,19 @@ recorded, and a non-zero rc is a parser error. The parser script text is part of
 Artifacts named by the parser (`artifact = "<name>"`) appear in its preamble as `ORDO_ARTIFACT_<NAME>`, the path in
 the executor namespace.
 
+Parser script details (D45): it always runs on pipes, never in a PTY; with file hand-off its file is
+`<n>-parser-<k><ext>` in the run's hand-off directory (`<k>` the parser's 1-based position in the step); its
+optional `timeout` has no default, like a step's; its stderr is stored, redacted, in `steps/<n>/parser-<k>.err.raw`,
+whose sha256 is in record.json.
+
 `terraform-plan` (input: the stdout of its parser script, e.g. `terraform show -json "$ORDO_ARTIFACT_PLAN"`, held in
 memory only):
 
-- The JSON can carry sensitive values in plain text (Terraform's documentation on sensitive data in plan files and
-  `show -json`: cite in docs/decisions.md) (I) (V21); hence memory only.
+- The JSON can carry sensitive values in plain text (V21, settled; cited in docs/decisions.md D11):
+  https://developer.hashicorp.com/terraform/cli/commands/show (retrieved 2026-12-18, docs v1.17.x): with `-json`,
+  "any sensitive values in Terraform state will be displayed in plain text";
+  https://developer.hashicorp.com/terraform/language/manage-sensitive-data (retrieved 2026-12-18): "Terraform
+  stores values with the `sensitive` argument in both state and plan files". Hence memory only.
 - `format_version` major must be one the parser knows; otherwise a parser error.
 - Counts over `resource_changes[].change.actions`: `tf.add` (`["create"]`), `tf.change` (`["update"]`), `tf.destroy`
   (`["delete"]`), `tf.replace` (`["delete","create"]` or `["create","delete"]`, not counted under add or destroy),
@@ -850,8 +1028,9 @@ memory only):
   change. Any other action list is a parser error.
 - `tf.outputs_changed`: count of `output_changes` entries whose actions are not `["no-op"]`.
 - `tf.drift`: count of `resource_drift` entries.
-- `tf.no_changes`: `true` only if every resource action is no-op or read, `tf.outputs_changed` = 0 and `tf.drift` =
-  0; else `false`.
+- `tf.no_changes`: `true` only if every resource action is no-op or read, `tf.outputs_changed` = 0, `tf.drift` = 0
+  and `tf.import` = 0 (D44: an import with actions `["no-op"]` is a change); else `false`. Whether other entries
+  (e.g. deferred changes) need the same rule is settled by the V7 fixtures.
 - Sets: `tf.addresses.destroy`, `.replace`, `.change`, `.drift`.
 - Which of `resource_drift`, `output_changes`, `importing` the pinned `format_version` carries is (I) (V7); an absent
   field is a parser error until fixtures settle it.
@@ -861,7 +1040,9 @@ memory only):
 
 - Exactly one line beginning `Apply complete! Resources:`; zero or more is a parser error.
 - The line must match one of the forms present in the fixtures of the pinned Terraform version (no changes;
-  add/change/destroy; with `imported`; with `forgotten`) (I) (V8); any other form is a parser error.
+  add/change/destroy; with `imported`; with `forgotten`) (I) (V8); any other form is a parser error. If
+  `terraform_data` cannot be imported (V34), the `imported` form has no fixture and stays a parser error until one
+  exists.
 - Values: `tf_apply.added`, `.changed`, `.destroyed`, and `.imported`, `.forgotten` when present.
 
 Fixtures: real output at the pinned versions, sanitised before commit (hostnames, IPs, resource addresses, anything
@@ -880,7 +1061,8 @@ Approval document: a canonical JSON object containing:
 
 The approval view shows the full document in readable form: step texts in full, `no_gates` reasons, `rc`
 expectations, waivable gates, `outcomes`, lints (highlighted by severity), forbid results, dirty flags with the
-`dirty_ignore` globs applied, HEAD per execution tree, unverified executors.
+`dirty_ignore` globs applied, HEAD per execution tree, each tree's gitlinks (submodules are not pinned, D61),
+unverified executors.
 
 The human approves by typing the first 8 hex digits of the document's sha256. The run is created with an `approved`
 journal event carrying the full hash. Execution uses the in-memory document; nothing is re-read.
@@ -888,10 +1070,42 @@ journal event carrying the full hash. Execution uses the in-memory document; not
 Before the first step (and for a run that waited: at its actual start), ordo re-checks HEAD and dirty status of
 every execution tree involved; any change from the approval refuses the run (`failed`, reason `tree-changed`).
 
+Pipelines (P1):
+
+- Trees involved: the executors of every step of the pipeline, finally steps and parser scripts included. Their
+  dirty status follows `policy.definitions` (`dirty`, `dirty_ignore`).
+- Re-check (D30): before every run step, not only the first, because a run can wait for hours at an approve step or
+  a blocked step. A change refuses the run: `failed`, reason `tree-changed`. Finally steps: section 11.4.
+- HEAD and the definitions commit (D31): for pipeline runs with `policy.definitions.ref` set, each execution tree's
+  HEAD must equal the commit the ref resolved to, at approval and at every re-check. At approval a difference ends
+  the run `rejected`, reason `policy-head`, exit 11, with both ids shown; at a re-check it is `tree-changed`. Block
+  runs record HEAD only (their text is self-contained and `policy.adhoc` governs them). Without a ref there is no
+  equality check.
+- The executor check (section 6.3, D34) applies to pipelines and blocks alike.
+- Lock names (D69): every pipeline and step lock name is rendered and checked (section 11.7) when the approval
+  document is built, since every input is known then. An invalid name ends the run `rejected`, reason `invalid`,
+  exit 10, before approval; no step fails on a lock name at run time.
+- Lints (D74): the run's approval lists the lints of every step, each message prefixed `<step>: `.
+
+Approve steps (D29):
+
+- The approve-step document is canonical JSON of: the run id, the approve step's id, the run's approval-document
+  sha256, and the items `show` names: for `<step>.gates` each gate's name, resolved operand, actual value and
+  result; for `<step>.infos` the infos; for `<step>.output` the normalised output and the sha256 of the stored
+  stream. Release withholding applies to the agent CLI only; the operator sees everything.
+- The human approves by typing the first 8 hex digits of its sha256; the record lists it as approval `step:<id>`.
+- `<step>.output` is read from the stored `out.raw` and re-hashed first. When the file no longer matches the sha256
+  in the step's record, or cannot be read, the item reads `output changed or unreadable since the step ran`, without
+  text, and the prompt offers only decline (`n`) or cancel (Ctrl-C): there is no hash to type.
+- Declining ends the run `rejected`, reason `declined`, exit 5. Finally handling is as after a cancel (section 11.4):
+  `always` steps run, `offer` steps are offered. Exit 5 after an approve step means earlier steps may have run; the
+  record lists them, and `wait` and `show` say so explicitly.
+
 A block the policy refuses when it is taken, before approval, ends `rejected` with reason `policy-<kind>`:
 `policy-dirty`, `policy-forbid`, `policy-filter` (a filter driver not in `allowed_filters`) or
 `policy-dirty-check-failed`; `approve` and `wait` exit 11 for it. A block that is invalid when taken (the config
-changed since submit) ends `rejected` with reason `invalid`, exit 10.
+changed since submit) ends `rejected` with reason `invalid`, exit 10. A queued block or start request that is not
+valid UTF-8 is `invalid` the same way; it is never decoded lossily.
 
 ### 11.2 Locks and blackout
 
@@ -905,7 +1119,29 @@ changed since submit) ends `rejected` with reason `invalid`, exit 10.
   `blackout`). The human may override with a note (recorded).
 - A run that was `blocked` starts or continues by itself when the lock frees or the window ends; the human already
   started it. The tree re-check happens at that actual start.
-- Time zones come from jiff's tz database; on Windows the bundled database is used (I) (V25).
+- Time zones come from jiff's tz database; on Windows the bundled database is used (V25, settled 2026-12-19: jiff
+  0.2.46 with default features reports `TimeZoneDatabase(Bundled(available))` on Windows; Europe/Amsterdam gives
+  +01:00 before and +02:00 from 2026-03-29T01:00Z, +02:00 before and +01:00 from 2026-10-25T01:00Z).
+
+Locks in detail (D48):
+
+- A step or executor lock the run already holds (for example as a pipeline lock) is not acquired again and not
+  released after the step.
+- In P1 one operator client runs one run at a time per project (`console.lock`), so lock contention comes only from
+  another holder of the lock file; the `blocked` path is tested through the engine and a test that holds a lock.
+- Deadlock between concurrent runs (P2) is open point O15.
+
+Blackout in detail (D49):
+
+- `weekdays` and `days` combine with AND; either alone applies on its own.
+- A window that crosses midnight (`to` < `from`) is matched on the day it starts; `to` = `from` is a load error.
+- `from` and `to` are local times in `tz`, resolved with jiff's `Disambiguation::Compatible` (a time in a DST gap
+  moves forward; an ambiguous time takes the earlier offset).
+- Only run steps (finally steps included) are checked; approve steps are exempt.
+- An override applies to one step's start; each later step is checked again. It is recorded as approval
+  `override:<step>` with its note.
+- ordo builds jiff with `tzdb-bundle-always`, so Windows and Linux (musl, or a distro without tzdata) use the same
+  bundled database; the record states the tz database version used.
 
 ### 11.3 States
 
@@ -926,6 +1162,25 @@ Step outcome: `passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted
 - A finally step's failure is recorded; it does not change a failed run's state, and turns a succeeded run into
   `failed` (reason `finally-failed`).
 
+In detail (D46):
+
+- Finally steps run in declared order. Every `always` step runs, even after an earlier finally step failed.
+- There are no waiver stops in finally steps; their failures are recorded.
+- Finally steps run only if at least one run step of the run was spawned; otherwise each is recorded with outcome
+  `skipped`.
+- The tree re-check (section 11.1) runs before each finally step. If a tree changed, that step is not run
+  automatically: it is offered, with the change highlighted.
+- Accepting an offered step is `y` at the prompt, recorded as approval `finally:<id>`; anything else records it as
+  `skipped`.
+- Decline at an approve step is handled as a cancel (D29).
+- Cancel during the finally phase (D66): the running finally step is killed (outcome `cancelled` or
+  `unknown_on_target`); each remaining finally step is then offered `y/N`, `always` steps highlighted, as in crash
+  recovery. A second cancel, or end of input, at such an offer records it and every later finally step as `skipped`.
+  The cancel does not change the result the main phase already had: a run that had already failed stays `failed`
+  (exit 1), and the record shows the killed finally step `cancelled`.
+- Step numbers `n` continue after the main steps (`steps/<n>/`).
+- Sensitive artifacts are deleted after the finally steps (section 11.8).
+
 ### 11.5 Cancel and close
 
 - Cancel: operator action. Kill-tree, step outcome `cancelled` or `unknown_on_target`, finally handling per 11.4.
@@ -943,6 +1198,20 @@ At operator-client start, for each run whose journal has no end event:
 
 No step runs automatically. There is no resume in v1.
 
+Offering finally steps after a crash (D47). Hard rule 3 holds: the executed text is an in-memory approved copy, and
+after a crash none exists. Therefore:
+
+- At approval, ordo stores the run's approval document as history in `runs/<run-id>/approval.json`.
+- The offer creates a new run (kind `pipeline`, `definition.source = "recovery"`, `recovers: <run-id>`). Its
+  document is built from the stored document, whose sha256 must equal the interrupted run's `approved` event (a
+  mismatch refuses the offer, naming the run): the finally steps' static texts (D28), the vars they would receive
+  from the interrupted run's journal, the original definitions commit, and the current tree states. The vars are
+  part of the hashed document, not only shown. A tree whose HEAD differs from the original commit is highlighted.
+- The human approves it by typing its short hash, like any run. The finally steps then run in the new run, with the
+  re-check of section 11.1 between the approval and each step.
+- Disk is history here as everywhere: the stored document is shown and re-approved; the new human approval is the
+  authority.
+
 ### 11.7 Obligations
 
 - Names (obligations and locks) follow one grammar after display templating: `[A-Za-z0-9._:-]+`, at most 128
@@ -955,14 +1224,39 @@ No step runs automatically. There is no resume in v1.
   `obligations/dismissed.jsonl`.
 - Open obligations show in the console header, on the status page, in `ordo status` and `ordo doctor`. They never
   run anything.
+- In detail (D50): "passes" includes `waived` (section 10.2). A `closes` with no such obligation open is a warning
+  (`obligation-not-open`); the step still passes. An `opens` for a name already open rewrites the file with the new
+  opener, keeps the earlier openers in `previous`, and records the warning `obligation-reopened`. The human dismisses
+  an obligation with `ordo dismiss <name>` (section 13.1), which asks for a note.
 
 ### 11.8 Artifacts
 
 - `produces` paths are relative to `<artifacts.root>/<run-id>/`. After the producing step passes, ordo hashes each
-  produced file (through `console_root`, or `hash_command`) (I) (V4). A missing file fails the step.
+  produced file (through `console_root`, or `hash_command`) (V4: reading, hashing and deleting a regular file through
+  `\\wsl.localhost\...` hold; deleting a symlink there fails with os error 3, handled by D59). A missing file fails
+  the step.
 - Before a consuming step, ordo hashes again; a mismatch fails the step without spawning it.
 - `sensitive = true`: deleted after the run ends on every exit path and first in crash recovery; never readable
   through the agent CLI. The files themselves are protected only by Claude Code deny rules, not by ordo.
+
+In detail (D43, D42):
+
+- ordo creates `<console_root>/<run-id>/` after approval, before the first step.
+- Hashing happens at step end only if rc matched, before parsers (section 10.2). A produced path must be a regular
+  file: `symlink_metadata` through `console_root` reports a symlink as a symlink and a file as a file, also through
+  `\\wsl.localhost\...` (V4). A missing file, a symlink or a directory fails the step, reason `artifact-missing`.
+- `hash_command`: its stdout must start with 64 hex digits followed by whitespace or the end of the output;
+  anything else is an error and fails the step.
+- Hashing through `console_root` agrees with `sha256sum` in a WSL distro, at 1 MiB and 100 MiB (V4).
+- Non-sensitive artifacts stay until `ordo prune` removes their run; prune deletes `<console_root>/<run-id>/`.
+- Sensitive artifacts are deleted after the finally steps. A deletion that fails is recorded (`deleted: false`, a
+  warning), and `ordo status` and `ordo doctor` list the leftover files.
+- Symlinks (D59, V4): every path component under `<root>/<run-id>/` is checked with `symlink_metadata`, not only the
+  last one, at hash time and at delete time. A symlinked component anywhere fails hashing (`artifact-missing`) and is
+  never deleted through, because `rm` and `remove_file` follow parent links out of the root. A final-component
+  symlink is removed with the fixed argv `rm -f -- <root>/<run-id>/<path>` through `argv_prefix`, or with
+  `remove_file` when there is no prefix (a UNC `remove_file` on a WSL symlink fails with os error 3, V4). Any failure
+  is recorded as `deleted: false` plus a warning, and `ordo status` and `ordo doctor` list it.
 
 ## 12. Records
 
@@ -970,7 +1264,13 @@ No step runs automatically. There is no resume in v1.
 
 `events.jsonl`, one object per line with `t` (UTC RFC 3339 with milliseconds), `mono_ms`, `ev` and fields:
 `created`, `approved`, `blocked`, `lock-acquired`, `lock-released`, `tree-checked`, `step-started`, `step-ended`,
-`gate`, `waived`, `cancelled`, `finally-offered`, `artifact`, `obligation`, `interrupted`, `released`, `ended`.
+`gate`, `waived`, `cancelled`, `finally-offered`, `artifact`, `obligation`, `interrupted`, `released`, `ended`;
+P1 adds `waiting` (`next`: `approve <step>`, `waiver <step>`, `finally <step>`), `step-approved`, `step-declined`,
+`finally-accepted` and `finally-declined`.
+
+- `step-started` is written before the spawn. When it cannot be written nothing is spawned: the step fails with
+  reason `journal-failed` and the run goes on as after any failed step. The same holds for every event crash
+  recovery reads.
 
 ### 12.2 Streams
 
@@ -1026,11 +1326,25 @@ No step runs automatically. There is no resume in v1.
   part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
+- P1 additions to record_schema 1 (D55; additive, the schema stays 1): approval `what` values `step:<id>`,
+  `waiver:<step>/<gate>`, `finally:<id>`, `override:<step>`, `choices:<input>`; `recovers` (run) and
+  `definition.source = "recovery"` (D47); `executors.<name>.check` (D34); per step `parsers[]` with each parser's
+  rc and `stderr` `{ bytes, sha256 }` (D45); finally steps numbered after the main steps (D46); the tz database
+  version (D49); block submissions gain `parsers`, and submissions gain the kind `start` (section 7.4);
+  `trees[].gitlinks`, omitted when empty (D68).
+- Steps without a process (D72): the fields that only a process has (`executor`, `handoff`, `io`, `killed`,
+  `normaliser`, `lossy_chars`, `output`) are optional in record_schema 1 and absent for approve steps and for run
+  steps that were never spawned. Steps that ran carry them as before.
 - Release is verified on every read: `show`, `log` and `wait` treat a record as released only when `release` is
   present and the record, serialised exactly as `ordo release` hashes it (`release` null, the same serialiser),
   hashes to `release.sha256`. A journal `released` event alone never releases. On a mismatch the record reads as
   unreleased (withheld), stderr gets `ordo: release hash mismatch for <run>`, and JSON output carries
   `"release_mismatch": true`.
+- Raw files are re-hashed on read (D54): after the record's release hash verifies, every form of `show` and `log`
+  re-hashes every raw file that has a sha256 in the record (`out.raw`, `err.raw`, parser stderr files). A mismatch
+  is handled exactly as a release hash mismatch: the run reads as withheld, stderr gets `ordo: output hash mismatch
+  for <run> step <n> <stream>`, and JSON output carries `"release_mismatch": true`. `ordo release` re-hashes the
+  same files first and refuses on a mismatch (exit 13).
 - Nothing on disk is truncated.
 
 ### 12.4 Rendering
@@ -1039,7 +1353,10 @@ No step runs automatically. There is no resume in v1.
   complete gate table (`name | expected | actual | result`), infos, warnings, waivers. `--output` appends the
   normalised output. `--json` prints `record.json` (while running: a record built from the journal).
 - Before release (when release is required): state, rc and gate pass/fail only; no output, actual values, parsed
-  values, vars or infos. `show` exits 0 with the withheld parts omitted and a line `output withheld until release`;
+  values, vars or infos (main and finally steps). For pipeline runs each step's `text` and each gate's `resolved`
+  operand are withheld as well (D71): a text carries earlier steps' `::set` values (D28) and a resolved operand can
+  carry an earlier gate's actual value (section 10.4). `show` exits 0 with the withheld parts omitted and a line
+  `output withheld until release`;
   `show --json` exits 0 with the withheld fields absent and `"released": false`; `show --output` exits 8.
 - `ordo log <run> [--step N] [--stream out|err|merged] [--text|--raw] [--tail N]`: `--tail` prints a header line
   `-- <M> earlier lines omitted --`. Before release: exit 8.
@@ -1071,10 +1388,24 @@ obligations are kept.
 | `ordo claude hook <hook>`, `ordo claude context`, `ordo claude plugin [--check]` | safe | P4 |
 | `ordo approve [<sub-id>]` | interactive | P0 |
 | `ordo start <pipeline> [--input k=v...]` | interactive | P1 |
+| `ordo dismiss <name>` | interactive | P1 |
 | `ordo release <run>` | interactive | P0 |
 | `ordo cancel <run>` | interactive | P2 (in P0/P1: Ctrl-C in the approve terminal) |
 | `ordo prune` | interactive | P0 |
 | `ordo console` | interactive | P2 |
+
+P1 command details:
+
+- `ordo validate <file|->` (D53): the first non-whitespace character, after a UTF-8 byte order mark if one is
+  present, decides the format: `{` is JSON, a submission (block or start by its `kind`); anything else is TOML, a
+  pipeline when it has a top-level `kind` key, else a project config. `--kind block|start|pipeline|project`
+  overrides the detection.
+- `ordo submit pipeline <id> --input k=v...` queues a start request (section 7.4); `ordo start` takes the same
+  inputs, prompts for missing ones, and shows the approval document like `approve` (D35).
+- `ordo pipelines [--json]`: id, kind, title (untemplated), inputs with types, glob choices discovered, and a marker
+  for a pipeline that needs a definitions ref (D33).
+- `ordo dismiss <name>` (D50): dismisses an open obligation after asking for a note; the dismissal goes to
+  `obligations/dismissed.jsonl`. It refuses in an agent context (exit 14) like every interactive command.
 
 Every command carries `after_help = "Agent: <mode>"` (C4). Interactive commands refuse (exit 14) when stdin or stdout
 is not a TTY or `CLAUDECODE` is set; this is not enforcement (section 14.3). What `isatty` reports under the Claude
@@ -1100,13 +1431,13 @@ section 9.2).
 | 2 | usage error |
 | 3 | `wait`/`approve`: run cancelled |
 | 4 | `wait`/`approve`: interrupted, `unknown_on_target`, or the operator client died during the run |
-| 5 | `wait`/`approve`: rejected (the human declined) or withdrawn |
+| 5 | `wait`/`approve`: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29) |
 | 6 | `wait`: timeout before the condition held |
 | 8 | output withheld (not released) |
 | 10 | invalid definition, config or submission; `wait`/`approve`: the block was invalid when taken |
-| 11 | policy refusal (ref, dirty, forbid, git filter); `wait`/`approve`: the policy refused the block when it was taken |
+| 11 | policy refusal (ref, dirty, forbid, git filter, HEAD not at the definitions commit (D31), failed executor check (D34), definitions not from a ref (D33)); `wait`/`approve`: the policy refused the run when it was taken |
 | 12 | not found |
-| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without `state_dir`, collision, second operator client); `wait`/`approve`: a tty block refused without the operator client's own job (D27) |
+| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without `state_dir`, collision, second operator client, `release` refused on a raw-file hash mismatch (D54)); `wait`/`approve`: a tty block refused without the operator client's own job (D27) |
 | 14 | operator command refused in an agent context |
 | 70 | internal error |
 
@@ -1122,7 +1453,10 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 - `--timeout`: duration; exit 6 when it expires. Without it, waits until the condition holds.
 - Polls `events.jsonl` (and the queue entry before a run exists) every 500 ms.
 - JSON: `{ "schema": 1, "id", "run", "state", "outcome", "failed_gates": [names], "released", "next": "start|approve
-  <step>|waiver <step>|release|none", "note" }`.
+  <step>|waiver <step>|finally <step>|release|none", "note" }`; `finally <step>` while the operator client offers a
+  finally step (D70).
+- A run declined at an approve step (D29): exit 5 with `note = "declined at approve step <id>; earlier steps may
+  have run, see the record"`; `show` prints the same line under the header.
 - Run started, journal without end event, `console.lock` free: exit 4 with `note = "operator client not running;
   outcome recorded at next console start"`.
 - Lock state indeterminable (a Linux ordo in WSL with a non-local state dir, section 4.4, D15): `next` unchanged,
@@ -1160,7 +1494,8 @@ for a cooperative but fallible agent.
    execution tree after `dirty_ignore`; the globs are recorded. An ignore glob over anything a step executes or
    sources defeats the pinning. The ref is local and movable by the same user.
 4. Pinning covers tracked and untracked non-ignored files of each workdir only, not ignored files or anything outside
-   the repo.
+   the repo. Submodule contents and gitlink changes are not pinned (D61); the approval view lists each tree's
+   gitlinks. Detecting a moved gitlink is open point O16.
 5. Environment allowlist per executor (section 9.1).
 6. Redaction before disk (section 9.4).
 7. Release (section 12.4); `release = "none"` per pipeline for probes and drift checks.
@@ -1252,6 +1587,12 @@ and a handover.
 | P4 | Claude Code integration: `claude` subcommands, generated plugin files, vendored kit, drift guards, install scripts (C7), evals e1-e8, doctor's Claude Code checks | — | `Invoke-Kit.ps1 audit -Run` passes; evals pass 3 consecutive runs |
 | P5 | release workflow (Windows msvc, Linux musl, `SHA256SUMS`, schemas), mise install test from a pre-release tag (V16), `docs/cli.md` final | — | a pre-release installs through mise at the first consumer's pinned version |
 
+P1 is one phase with this one spec amendment and two generated plans (D57), task numbers continuous (`P1-T<n>`):
+P1a (T1-T19: T1 the docs for P1, then pipeline core, inputs, references, trees, locks, approve steps, waivers,
+finally, commands, the re-hash on read) and P1b (T20-T32: artifacts, parsers, executor check and command choices,
+multi choice, blackout, obligations, crash-recovery offers; the D27 end-to-end test is dropped because V33 found no
+trigger). A short handover follows P1a.
+
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
 
 ## 20. First-consumer needs (acceptance map)
@@ -1285,6 +1626,18 @@ O1-O11 as in brainstorm section 11. O11 (phase split) is resolved by section 19.
 O12: a liveness signal for readers that cannot probe locks (section 4.4), e.g. a console heartbeat file read as
 history to report the status, never as authority; it would replace "operator client status unknown". Not in v1.
 
+O13: busy locks name the holder. P0 and P1 show only the lock name; P2 derives the holding run from the journals'
+`lock-acquired` events.
+
+O14: `ordo check` (executor verification): never ran in P0, so every executor showed as unverified; P1 runs it
+with the definitions policy (section 6.3, D33, D34).
+
+O15: deadlock between concurrent runs that hold pipeline locks and wait for step locks (section 11.2, D48). Not
+possible in P1 (one run at a time per operator client); P2's console decides the rule.
+
+O16: detecting a moved gitlink (e.g. `--ignore-submodules=dirty`), once a probe shows that it runs no git inside the
+submodule and writes nothing (D61).
+
 ## 22. VERIFY list
 
 | # | Item | Section |
@@ -1315,9 +1668,24 @@ history to report the status, never as authority; it would replace "operator cli
 | V24 | `wsl.exe -e` argv passing without shell re-parse, and `--cd` | 6.3 |
 | V25 | jiff's bundled tz database on Windows | 11.2 |
 | V26 | dirty check agrees with `git status --porcelain` on Windows (`core.autocrlf` true and false), in WSL, and with an LFS-tracked file; no index write (index mtime and hash unchanged); settled method: the private index copy (D16) | 9.6 |
+| V27 | CR inside a single-quoted value survives the bash and sh dialects on every executor shell | 8.2 |
+| V28 | ConPTY's start-up cursor query | 9.2 |
+| V29 | no descendant of a step starts before the step's process is in its job object | 9.1 |
+| V30 | a non-ASCII contract value written by the pwsh helpers reaches ordo as UTF-8 (PowerShell 7 and 5.1) | 8.3 |
+| V31 | switching the terminal to raw mode reaches a read already waiting on it | 9.2 |
+| V32 | Windows PowerShell 5.1 reads a file hand-off script as UTF-8 | 8.4 |
+| V33 | a way to make the operator client's `contain_self` fail, for an end-to-end test of D27 | 9.1 |
+| V34 | `terraform_data` can be imported (an `import` block) at the pinned Terraform version | 10.7 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
-the original text and are amended by D15, D14 and D16; V6, V11, V20, V23 and V24 held as written.
+the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
+and V32 are resolved by D21, D22, the raw console session and D26; V29 is partly settled (the Windows PTY residual
+stays open); V4 holds for reading, hashing and deleting regular files and contradicted the spec for deleting a
+symlink, resolved by D59; V17 is settled for Windows with D60-D63 (section 9.6), Linux open.
+
+P1 needs these settled: V4, V7, V8, V9, V17, V21 and V25 (V21 and V25 settled 2026-12-19; V33 probed 2026-12-19
+without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic
+configurations at the pinned versions; there is no network exception (D56 withdrawn).
 
 ## 23. Decisions to seed docs/decisions.md
 

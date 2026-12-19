@@ -71,3 +71,10 @@ The gate for every task: fmt, clippy (warnings are errors) and test, with ORDO_R
   path:line.
 - Rens works on Windows with PowerShell 7; commands in plans are PowerShell 7.
 - When a phase is done, write `docs/handovers/YYYY-MM-DD-p<N>-to-p<N+1>.md`; a new session starts from the latest.
+
+## Reporting to the reviewer
+
+- Everything meant for the reviewer goes into `response.md` in the root of the main clone, overwritten each turn:
+  reports, diffs verbatim, probe output, proposals, the changed-files list. `/response.md` is git-ignored.
+- The chat keeps only what Rens must run (one block at a time, its first line naming the terminal) and a one-line
+  status.
