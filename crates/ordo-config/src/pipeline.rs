@@ -140,6 +140,14 @@ fn duration(what: &str, field: &str, value: Option<&str>, errors: &mut Vec<Strin
     }
 }
 
+fn templates(what: &str, texts: &[&str], inputs: &BTreeSet<&str>, errors: &mut Vec<String>) {
+    for text in texts {
+        if let Err(e) = crate::display::check(text, inputs) {
+            errors.push(format!("{what}: {e}"));
+        }
+    }
+}
+
 fn lock_names(what: &str, locks: &[String], config: &ProjectConfig, errors: &mut Vec<String>) {
     let allowed: Vec<String> = config
         .resources
@@ -168,6 +176,11 @@ fn lock_names(what: &str, locks: &[String], config: &ProjectConfig, errors: &mut
 fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
     let errors = &mut ctx.errors;
     p1b_errors(what, r, errors);
+    let mut display: Vec<&str> = r.locks.iter().map(String::as_str).collect();
+    display.extend(r.no_gates.as_deref());
+    display.extend(r.opens.as_deref());
+    display.extend(r.closes.as_deref());
+    templates(what, &display, scope.inputs, errors);
     match ctx.config.executors.get(&r.executor) {
         None => errors.push(format!("{what}: executor {:?} is not defined", r.executor)),
         Some(e) if r.tty && e.handoff != Handoff::File => errors.push(format!(
@@ -400,6 +413,9 @@ pub fn check_pipeline(
     input_errors(pipe, &mut ctx.errors);
     template_errors(pipe, &mut ctx.errors);
     lock_names("locks", &pipe.locks, config, &mut ctx.errors);
+    let mut display: Vec<&str> = pipe.locks.iter().map(String::as_str).collect();
+    display.push(&pipe.title);
+    templates("pipeline", &display, &ctx.inputs, &mut ctx.errors);
     if pipe.stages.is_empty() {
         ctx.errors
             .push("a pipeline needs at least one stage".into());
@@ -573,6 +589,8 @@ no_gates = "cleanup"
         assert!(errors(&unknown).contains("D39"));
         let parsed = BASE.replace("${inputs.stack}", "${self.parsed.tf.add}");
         assert!(errors(&parsed).contains("P1b"));
+        let title = BASE.replace("demo {{ inputs.stack }}", "demo {{ inputs.nope }}");
+        assert!(errors(&title).contains("not run.id or a declared input"));
         let open = BASE.replace("${inputs.stack}", "${inputs.stack");
         assert!(errors(&open).contains("unterminated"));
         let own = BASE.replace("${inputs.stack}", "${self.vars.before}");
