@@ -65,7 +65,7 @@ pub fn quote(dialect: Dialect, value: &str) -> Result<String, Refused> {
 }
 
 /// One assignment: `export NAME='v'` or `$env:NAME = 'v'`.
-fn assign(dialect: Dialect, var: &str, value: &str) -> Result<String, Refused> {
+pub(crate) fn assign(dialect: Dialect, var: &str, value: &str) -> Result<String, Refused> {
     let q = quote(dialect, value)?;
     Ok(match dialect {
         Dialect::Bash | Dialect::Sh => format!("export {var}={q}"),

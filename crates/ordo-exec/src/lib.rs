@@ -12,6 +12,7 @@ pub mod pty;
 pub mod redact;
 pub mod shells;
 pub mod stream;
+pub mod template;
 
 /// Installs the interrupt handling of the operator client: call once, from the main thread.
 pub fn install_interrupts() {
