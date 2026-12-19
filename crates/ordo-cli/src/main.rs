@@ -9,6 +9,7 @@ mod exit;
 mod read;
 mod runs;
 mod term;
+mod trees;
 
 use std::io::Write;
 use std::path::PathBuf;

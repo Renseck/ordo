@@ -1345,6 +1345,13 @@
             "type": "string"
           }
         },
+        "gitlinks": {
+          "description": "The tree's gitlinks as `<path> <commit>`: listed at approval, not pinned (D61).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "global_config": {
           "description": "Whether global git config applied to the check.",
           "type": "boolean"

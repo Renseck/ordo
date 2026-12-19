@@ -1,7 +1,8 @@
 //! The dirty check of one execution tree (spec section 9.6, D16): tracked changes through
 //! `git diff HEAD` on a private copy of the index, untracked non-ignored files, filter detection
-//! at every config level, `dirty_ignore` globs. A check that fails for any reason never reads as
-//! clean.
+//! at every config level, `dirty_ignore` globs, the refused keys (`core.splitIndex`, and D63:
+//! `core.ignoreStat`, `core.checkStat`), and the tree's gitlinks (D61). A check that fails for
+//! any reason never reads as clean.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,9 @@ pub struct Check {
     pub head: Option<String>,
     /// Dirty paths after `dirty_ignore`, sorted; meaningful only when `error` is `None`.
     pub dirty: Vec<String>,
+    /// Gitlinks (submodule entries, mode 160000) as `<path> <commit>`: listed, not pinned
+    /// (D61).
+    pub gitlinks: Vec<String>,
     /// Filter drivers the check ran.
     pub filters_ran: Vec<String>,
     /// Filter drivers referenced by tracked paths but defined at no config level.
@@ -63,6 +67,7 @@ fn failed(head: Option<String>, message: String) -> Check {
     Check {
         head,
         dirty: Vec::new(),
+        gitlinks: Vec::new(),
         filters_ran: Vec::new(),
         filters_undefined: Vec::new(),
         global_config: false,
@@ -114,6 +119,12 @@ pub fn check(git: &Git, policy: &Policy<'_>, copy: &CopyPlace) -> Check {
         Ok(paths) => outcome(Some(head), paths, policy),
         Err(message) => failed(Some(head), message),
     };
+    if c.error.is_none() {
+        match gitlinks(&git) {
+            Ok(links) => c.gitlinks = links,
+            Err(e) => c = failed(c.head.take(), e),
+        }
+    }
     c.filters_ran = ran;
     c.filters_undefined = undefined;
     c.global_config = global;
@@ -176,6 +187,7 @@ fn outcome(head: Option<String>, paths: BTreeSet<String>, policy: &Policy<'_>) -
     Check {
         head,
         dirty,
+        gitlinks: Vec::new(),
         filters_ran: Vec::new(),
         filters_undefined: Vec::new(),
         global_config: false,
@@ -297,6 +309,58 @@ fn referenced_drivers(bytes: &[u8]) -> BTreeSet<String> {
         .collect()
 }
 
+/// D63: keys that hide edits from both git and ordo, refused at any applying level.
+fn hiding_keys(git: &Git) -> Result<(), String> {
+    // `--type=bool` makes git read each value as it would (`2` is true); a value git cannot
+    // read as a boolean fails the check.
+    let values = |key: &str, typed: &[&str]| -> Result<Vec<String>, String> {
+        let mut args = vec!["config"];
+        args.extend_from_slice(typed);
+        args.extend_from_slice(&["--get-all", key]);
+        let out = git
+            .run(&args, None, None, &[1])
+            .map_err(|e| format!("{key}: {e} (D63)"))?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_ascii_lowercase())
+            .collect())
+    };
+    if values("core.ignoreStat", &["--type=bool"])?
+        .iter()
+        .any(|v| v == "true")
+    {
+        return Err("core.ignoreStat is true: it hides edits from the dirty check (D63)".into());
+    }
+    if values("core.checkStat", &[])?
+        .iter()
+        .any(|v| v == "minimal")
+    {
+        return Err("core.checkStat is minimal: it hides edits from the dirty check (D63)".into());
+    }
+    Ok(())
+}
+
+/// D61: the gitlinks of the index (`ls-files -s -z`, mode 160000), as `<path> <commit>`.
+fn gitlinks(git: &Git) -> Result<Vec<String>, String> {
+    let out = git
+        .run(&["ls-files", "-s", "-z"], None, None, &[])
+        .map_err(|e| e.to_string())?;
+    let mut links = Vec::new();
+    for item in split_z(&out.stdout) {
+        let text = String::from_utf8_lossy(item);
+        let Some((meta, path)) = text.split_once('\t') else {
+            continue;
+        };
+        let mut parts = meta.split(' ');
+        if parts.next() != Some("160000") {
+            continue;
+        }
+        let id = parts.next().unwrap_or_default();
+        links.push(format!("{path} {id}"));
+    }
+    Ok(links)
+}
+
 /// The changed paths: tracked (on the private index copy) and untracked non-ignored.
 fn changed(git: &Git, copy: &CopyPlace) -> Result<BTreeSet<String>, String> {
     let split = git
@@ -310,6 +374,7 @@ fn changed(git: &Git, copy: &CopyPlace) -> Result<BTreeSet<String>, String> {
     if String::from_utf8_lossy(&split.stdout).trim() == "true" {
         return Err("core.splitIndex is set: split indexes are refused until verified".into());
     }
+    hiding_keys(git)?;
     let format = git
         .run(&["rev-parse", "--show-object-format"], None, None, &[])
         .map_err(|e| e.to_string())?;

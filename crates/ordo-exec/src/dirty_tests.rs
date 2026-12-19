@@ -498,3 +498,65 @@ fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
     namespace_sees_global_only_filters(&ns, &repo);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn keys_that_hide_edits_are_refused_d63() {
+    for (key, value) in [
+        ("core.ignoreStat", "true"),
+        ("core.ignoreStat", "2"),
+        ("core.ignoreStat", "On"),
+        ("core.ignoreStat", "maybe"),
+        ("core.checkStat", "minimal"),
+    ] {
+        let repo = Repo::new(&format!("hide-{value}"));
+        repo.write("a.txt", b"x\n");
+        repo.commit_all();
+        repo.git(&["config", key, value]);
+        let c = check(&repo.git, &policy(DirtyMode::Allow, &[], &[]), &repo.tmp());
+        assert_eq!(
+            (c.outcome, c.reason),
+            (PolicyOutcome::Refuse, Some(FAILED)),
+            "{key}"
+        );
+        let error = c.error.unwrap_or_default();
+        // git itself refuses an unreadable boolean in any command, naming the key in lowercase.
+        assert!(
+            error
+                .to_ascii_lowercase()
+                .contains(&key.to_ascii_lowercase()),
+            "{key}={value}: {error}"
+        );
+        assert!(
+            value == "maybe" || error.contains("D63"),
+            "{key}={value}: {error}"
+        );
+        assert_eq!(leftovers(&repo), 0);
+    }
+    let repo = Repo::new("hide-false");
+    repo.write("a.txt", b"x\n");
+    repo.commit_all();
+    repo.git(&["config", "core.ignoreStat", "0"]);
+    let c = check(&repo.git, &policy(DirtyMode::Allow, &[], &[]), &repo.tmp());
+    assert_eq!(c.error, None, "core.ignoreStat=0 hides nothing");
+}
+
+#[test]
+fn gitlinks_are_listed_not_pinned_d61() {
+    let repo = Repo::new("gitlink");
+    repo.write("a.txt", b"x\n");
+    repo.commit_all();
+    let head = String::from_utf8_lossy(&repo.git(&["rev-parse", "HEAD"]))
+        .trim()
+        .to_owned();
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},sub"),
+    ]);
+    repo.git(&["commit", "-q", "-m", "link"]);
+    let c = check(&repo.git, &policy(DirtyMode::Refuse, &[], &[]), &repo.tmp());
+    assert_eq!(c.error, None);
+    assert_eq!(c.gitlinks, [format!("sub {head}")]);
+    assert_eq!(c.outcome, PolicyOutcome::Pass);
+}

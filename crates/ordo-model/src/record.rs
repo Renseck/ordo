@@ -197,6 +197,9 @@ pub struct TreeRecord {
     pub policy: Option<PolicyOutcome>,
     /// git's message (or ordo's) when the dirty check failed or refused a filter (D16).
     pub error: Option<String>,
+    /// The tree's gitlinks as `<path> <commit>`: listed at approval, not pinned (D61).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gitlinks: Vec<String>,
 }
 
 /// A lint shown at approval.

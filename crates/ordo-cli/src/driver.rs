@@ -9,9 +9,7 @@ use std::time::Instant;
 
 use ordo_config::check::{lints, parse_duration};
 use ordo_engine::{Action, BlockRun, Cause, FailedGate, Input, StepEnd};
-use ordo_exec::dirty::{self, CopyPlace, Policy};
-use ordo_exec::env::{child_env, os_minimum, resolve_program};
-use ordo_exec::git::{Git, Global, Place, native};
+use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::process::{Control, End, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
@@ -19,7 +17,7 @@ use ordo_model::project::{Executor, FileHandoff, Handoff, ReleaseMode, Target};
 use ordo_model::record::{
     Approval, ApprovalLint, Definition, DefinitionSource, ExecutorRecord, GateRecord, GateResult,
     Io, NameValue, ObligationsRecord, RunKind, RunRecord, RunState, StepOutcome, StepRecord,
-    StepType, TreeKind, TreeRecord, Waiver, Warning,
+    StepType, TreeRecord, Waiver, Warning,
 };
 use ordo_model::{ProjectConfig, Submission};
 use ordo_store::ProjectStore;
@@ -30,6 +28,7 @@ use crate::ctx::{Project, Source, var};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::runs::{self, event, exit_for, now};
 use crate::term::{self, Line, Passthrough, Term};
+use crate::trees::Trees;
 
 /// The step id of a block's single step.
 pub const STEP_ID: &str = "block";
@@ -37,12 +36,6 @@ pub const STEP_ID: &str = "block";
 /// Maps an I/O error to an internal failure naming `what`.
 pub fn internal(what: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| Fail::new(Exit::Internal, format!("{what}: {e}"))
-}
-
-/// A tree to check at approval and again at the actual start.
-struct Probe {
-    git: Git,
-    copy: CopyPlace,
 }
 
 /// Everything the approval view shows and the run uses, in memory.
@@ -63,7 +56,7 @@ pub struct Prepared {
     pub lints: Vec<ApprovalLint>,
     /// The trees as checked at approval.
     pub trees: Vec<TreeRecord>,
-    probe: Option<Probe>,
+    checked: Trees,
     snapshot_sha256: String,
     submission_sha256: String,
     /// Whether output needs a release before the agent reads it.
@@ -81,16 +74,6 @@ pub fn created_fields(p: &Prepared, sub: &str) -> Value {
     })
 }
 
-/// The kind of a tree's policy refusal: `dirty`, `filter` (a filter driver not allowed) or
-/// `dirty-check-failed`; the run's reason is `policy-<kind>`.
-pub fn tree_kind(tree: &TreeRecord) -> &'static str {
-    match &tree.error {
-        Some(e) if e.contains("filter driver") => "filter",
-        Some(_) => dirty::FAILED,
-        None => "dirty",
-    }
-}
-
 /// The project's redaction rules, compiled. A rule that does not compile is an error naming it
 /// (exit 10), never dropped: redaction must not fail open. The semantic checks at load refuse
 /// such a rule already; this is the second line.
@@ -106,84 +89,6 @@ pub fn redact_rules(config: &ProjectConfig) -> Result<Rules, Fail> {
         rules.push(rule);
     }
     Ok(Rules::new(rules))
-}
-
-fn probe_for(name: &str, e: &Executor, store: &ProjectStore) -> Result<Option<Probe>, Fail> {
-    let (Some(workdir), Some(git)) = (&e.workdir, &e.git) else {
-        return Ok(None);
-    };
-    let lookup = |k: &str| var(k);
-    let minimum: Vec<(String, String)> = os_minimum(ordo_exec::env::host_os())
-        .iter()
-        .filter_map(|k| var(k).map(|v| ((*k).to_owned(), v)))
-        .collect();
-    let probe = match &e.argv_prefix {
-        None => {
-            let path = var("PATH");
-            let ext = var("PATHEXT");
-            let program =
-                resolve_program(git, path.as_deref(), ext.as_deref()).ok_or_else(|| {
-                    Fail::new(
-                        Exit::State,
-                        format!("executors.{name}: git {git:?} does not resolve"),
-                    )
-                })?;
-            let place = native(&program, child_env(None, &lookup), &store.tmp().join("git"))
-                .map_err(internal("git"))?;
-            Probe {
-                git: Git {
-                    place,
-                    workdir: workdir.clone(),
-                    global: Global::Excluded,
-                },
-                copy: CopyPlace::Native(store.tmp()),
-            }
-        }
-        Some(prefix) => {
-            let prefix = prefix
-                .iter()
-                .map(|a| a.replace("{workdir}", workdir))
-                .collect();
-            Probe {
-                git: Git {
-                    place: Place::Namespace {
-                        prefix,
-                        git: git.clone(),
-                        env: minimum,
-                        user: Vec::new(),
-                    },
-                    workdir: workdir.clone(),
-                    global: Global::Excluded,
-                },
-                copy: CopyPlace::Namespace,
-            }
-        }
-    };
-    Ok(Some(probe))
-}
-
-fn check_tree(name: &str, e: &Executor, probe: &Probe, config: &ProjectConfig) -> TreeRecord {
-    let policy = Policy {
-        mode: config.policy.adhoc.dirty,
-        ignore: &config.policy.adhoc.dirty_ignore,
-        allowed_filters: &config.policy.git.allowed_filters,
-    };
-    let c = dirty::check(&probe.git, &policy, &probe.copy);
-    TreeRecord {
-        executor: name.into(),
-        tree: TreeKind::Git,
-        workdir: e.workdir.clone(),
-        head: c.head,
-        dirty: c.error.is_none().then_some(!c.dirty.is_empty()),
-        dirty_ignore: config.policy.adhoc.dirty_ignore.clone(),
-        filters_ran: c.filters_ran,
-        filters_undefined: c.filters_undefined,
-        global_config: c.global_config,
-        policy: Some(c.outcome),
-        error: c
-            .error
-            .or_else(|| (!c.dirty.is_empty()).then(|| format!("dirty: {}", c.dirty.join(", ")))),
-    }
 }
 
 /// Builds the approval document of a checked block: the step text with its preamble, the tree checks, the lints and the document hash.
@@ -220,23 +125,13 @@ pub fn prepare(
     let preamble = ordo_exec::preamble::render(executor.dialect, &values, executor.init.as_deref())
         .map_err(|e| Fail::new(Exit::Invalid, e.to_string()))?;
     let text = ordo_exec::preamble::step_text(&preamble, &block.script);
-    let probe = probe_for(&name, &executor, store)?;
-    let trees = match &probe {
-        Some(p) => vec![check_tree(&name, &executor, p, config)],
-        None => vec![TreeRecord {
-            executor: name.clone(),
-            tree: TreeKind::None,
-            workdir: None,
-            head: None,
-            dirty: None,
-            dirty_ignore: Vec::new(),
-            filters_ran: Vec::new(),
-            filters_undefined: Vec::new(),
-            global_config: false,
-            policy: None,
-            error: None,
-        }],
-    };
+    let checked = Trees::check(
+        std::slice::from_ref(&name),
+        config,
+        store,
+        &config.policy.adhoc,
+    )?;
+    let trees = checked.records();
     let table =
         serde_json::to_value(&executor).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
     let snapshot_sha256 = sha256_hex(table.to_string().as_bytes());
@@ -266,7 +161,7 @@ pub fn prepare(
         run_id,
         lints,
         trees,
-        probe,
+        checked,
         snapshot_sha256,
         submission_sha256,
         release_required,
@@ -601,7 +496,7 @@ pub fn execute(
             }
             Action::CheckTrees => {
                 started_at = Some(now());
-                let changed = trees_changed(&p, config);
+                let changed = p.checked.recheck(config, &config.policy.adhoc, None).0;
                 let _ = journal("tree-checked", json!({ "changed": changed }));
                 Some(Input::TreesChecked { changed })
             }
@@ -736,15 +631,6 @@ fn definition(project: &Project, p: &Prepared) -> Definition {
 
 fn engine_fail(e: ordo_engine::Unexpected) -> Fail {
     Fail::new(Exit::Internal, e.to_string())
-}
-
-fn trees_changed(p: &Prepared, config: &ProjectConfig) -> bool {
-    let Some(probe) = &p.probe else {
-        return false;
-    };
-    let now = check_tree(&p.name, &p.executor, probe, config);
-    let before = &p.trees[0];
-    now.head != before.head || now.dirty != before.dirty || now.error != before.error
 }
 
 fn wait_for_locks(

@@ -15,11 +15,12 @@ use serde_json::{Value, json};
 
 use crate::ctx::{self, Project, Source};
 use crate::driver::{
-    Prepared, created_fields, execute, internal, prepare, print_gates, redact_rules, tree_kind,
+    Prepared, created_fields, execute, internal, prepare, print_gates, redact_rules,
 };
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::runs::{self, event, now};
 use crate::term::{self, Line, Term};
+use crate::trees::tree_kind;
 
 /// `ordo approve [<sub-id>]`.
 pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
@@ -301,6 +302,13 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
                 },
             ),
         }
+    }
+    for t in p.trees.iter().filter(|t| !t.gitlinks.is_empty()) {
+        println!(
+            "gitlinks of {} (submodules are not pinned, D61): {}",
+            t.executor,
+            t.gitlinks.join(", ")
+        );
     }
     let mut locks = b.locks.clone();
     locks.extend(e.locks.iter().cloned());
