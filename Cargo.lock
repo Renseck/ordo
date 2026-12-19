@@ -432,6 +432,12 @@ dependencies = [
 [[package]]
 name = "ordo-gate"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "ordo-model",
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "ordo-model"
