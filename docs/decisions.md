@@ -326,3 +326,18 @@ comment on every block.
 Rejected:
 
 - `windows-sys`/`libc` bindings for the same calls: the copied module already declares the few it needs.
+
+## D25 CI action pins
+
+Decision: every action in `.github/workflows/ci.yml` is pinned by commit SHA, with its tag as a comment. The SHAs come
+from read-only lookups (`gh api` or `git ls-remote`) against exactly the action repositories ci.yml uses; nothing
+else on GitHub is contacted. CI has `permissions: contents: read`, no secrets, and checks out without persisting
+credentials. The toolchain comes from `rust-toolchain.toml` through the runner's rustup (D18), not from an action.
+
+Rationale: a tag can be moved; a SHA cannot. One action (`actions/checkout`) is the whole supply chain of the
+workflow.
+
+Rejected:
+
+- Tag pins (`@v7`): mutable.
+- A toolchain action: one more pinned dependency for what `rustup show` does from the pinned file.

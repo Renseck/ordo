@@ -25,6 +25,10 @@ installer and no `git`, so the fallback applies: Linux tests run in CI only (ubu
 main). Locally each task's gate adds `cargo clippy --locked --all-targets --target x86_64-unknown-linux-musl -- -D
 warnings`, which type-checks and lints the Linux code paths without linking.
 
+`.github/workflows/ci.yml` (D25) runs fmt, clippy and `test --locked` on windows-latest and ubuntu-latest with
+`ORDO_REQUIRE_SHELLS=1`. P0's exit criterion "Linux" is met once that workflow runs green on main after the P0 plan
+is executed; until then the Linux side of P0 is open.
+
 ## Open points
 
 | # | Point | Status |
