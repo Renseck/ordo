@@ -1,7 +1,34 @@
 //! ordo-exec: executors, the preamble and quoting, spawning, streaming, the normaliser and
 //! redaction, the kill-tree and the hardened git module (spec sections 6.3, 8, 9).
 
+pub mod env;
+mod kill;
 pub mod normalise;
 pub mod preamble;
+pub mod process;
 pub mod redact;
 pub mod shells;
+pub mod stream;
+
+/// Installs the interrupt handling of the operator client: call once, from the main thread.
+pub fn install_interrupts() {
+    kill::install_interrupts();
+}
+
+/// While `on`, Ctrl-C does not end ordo; it is recorded for [`take_interrupt`].
+pub fn ignore_interrupts(on: bool) {
+    kill::ignore_interrupts(on);
+}
+
+/// Whether a Ctrl-C arrived while interrupts were ignored (and clears it).
+pub fn take_interrupt() -> bool {
+    kill::take_interrupt()
+}
+
+/// Ends ordo with `code` the way an interrupt does: every step's tree is killed first.
+pub fn end_now(code: i32) -> ! {
+    kill::end_now(code)
+}
+
+#[cfg(test)]
+mod process_tests;
