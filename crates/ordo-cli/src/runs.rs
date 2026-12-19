@@ -20,6 +20,28 @@ pub fn release_hash(record: &RunRecord) -> Result<String, serde_json::Error> {
     Ok(ordo_exec::process::sha256_hex(&bytes))
 }
 
+/// D54: re-hashes every raw file the record has a sha256 for (`out.raw`, `err.raw` of main and
+/// finally steps) and names each that no longer matches, as `step <n> <stream>`.
+pub fn raw_mismatches(record: &RunRecord, run_dir: &std::path::Path) -> Vec<String> {
+    let mut bad = Vec::new();
+    for s in record.steps.iter().chain(&record.finally) {
+        let dir = run_dir.join("steps").join(s.n.to_string());
+        let Some(output) = &s.output else {
+            continue;
+        };
+        for (stream, summary) in [("out", &output.out), ("err", &output.err)] {
+            if summary.sha256.is_empty() {
+                continue;
+            }
+            let bytes = std::fs::read(dir.join(format!("{stream}.raw"))).unwrap_or_default();
+            if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
+                bad.push(format!("step {} {stream}", s.n));
+            }
+        }
+    }
+    bad
+}
+
 /// What a record's release says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseCheck {

@@ -70,6 +70,8 @@ struct Seen {
     release_required: bool,
     record: Option<RunRecord>,
     title: String,
+    /// Raw files whose sha256 no longer matches the record (D54), as `step <n> <stream>`.
+    raw_mismatch: Vec<String>,
     /// What the run waits for from the human (`approve <step>`, `waiver <step>`, `finally
     /// <step>`), from the last journal event when it is `waiting`.
     next: Option<String>,
@@ -112,6 +114,7 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             release_required,
             record,
             title,
+            raw_mismatch: Vec::new(),
             next: None,
         });
     }
@@ -137,6 +140,7 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         release_required,
         record,
         title,
+        raw_mismatch: Vec::new(),
         next,
     })
 }
@@ -160,8 +164,27 @@ impl Seen {
 
     /// Prints the mismatch warning on stderr, when there is one.
     fn warn(&self, run: &str) {
-        if self.release_mismatch {
+        if self.release_mismatch && self.raw_mismatch.is_empty() {
             eprintln!("ordo: release hash mismatch for {run}");
+        }
+        for m in &self.raw_mismatch {
+            eprintln!("ordo: output hash mismatch for {run} {m}");
+        }
+    }
+
+    /// D54: once the release verifies, re-hashes the raw files; a mismatch reads as withheld,
+    /// like a release hash mismatch.
+    fn rehash(&mut self, store: &ProjectStore, run: &str) {
+        if !self.released {
+            return;
+        }
+        let Some(record) = &self.record else {
+            return;
+        };
+        self.raw_mismatch = runs::raw_mismatches(record, &store.run_dir(run));
+        if !self.raw_mismatch.is_empty() {
+            self.released = false;
+            self.release_mismatch = true;
         }
     }
 }
@@ -304,7 +327,8 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         }
         Target::Run { id, sub } => (id, sub),
     };
-    let seen = seen(store, &run)?;
+    let mut seen = seen(store, &run)?;
+    seen.rehash(store, &run);
     seen.warn(&run);
     if output && seen.withheld() {
         return Err(Fail::new(
@@ -399,7 +423,8 @@ pub fn log(
     let Target::Run { id: run, .. } = target(store, id)? else {
         return Err(Fail::new(Exit::Withheld, "output withheld: no run yet"));
     };
-    let seen = seen(store, &run)?;
+    let mut seen = seen(store, &run)?;
+    seen.rehash(store, &run);
     seen.warn(&run);
     if seen.withheld() {
         return Err(Fail::new(

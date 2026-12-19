@@ -219,3 +219,38 @@ fn a_released_event_without_a_record_release_releases_nothing() {
     let waited = f.run(&["wait", &id, "--until", "released", "--timeout", "1s"], "");
     assert_eq!(code(&waited), 6);
 }
+
+#[test]
+fn a_raw_file_changed_after_release_reads_as_withheld_d54() {
+    let f = Fixture::new("rawtamper");
+    let (id, run, dir) = approved_run(&f);
+    release(&f, &run);
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert_eq!(json(&shown)["released"], true);
+    let raw = dir.join("steps").join("1").join("out.raw");
+    let text = std::fs::read_to_string(&raw).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&raw, text.replace("hello-42", "hello-43")).unwrap_or_else(|e| panic!("{e}"));
+    let warning = format!("ordo: output hash mismatch for {run} step 1 out");
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert_eq!(code(&shown), 0);
+    assert!(err(&shown).contains(&warning), "{}", err(&shown));
+    assert_eq!(json(&shown)["released"], false);
+    assert_eq!(json(&shown)["release_mismatch"], true);
+    assert!(json(&shown)["steps"][0]["gates"][0].get("actual").is_none());
+    let logged = f.run(&["log", &id], "");
+    assert_eq!(code(&logged), 8);
+    assert!(err(&logged).contains(&warning), "{}", err(&logged));
+}
+
+#[test]
+fn release_refuses_when_a_raw_file_no_longer_matches_d54() {
+    let f = Fixture::new("rawrelease");
+    let (_id, run, dir) = approved_run(&f);
+    let raw = dir.join("steps").join("1").join("out.raw");
+    std::fs::write(&raw, "changed\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut pty = f.pty(&["release", &run]);
+    pty.expect("output hash mismatch");
+    assert_eq!(pty.wait(), 13, "{}", pty.text());
+    let text = std::fs::read_to_string(dir.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.contains("\"release\": null"), "{text}");
+}

@@ -698,6 +698,16 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
         println!("{run} is already released");
         return Ok(Exit::Ok);
     }
+    let bad = runs::raw_mismatches(&record, &store.run_dir(run));
+    if !bad.is_empty() {
+        return Err(Fail::new(
+            Exit::State,
+            format!(
+                "{run}: output hash mismatch ({}); not released (D54)",
+                bad.join(", ")
+            ),
+        ));
+    }
     println!(
         "{run}: {} — {}",
         record.title,
