@@ -69,7 +69,7 @@ impl Exit {
         (Exit::NotFound, "not found"),
         (
             Exit::State,
-            "project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client)",
+            "project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client); wait/approve: a tty block refused without the operator client's own job (D27)",
         ),
         (
             Exit::AgentContext,

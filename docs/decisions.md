@@ -417,3 +417,19 @@ Rejected:
 - A mark for every pwsh file: an implicit default, and bash and sh would execute the mark as text.
 - No Windows PowerShell 5.1 executors: it is the only PowerShell on a stock Windows host.
 
+## D27 No outer job, no tty steps
+
+Decision: if the operator client cannot put itself in its own job object (`contain_self` fails), tty blocks are
+refused when taken, before anything is spawned: the run ends `rejected`, reason `no-outer-job`, exit 13, with the OS
+error in the message. Pipe steps run normally. `ordo doctor` reports whether the outer job is available. Replaces the
+warning P0-T20 printed. Spec 9.1 and 13.3.
+
+Rationale: a PTY child cannot start suspended (V29), so the outer job is what keeps its early descendants from
+outliving the operator client; without it a tty step could leave processes behind. Pipe steps are already contained
+by the suspended spawn.
+
+Rejected:
+
+- A warning and run anyway (P0-T20): a guarantee that silently does not hold.
+- Refusing every step: pipe steps do not depend on the outer job.
+

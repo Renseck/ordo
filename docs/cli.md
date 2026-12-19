@@ -51,7 +51,7 @@ and `show --json` carries `"released": false`; `show --output` and `log` exit 8.
 ## wait
 
 - `--until terminal` (default) returns when the run ended; `--until released` when its record is released (or needs
-  no release). Either way it exits with the run's outcome code (0, 1, 3, 4, 5, 10, 11).
+  no release). Either way it exits with the run's outcome code (0, 1, 3, 4, 5, 10, 11, 13).
 - `--json`: `{ "schema": 1, "id", "run", "state", "outcome", "reason", "failed_gates", "released", "next", "note" }`;
   `next` is `start`, `waiver block`, `release` or `none`.
 - A queued block with no operator client running: one stderr line `ordo: no operator client running; waiting`, and
@@ -82,7 +82,7 @@ and `show --json` carries `"released": false`; `show --output` and `log` exit 8.
 | 10 | invalid definition, config or submission; wait/approve: the block was invalid when taken |
 | 11 | policy refusal (ref, dirty, forbid, git filter); wait/approve: the policy refused the block when it was taken |
 | 12 | not found |
-| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client) |
+| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client); wait/approve: a tty block refused without the operator client's own job (D27) |
 | 14 | operator command refused in an agent context |
 | 70 | internal error |
 

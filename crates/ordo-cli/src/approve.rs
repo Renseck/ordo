@@ -62,11 +62,9 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
         ));
     };
     ordo_exec::install_interrupts();
-    if let Err(e) = ordo_exec::contain_self() {
-        eprintln!(
-            "ordo: warning: the operator client's own job object failed ({e}); a process a tty step starts before its job assignment may outlive a cancel"
-        );
-    }
+    // D27: without the outer job, tty blocks are refused when taken; pipe steps are safe
+    // through the suspended spawn.
+    let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
         eprintln!("ordo: {line}");
     }
@@ -81,7 +79,7 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
-    let result = take_and_run(&project, &store, &id, &bytes, &mut term);
+    let result = take_and_run(&project, &store, &id, &bytes, &outer, &mut term);
     ordo_exec::ignore_interrupts(false);
     result
 }
@@ -192,6 +190,7 @@ fn take_and_run(
     store: &ProjectStore,
     sub: &str,
     bytes: &[u8],
+    outer: &Result<(), String>,
     term: &mut Term,
 ) -> CmdResult {
     let config = &project.config;
@@ -210,6 +209,22 @@ fn take_and_run(
             ));
         }
     };
+    if let Some(message) = tty_refusal(block.tty, outer) {
+        let created =
+            json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
+        let run = refuse(
+            store,
+            config,
+            sub,
+            created,
+            RunState::Rejected,
+            runs::NO_OUTER_JOB,
+        )?;
+        return Err(Fail::new(
+            Exit::State,
+            format!("{sub} ({run}): {}: {message}", runs::NO_OUTER_JOB),
+        ));
+    }
     let prepared = prepare(project, store, block, bytes)?;
     show(&prepared, sub, project);
     let refusal = prepared
@@ -247,6 +262,15 @@ fn take_and_run(
         }
     }
     execute(project, store, sub, prepared, term)
+}
+
+/// Why a block cannot run without the operator client's own job (D27): a tty block needs it,
+/// because its PTY child cannot start suspended; `None` when it may run.
+fn tty_refusal(tty: bool, outer: &Result<(), String>) -> Option<String> {
+    let Err(e) = outer else {
+        return None;
+    };
+    tty.then(|| format!("a tty step needs the operator client's own job object, which failed: {e}"))
 }
 
 /// A block the checks refused when it was taken: invalid (exit 10, reason `invalid`) or
@@ -1173,4 +1197,18 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
     }
     println!("pruned {}", offer.len());
     Ok(Exit::Ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tty_refusal;
+
+    #[test]
+    fn without_the_outer_job_only_tty_blocks_are_refused() {
+        let failed: Result<(), String> = Err("Access is denied. (os error 5)".into());
+        let refused = tty_refusal(true, &failed).unwrap_or_default();
+        assert!(refused.contains("os error 5"), "{refused}");
+        assert_eq!(tty_refusal(false, &failed), None);
+        assert_eq!(tty_refusal(true, &Ok(())), None);
+    }
 }

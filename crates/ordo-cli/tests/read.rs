@@ -112,6 +112,12 @@ fn doctor_reports_the_override_and_changes_nothing() {
     let v = json(&o);
     assert_eq!(v["state_dir_how"], "ORDO_STATE_DIR");
     assert_eq!(v["project"], "example");
+    let outer = if cfg!(windows) {
+        "available"
+    } else {
+        "not needed (process groups)"
+    };
+    assert_eq!(v["outer_job"], outer);
     assert!(!f.project_state().exists());
 }
 

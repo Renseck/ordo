@@ -588,6 +588,9 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
     client puts itself in a kill-on-close job at start; its children, the PTY child included, start inside that job.
     The per-run job is assigned right after the spawn. Residual: a grandchild the PTY child starts before that
     assignment escapes a per-run cancel, but not the outer job, which kills it when the operator client ends.
+    When the operator client cannot put itself in that job (D27), tty blocks are refused when taken, before anything
+    is spawned: the run ends `rejected` with reason `no-outer-job`, exit 13, the OS error in the message. Pipe steps
+    run normally. `ordo doctor` reports whether the outer job is available.
   - Linux: a pipe step runs `setsid` before `exec`, and portable-pty runs `setsid` in the PTY child, so both lead their
     own process group from their first instruction; a cancel kills the group.
   - Tests: a cancel kills a grandchild of a pipe step and of a PTY step (Windows locally, Linux in CI); a child of the
@@ -1083,7 +1086,7 @@ section 9.2).
 | 10 | invalid definition, config or submission; `wait`/`approve`: the block was invalid when taken |
 | 11 | policy refusal (ref, dirty, forbid, git filter); `wait`/`approve`: the policy refused the block when it was taken |
 | 12 | not found |
-| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without `state_dir`, collision, second operator client) |
+| 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without `state_dir`, collision, second operator client); `wait`/`approve`: a tty block refused without the operator client's own job (D27) |
 | 14 | operator command refused in an agent context |
 | 70 | internal error |
 
@@ -1095,7 +1098,7 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 
 - `--until terminal` (default): returns when the run is terminal. `--until released`: returns when the record is
   released (a terminal run that is never released keeps it waiting). Either way it exits with the run's outcome code
-  (0, 1, 3, 4, 5, 10, 11).
+  (0, 1, 3, 4, 5, 10, 11, 13).
 - `--timeout`: duration; exit 6 when it expires. Without it, waits until the condition holds.
 - Polls `events.jsonl` (and the queue entry before a run exists) every 500 ms.
 - JSON: `{ "schema": 1, "id", "run", "state", "outcome", "failed_gates": [names], "released", "next": "start|approve

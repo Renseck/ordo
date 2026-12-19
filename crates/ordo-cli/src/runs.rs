@@ -41,6 +41,10 @@ pub fn state_name(state: RunState) -> String {
 /// `policy-<kind>`; such a run ends rejected and exits 11 (spec 13.3).
 pub const POLICY_PREFIX: &str = "policy-";
 
+/// The run reason of a tty block refused because the operator client is not in its own job
+/// (D27): rejected, exit 13.
+pub const NO_OUTER_JOB: &str = "no-outer-job";
+
 /// The run reason of a block that was invalid when taken: rejected, exit 10.
 pub const INVALID: &str = "invalid";
 
@@ -56,6 +60,7 @@ pub fn exit_for(state: RunState, outcome: Option<&str>, reason: Option<&str>) ->
         RunState::Interrupted => Exit::Interrupted,
         RunState::Rejected if policy => Exit::Policy,
         RunState::Rejected if reason == Some(INVALID) => Exit::Invalid,
+        RunState::Rejected if reason == Some(NO_OUTER_JOB) => Exit::State,
         RunState::Rejected | RunState::Withdrawn => Exit::Rejected,
         _ => Exit::Internal,
     }
@@ -273,6 +278,10 @@ mod tests {
             Exit::Policy
         );
         assert_eq!(code(RunState::Rejected, None, Some(INVALID)), Exit::Invalid);
+        assert_eq!(
+            code(RunState::Rejected, None, Some(NO_OUTER_JOB)),
+            Exit::State
+        );
         assert_eq!(code(RunState::Withdrawn, None, None), Exit::Rejected);
         assert_eq!(state_name(RunState::WaitingHuman), "waiting_human");
     }

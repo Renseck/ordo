@@ -586,7 +586,19 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     Ok(Exit::Ok)
 }
 
-/// `ordo doctor [--json]`: what this ordo sees; changes nothing.
+/// Whether the operator client can put itself in its own job object (D27): tried on this
+/// process, which then stays in it until it exits. Unix needs none.
+fn outer_job() -> String {
+    if !cfg!(windows) {
+        return "not needed (process groups)".into();
+    }
+    match ordo_exec::contain_self() {
+        Ok(()) => "available".into(),
+        Err(e) => format!("unavailable: {e} (tty steps are refused, D27)"),
+    }
+}
+
+/// `ordo doctor [--json]`: what this ordo sees; changes nothing outside this process.
 pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
     let facts = ctx::facts()?;
     let resolved = ordo_store::statedir::resolve(&facts);
@@ -608,6 +620,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
         "project_error": project.as_ref().err().map(|f| f.message.clone()),
         "shells": shells,
         "agent_context": crate::term::agent_context(),
+        "outer_job": outer_job(),
     });
     if let (Ok(p), Ok(r)) = (&project, &resolved) {
         let dir = r.project_dir(&p.config.id);
