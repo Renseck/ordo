@@ -45,6 +45,22 @@ enum Submit {
         #[arg(long)]
         json: bool,
     },
+    /// Queue a pipeline start request (spec 7.4); inputs not given are asked for when the human
+    /// takes it; prints its id.
+    #[command(after_help = "Agent: safe")]
+    Pipeline {
+        /// The pipeline id.
+        id: String,
+        /// An input value, <name>=<value>; repeat for more.
+        #[arg(long = "input")]
+        inputs: Vec<String>,
+        /// Where the request comes from; shown at approval and recorded.
+        #[arg(long)]
+        context: Option<String>,
+        /// Print {"schema":1,"id":...}.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -68,8 +84,18 @@ enum Command {
     /// Check a block submission against the project without queueing it.
     #[command(after_help = "Agent: safe")]
     Validate {
-        /// The submission file, or - for stdin.
+        /// The file (a block or start request, a pipeline, a project config), or - for stdin.
         file: String,
+        /// What it is, instead of the detection (D53): block, start, pipeline or project.
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// List the project's pipelines with their inputs and discovered choices.
+    #[command(after_help = "Agent: safe")]
+    Pipelines {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Queue a submission for the human.
     #[command(subcommand, after_help = "Agent: safe")]
@@ -203,8 +229,15 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Schema { name, write } => schema(name.as_deref(), write),
         Command::Executors { json } => agent::executors(project, json),
-        Command::Validate { file } => agent::validate(project, &file),
+        Command::Validate { file, kind } => agent::validate(project, &file, kind.as_deref()),
+        Command::Pipelines { json } => agent::pipelines(project, json),
         Command::Submit(Submit::Block { file, json }) => agent::submit_block(project, &file, json),
+        Command::Submit(Submit::Pipeline {
+            id,
+            inputs,
+            context,
+            json,
+        }) => agent::submit_pipeline(project, &id, &inputs, context.as_deref(), json),
         Command::Withdraw { id } => agent::withdraw(project, &id),
         Command::Wait {
             id,

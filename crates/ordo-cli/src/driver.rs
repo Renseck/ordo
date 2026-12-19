@@ -880,6 +880,7 @@ pub fn ask_waivers(
 ) -> Vec<Input> {
     let mut answers = Vec::new();
     for gate in gates {
+        let _ = journal("waiting", json!({ "next": format!("waiver {step}") }));
         let at_step = if step == STEP_ID {
             String::new()
         } else {

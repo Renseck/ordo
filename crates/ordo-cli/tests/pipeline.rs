@@ -540,3 +540,146 @@ id = "only"
     assert_eq!(r["steps"][1]["rc"], serde_json::Value::Null);
     assert_eq!(r["steps"][1]["warnings"][0]["code"], "journal-failed");
 }
+
+#[test]
+fn pipelines_lists_inputs_and_discovered_glob_choices() {
+    let f = Fixture::new("plist");
+    with_pipelines(&f);
+    let o = f.run(&["pipelines", "--json"], "");
+    assert_eq!(code(&o), 0, "{}", common::err(&o));
+    let v: serde_json::Value =
+        serde_json::from_str(&common::out(&o)).unwrap_or_else(|e| panic!("{e}"));
+    let flow = v["pipelines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == "flow")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(flow["title"], "flow {{ inputs.target }}");
+    assert_eq!(flow["needs_definitions_ref"], false);
+    let target = flow["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|i| i["name"] == "target")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(target["type"], "choice");
+    assert_eq!(target["choices"], serde_json::json!(["alpha", "beta"]));
+}
+
+#[test]
+fn submit_pipeline_checks_inputs_and_the_operator_takes_the_request() {
+    let f = Fixture::new("psubmit");
+    with_pipelines(&f);
+    for bad in [
+        vec!["submit", "pipeline", "flow", "--input", "target=gamma"],
+        vec!["submit", "pipeline", "flow", "--input", "count=three"],
+        vec!["submit", "pipeline", "flow", "--input", "nope=1"],
+        vec!["submit", "pipeline", "absent"],
+    ] {
+        let o = f.run(&bad, "");
+        assert_eq!(code(&o), 10, "{bad:?}: {}", common::err(&o));
+    }
+    let o = f.run(
+        &[
+            "submit",
+            "pipeline",
+            "flow",
+            "--input",
+            "target=beta",
+            "--input",
+            "count=2",
+            "--context",
+            "from a test",
+        ],
+        "",
+    );
+    assert_eq!(code(&o), 0, "{}", common::err(&o));
+    let id = common::out(&o).trim().to_owned();
+    let mut pty = f.pty(&["approve", &id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    assert!(text.contains("(fixed by the request)"), "{text}");
+    assert!(text.contains("context: from a test"), "{text}");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("approve step ok: type");
+    let w = f.run(&["wait", &id, "--json", "--timeout", "1s"], "");
+    assert_eq!(code(&w), 6, "{}", common::err(&w));
+    let v: serde_json::Value =
+        serde_json::from_str(&common::out(&w)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(v["state"], "waiting_human");
+    assert_eq!(v["next"], "approve ok");
+    pty.type_line("n");
+    assert_eq!(pty.wait(), 5, "{}", pty.text());
+    let w = f.run(&["wait", &id, "--json"], "");
+    assert_eq!(code(&w), 5, "{}", common::err(&w));
+    let v: serde_json::Value =
+        serde_json::from_str(&common::out(&w)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        v["note"],
+        "declined at approve step ok; earlier steps may have run, see the record"
+    );
+    let r = record(&f);
+    assert_eq!(r["definition"]["context"], "from a test");
+    assert_eq!(r["inputs"]["target"], "beta");
+}
+
+#[test]
+fn a_queued_request_or_block_that_is_not_utf8_is_invalid() {
+    let block = r#"{"schema":1,"kind":"block","title":"t","executor":"sh","script":"echo hi","no_gates":"x"}"#;
+    for kind in ["start", "block"] {
+        let f = Fixture::new(&format!("putf8-{kind}"));
+        with_pipelines(&f);
+        let o = match kind {
+            "start" => f.run(
+                &["submit", "pipeline", "flow", "--input", "target=beta"],
+                "",
+            ),
+            _ => f.run(&["submit", "block", "-"], block),
+        };
+        assert_eq!(code(&o), 0, "{}", common::err(&o));
+        let id = common::out(&o).trim().to_owned();
+        let queued = f.project_state().join("queue").join(format!("{id}.json"));
+        let mut bytes = std::fs::read(&queued).unwrap_or_else(|e| panic!("{e}"));
+        let at = bytes.len() / 2;
+        bytes.insert(at, 0xff);
+        std::fs::write(&queued, bytes).unwrap_or_else(|e| panic!("{e}"));
+        let mut pty = f.pty(&["approve", &id]);
+        pty.expect("not valid UTF-8");
+        assert_eq!(pty.wait(), 10, "{kind}: {}", pty.text());
+        assert_eq!(record(&f)["state"], "rejected", "{kind}");
+    }
+}
+
+#[test]
+fn validate_detects_what_it_reads_d53() {
+    let f = Fixture::new("pvalidate");
+    with_pipelines(&f);
+    let block = "\u{feff}  {\"schema\":1,\"kind\":\"block\",\"title\":\"t\",\"executor\":\"sh\",\"script\":\"true\",\"no_gates\":\"x\"}";
+    let start = r#"{"schema":1,"kind":"start","pipeline":"flow","inputs":{"target":"alpha"}}"#;
+    let cases: Vec<(String, Vec<&str>, &str)> = vec![
+        (block.to_owned(), vec![], "valid\n"),
+        (start.to_owned(), vec![], "valid start request\n"),
+        (FLOW.to_owned(), vec![], "valid pipeline\n"),
+        (
+            common::PROJECT_MINIMAL.to_owned(),
+            vec![],
+            "valid project config\n",
+        ),
+        (FLOW.to_owned(), vec!["--kind", "project"], ""),
+    ];
+    for (text, extra, said) in cases {
+        let mut args = vec!["validate", "-"];
+        args.extend(extra.iter().copied());
+        let o = f.run(&args, &text);
+        if said.is_empty() {
+            assert_eq!(code(&o), 10, "{args:?}: {}", common::out(&o));
+            continue;
+        }
+        assert_eq!(code(&o), 0, "{args:?}: {}", common::err(&o));
+        assert_eq!(common::out(&o), said);
+    }
+    let bad = start.replace("alpha", "gamma");
+    assert_eq!(code(&f.run(&["validate", "-"], &bad)), 10);
+}

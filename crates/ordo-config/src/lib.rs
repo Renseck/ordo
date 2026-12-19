@@ -187,6 +187,14 @@ pub fn start_from_json(text: &str) -> Result<StartRequest, LoadError> {
     from_json("start request", text)
 }
 
+/// Whether TOML `text` has the top-level key `key`; `None` when the text is not TOML (D53:
+/// `validate` tells a pipeline from a project config this way).
+pub fn toml_has_key(text: &str, key: &str) -> Option<bool> {
+    text.parse::<toml::Table>()
+        .ok()
+        .map(|t| t.contains_key(key))
+}
+
 /// A queued submission's kind, read leniently from its JSON: `Some("block")`, `Some("start")`,
 /// or whatever string `kind` holds; `None` when the text is not a JSON object with a string
 /// `kind`.

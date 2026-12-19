@@ -70,6 +70,9 @@ struct Seen {
     release_required: bool,
     record: Option<RunRecord>,
     title: String,
+    /// What the run waits for from the human (`approve <step>`, `waiver <step>`, `finally
+    /// <step>`), from the last journal event when it is `waiting`.
+    next: Option<String>,
 }
 
 fn str_of(e: &Event, k: &str) -> Option<String> {
@@ -109,11 +112,17 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             release_required,
             record,
             title,
+            next: None,
         });
     }
     let last_block = events.iter().rposition(|e| e.ev == "blocked");
     let last_acquired = events.iter().rposition(|e| e.ev == "lock-acquired");
+    let next = events
+        .last()
+        .filter(|e| e.ev == "waiting")
+        .and_then(|e| str_of(e, "next"));
     let state = match (last_block, last_acquired) {
+        _ if next.is_some() => RunState::WaitingHuman,
         (Some(b), a) if a.is_none_or(|a| a < b) => RunState::Blocked,
         _ if events.iter().any(|e| e.ev == "approved") => RunState::Running,
         _ => RunState::AwaitingStart,
@@ -128,7 +137,20 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         release_required,
         record,
         title,
+        next,
     })
+}
+
+/// D29: the note for a run declined at an approve step.
+fn declined_note(record: Option<&RunRecord>) -> Option<String> {
+    let step = record?.steps.iter().find(|s| {
+        s.step_type == ordo_model::record::StepType::Approve
+            && s.reason.as_deref() == Some("declined")
+    })?;
+    Some(format!(
+        "declined at approve step {}; earlier steps may have run, see the record",
+        step.id
+    ))
 }
 
 impl Seen {
@@ -254,6 +276,9 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     let Some(record) = &seen.record else {
         return Ok(Exit::Ok);
     };
+    if let Some(note) = declined_note(Some(record)) {
+        println!("{note}");
+    }
     for t in &record.trees {
         if let Some(head) = &t.head {
             println!("tree {}: HEAD {head}", t.executor);
@@ -459,11 +484,12 @@ fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fa
             let s = seen(store, &run)?;
             let failed = failed_gates(s.record.as_ref());
             let next = match s.state {
-                RunState::WaitingHuman => "waiver block",
-                _ if s.ended && s.withheld() => "release",
-                _ => "none",
+                RunState::WaitingHuman => s.next.clone().unwrap_or_else(|| "waiver block".into()),
+                _ if s.ended && s.withheld() => "release".into(),
+                _ => "none".into(),
             };
-            let mut note = None;
+            let declined = declined_note(s.record.as_ref());
+            let mut note: Option<&str> = declined.as_deref();
             let mut exit = None;
             // --until released: once released, the run's own outcome code, as without it.
             if s.ended && (!until_released || s.released || !s.release_required) {

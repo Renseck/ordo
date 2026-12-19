@@ -53,6 +53,9 @@ reason = "no decryption in ordo"
 default = "required"
 "#;
 
+/// A project config with no executors, for `validate`.
+pub const PROJECT_MINIMAL: &str = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors]\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n";
+
 /// The fixture.
 pub struct Fixture {
     /// Everything lives under here.
