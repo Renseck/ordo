@@ -653,6 +653,11 @@ Cursor addressing across lines is not resolved. The normaliser version is record
 
 - Kill: terminate the job object or process group. Remote executors: the remote command may continue; the outcome is
   `unknown_on_target`.
+- A step ends with its own process: once that process exits, any descendant still running is killed with the tree
+  (pipe and PTY steps alike), so a step cannot leave local background processes running (`cmd &`, a daemon it
+  started). Escape on Linux: a descendant that starts a session of its own (`setsid`, a double-forking daemon) leaves
+  the process group and is not killed; on Windows the job allows no breakaway. Processes a step starts on a remote
+  host through its executor are unaffected.
 - Timeout (`timeout`, no default): on expiry kill, outcome `failed` (local) or `unknown_on_target` (remote). A
   polling script bounds its own loop; the timeout is the backstop above it.
 
