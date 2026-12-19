@@ -37,15 +37,25 @@ pub fn state_name(state: RunState) -> String {
         .unwrap_or_default()
 }
 
-/// The exit code of a terminal run (spec 13.3), from its state and its step outcome.
-pub fn exit_for(state: RunState, outcome: Option<&str>) -> Exit {
+/// The run reason of a block the policy refused when it was taken (dirty, forbid, filter):
+/// `policy-<kind>`; such a run ends rejected and exits 11 (spec 13.3).
+pub const POLICY_PREFIX: &str = "policy-";
+
+/// The run reason of a block that was invalid when taken: rejected, exit 10.
+pub const INVALID: &str = "invalid";
+
+/// The exit code of a terminal run (spec 13.3), from its state, its step outcome and its reason.
+pub fn exit_for(state: RunState, outcome: Option<&str>, reason: Option<&str>) -> Exit {
     let unknown = matches!(outcome, Some("unknown_on_target" | "interrupted"));
+    let policy = reason.is_some_and(|r| r.starts_with(POLICY_PREFIX));
     match state {
         _ if unknown => Exit::Interrupted,
         RunState::Succeeded => Exit::Ok,
         RunState::Failed => Exit::Failed,
         RunState::Cancelled => Exit::Cancelled,
         RunState::Interrupted => Exit::Interrupted,
+        RunState::Rejected if policy => Exit::Policy,
+        RunState::Rejected if reason == Some(INVALID) => Exit::Invalid,
         RunState::Rejected | RunState::Withdrawn => Exit::Rejected,
         _ => Exit::Internal,
     }
@@ -238,16 +248,32 @@ mod tests {
 
     #[test]
     fn terminal_states_map_to_the_documented_codes() {
-        assert_eq!(exit_for(RunState::Succeeded, Some("passed")), Exit::Ok);
-        assert_eq!(exit_for(RunState::Failed, Some("failed")), Exit::Failed);
+        let code = |state, outcome, reason| exit_for(state, outcome, reason);
+        assert_eq!(code(RunState::Succeeded, Some("passed"), None), Exit::Ok);
         assert_eq!(
-            exit_for(RunState::Failed, Some("unknown_on_target")),
+            code(RunState::Failed, Some("failed"), Some("rc")),
+            Exit::Failed
+        );
+        assert_eq!(
+            code(RunState::Failed, Some("unknown_on_target"), None),
             Exit::Interrupted
         );
-        assert_eq!(exit_for(RunState::Cancelled, None), Exit::Cancelled);
-        assert_eq!(exit_for(RunState::Interrupted, None), Exit::Interrupted);
-        assert_eq!(exit_for(RunState::Rejected, None), Exit::Rejected);
-        assert_eq!(exit_for(RunState::Withdrawn, None), Exit::Rejected);
+        assert_eq!(code(RunState::Cancelled, None, None), Exit::Cancelled);
+        assert_eq!(code(RunState::Interrupted, None, None), Exit::Interrupted);
+        assert_eq!(
+            code(RunState::Rejected, None, Some("declined")),
+            Exit::Rejected
+        );
+        assert_eq!(
+            code(RunState::Rejected, None, Some("policy-forbid")),
+            Exit::Policy
+        );
+        assert_eq!(
+            code(RunState::Rejected, None, Some("policy-dirty")),
+            Exit::Policy
+        );
+        assert_eq!(code(RunState::Rejected, None, Some(INVALID)), Exit::Invalid);
+        assert_eq!(code(RunState::Withdrawn, None, None), Exit::Rejected);
         assert_eq!(state_name(RunState::WaitingHuman), "waiting_human");
     }
 }

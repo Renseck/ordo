@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Fixture, code, document_hash, record, submit};
+use common::{Fixture, code, document_hash, err, record, submit};
 
 /// A tty block (the markers `st1>` .. `st3>` appear only when it runs, not in the approval
 /// view): Ctrl-C at the first read, a key after the cancel prompt at the second, then a
@@ -119,4 +119,43 @@ fn ctrl_c_goes_to_the_program_and_ctrl_bracket_asks_to_cancel() {
     let r = record(&f);
     assert_eq!(r["state"], "cancelled");
     assert_eq!(r["steps"][0]["outcome"], "cancelled");
+}
+
+/// Rewrites the fixture's project config between submit and take.
+fn reconfigure(f: &Fixture, from: &str, to: &str) {
+    let path = f.repo().join(".ordo").join("project.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.contains(from), "{from}");
+    std::fs::write(&path, text.replace(from, to)).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn a_block_forbidden_when_taken_is_rejected_by_policy_and_exits_11() {
+    let f = Fixture::new("forbidtake");
+    let id = submit(&f, PASSING);
+    reconfigure(&f, r"pattern = 'sops\s+-d'", "pattern = 'echo hello'");
+    let mut pty = f.pty(&["approve", &id]);
+    assert_eq!(pty.wait(), 11, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(
+        (&r["state"], &r["reason"]),
+        (&"rejected".into(), &"policy-forbid".into())
+    );
+    let waited = f.run(&["wait", &id], "");
+    assert_eq!(code(&waited), 11, "{}", err(&waited));
+}
+
+#[test]
+fn a_block_invalid_when_taken_is_rejected_as_invalid_and_exits_10() {
+    let f = Fixture::new("invalidtake");
+    let id = submit(&f, PASSING);
+    reconfigure(&f, "[executors.sh]", "[executors.other]");
+    let mut pty = f.pty(&["approve", &id]);
+    assert_eq!(pty.wait(), 10, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(
+        (&r["state"], &r["reason"]),
+        (&"rejected".into(), &"invalid".into())
+    );
+    assert_eq!(code(&f.run(&["wait", &id], "")), 10);
 }

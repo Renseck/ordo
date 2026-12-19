@@ -6,7 +6,7 @@ use std::process::ExitCode;
 /// Every exit code ordo uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// Done; `wait`/`approve`: the run succeeded (or was released, with `--until released`).
+    /// Done; `wait`/`approve`: the run succeeded.
     Ok = 0,
     /// `wait`/`approve`: the run failed.
     Failed = 1,
@@ -44,10 +44,7 @@ impl Exit {
 
     /// Every code with its meaning, in order: the table `ordo help exit-codes` prints.
     pub const TABLE: &'static [(Exit, &'static str)] = &[
-        (
-            Exit::Ok,
-            "done; wait/approve: run succeeded (or released, with --until released)",
-        ),
+        (Exit::Ok, "done; wait/approve: run succeeded"),
         (Exit::Failed, "wait/approve: run failed"),
         (Exit::Usage, "usage error"),
         (Exit::Cancelled, "wait/approve: run cancelled"),
@@ -61,10 +58,13 @@ impl Exit {
         ),
         (Exit::Timeout, "wait: timeout before the condition held"),
         (Exit::Withheld, "output withheld (not released)"),
-        (Exit::Invalid, "invalid definition, config or submission"),
+        (
+            Exit::Invalid,
+            "invalid definition, config or submission; wait/approve: the block was invalid when taken",
+        ),
         (
             Exit::Policy,
-            "policy refusal (ref, dirty, forbid, git filter)",
+            "policy refusal (ref, dirty, forbid, git filter); wait/approve: the policy refused the block when it was taken",
         ),
         (Exit::NotFound, "not found"),
         (

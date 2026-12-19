@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ordo_config::check::{check_block, lints, parse_duration};
+use ordo_config::check::{BlockError, check_block, lints, parse_duration};
 use ordo_engine::{Action, BlockRun, Cause, FailedGate, Input, StepEnd};
 use ordo_exec::dirty::{self, CopyPlace, Policy};
 use ordo_exec::env::{child_env, os_minimum, resolve_program};
@@ -197,20 +197,16 @@ fn take_and_run(
     let config = &project.config;
     let text = String::from_utf8_lossy(bytes).into_owned();
     let checked = ordo_config::submission_from_json(&text)
-        .map_err(|e| e.to_string())
-        .and_then(|b| {
-            check_block(config, &b)
-                .map(|()| b)
-                .map_err(|e| e.to_string())
-        });
+        .map_err(|e| (Exit::Invalid, runs::INVALID.to_owned(), e.to_string()))
+        .and_then(|b| check_block(config, &b).map(|()| b).map_err(take_refusal));
     let block = match checked {
         Ok(b) => b,
-        Err(message) => {
+        Err((exit, reason, message)) => {
             let created = json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
-            let run = refuse(store, config, sub, created, RunState::Rejected, "invalid")?;
+            let run = refuse(store, config, sub, created, RunState::Rejected, &reason)?;
             return Err(Fail::new(
-                Exit::Invalid,
-                format!("{sub} ({run}): {message}"),
+                exit,
+                format!("{sub} ({run}): {reason}: {message}"),
             ));
         }
     };
@@ -221,14 +217,14 @@ fn take_and_run(
         .iter()
         .find(|t| t.policy == Some(PolicyOutcome::Refuse));
     if let Some(tree) = refusal {
-        let reason = tree_reason(tree);
+        let reason = format!("{}{}", runs::POLICY_PREFIX, tree_kind(tree));
         let run = refuse(
             store,
             config,
             sub,
             created_fields(&prepared, sub),
-            RunState::Failed,
-            reason,
+            RunState::Rejected,
+            &reason,
         )?;
         return Err(Fail::new(
             Exit::Policy,
@@ -253,9 +249,25 @@ fn take_and_run(
     execute(project, store, sub, prepared, term)
 }
 
-fn tree_reason(tree: &TreeRecord) -> &'static str {
+/// A block the checks refused when it was taken: invalid (exit 10, reason `invalid`) or
+/// forbidden (exit 11, reason `policy-forbid`).
+fn take_refusal(e: BlockError) -> (Exit, String, String) {
+    let message = e.to_string();
+    match e {
+        BlockError::Invalid(_) => (Exit::Invalid, runs::INVALID.to_owned(), message),
+        BlockError::Forbidden(_) => (
+            Exit::Policy,
+            format!("{}forbid", runs::POLICY_PREFIX),
+            message,
+        ),
+    }
+}
+
+/// The kind of a tree's policy refusal: `dirty`, `filter` (a filter driver not allowed) or
+/// `dirty-check-failed`; the run's reason is `policy-<kind>`.
+fn tree_kind(tree: &TreeRecord) -> &'static str {
     match &tree.error {
-        Some(e) if e.contains("filter driver") => dirty::FILTER,
+        Some(e) if e.contains("filter driver") => "filter",
         Some(_) => dirty::FAILED,
         None => "dirty",
     }
@@ -947,7 +959,7 @@ fn execute(
     if p.release_required {
         println!("the agent sees output after `ordo release {}`", p.run_id);
     }
-    Ok(exit_for(state, outcome.map(StepOutcome::as_str)))
+    Ok(exit_for(state, outcome.map(StepOutcome::as_str), reason))
 }
 
 fn definition(project: &Project, p: &Prepared) -> Definition {

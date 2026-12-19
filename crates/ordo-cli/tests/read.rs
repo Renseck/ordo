@@ -114,3 +114,21 @@ fn doctor_reports_the_override_and_changes_nothing() {
     assert_eq!(v["project"], "example");
     assert!(!f.project_state().exists());
 }
+
+#[test]
+fn wait_until_released_exits_with_the_run_s_outcome_once_released() {
+    let f = Fixture::new("releasedcode");
+    let failing = BLOCK.replace(r#""eq":"7""#, r#""eq":"8""#);
+    let id = submit(&f, &failing);
+    assert_eq!(approve(&f, &id), 1);
+    let waited = f.run(&["wait", &id, "--json"], "");
+    assert_eq!(code(&waited), 1);
+    let pending = f.run(&["wait", &id, "--until", "released", "--timeout", "1s"], "");
+    assert_eq!(code(&pending), 6);
+    let run = json(&waited)["run"].as_str().unwrap_or_default().to_owned();
+    let mut pty = f.pty(&["release", &run]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert_eq!(code(&f.run(&["wait", &id, "--until", "released"], "")), 1);
+}

@@ -444,13 +444,10 @@ fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fa
             };
             let mut note = None;
             let mut exit = None;
-            if s.ended {
-                if !until_released {
-                    exit = Some(exit_for(s.state, s.outcome.as_deref()));
-                } else if s.released || !s.release_required {
-                    exit = Some(Exit::Ok);
-                }
-            } else {
+            // --until released: once released, the run's own outcome code, as without it.
+            if s.ended && (!until_released || s.released || !s.release_required) {
+                exit = Some(exit_for(s.state, s.outcome.as_deref(), s.reason.as_deref()));
+            } else if !s.ended {
                 match console_free {
                     None => note = Some("operator client status unknown"),
                     Some(true) => {

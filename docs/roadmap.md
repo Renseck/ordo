@@ -45,6 +45,8 @@ is executed; until then the Linux side of P0 is open.
 | O10 | First-consumer adoption, in that project: its adoption conflicts, missing recipes, the self-hosted runner decision. | open |
 | O11 | Phase split P0-P5. | settled: spec section 19 |
 | O12 | A liveness signal for readers that cannot probe locks (D15), e.g. a console heartbeat file read as history to report the status, never as authority; replaces "operator client status unknown". Not in v1. | open |
+| O13 | Busy locks name the holder. P0 shows only the lock name ("lock <name> is held by another run"); P2 derives the holding run from the journals' `lock-acquired` events. | accepted for P0, P2 |
+| O14 | `ordo check` (executor verification). Never runs in P0, so every executor shows as unverified in the approval view; it moves to P1 with the definitions policy. | accepted for P0, P1 |
 
 ## VERIFY
 

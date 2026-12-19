@@ -697,7 +697,8 @@ git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The trac
 - A repo with a split index (`core.splitIndex` true at an applying level, or a `link` extension in the index) is
   refused with reason `dirty-check-failed` until a VERIFY covers it.
 - A dirty check that fails for any reason (copy error, a torn or corrupt copy, a git error, a missing filter driver)
-  never reads as clean: it refuses (exit 11) with reason `dirty-check-failed`, and git's message goes into the
+  never reads as clean: it refuses (exit 11; the run ends `rejected` with reason `policy-dirty-check-failed`), and
+  git's message goes into the
   record (`trees[].error`).
 
 ## 10. Gates
@@ -863,6 +864,11 @@ journal event carrying the full hash. Execution uses the in-memory document; not
 Before the first step (and for a run that waited: at its actual start), ordo re-checks HEAD and dirty status of
 every execution tree involved; any change from the approval refuses the run (`failed`, reason `tree-changed`).
 
+A block the policy refuses when it is taken, before approval, ends `rejected` with reason `policy-<kind>`:
+`policy-dirty`, `policy-forbid`, `policy-filter` (a filter driver not in `allowed_filters`) or
+`policy-dirty-check-failed`; `approve` and `wait` exit 11 for it. A block that is invalid when taken (the config
+changed since submit) ends `rejected` with reason `invalid`, exit 10.
+
 ### 11.2 Locks and blackout
 
 - Resources of a step: the pipeline's `locks`, the step's `locks`, the executor's `locks`.
@@ -989,9 +995,11 @@ No step runs automatically. There is no resume in v1.
 }
 ```
 
-- `release_required` (run), `rc_expected` (step), `reason` (step and gate: a stable kebab-case code of why it failed,
-  e.g. `rc`, `gate`, `timeout`, `missing`, `duplicate`, `unresolved-reference`) and `trees[].error` (git's message
-  when a dirty check failed) are part of record_schema 1 (D19, D16).
+- `release_required` (run), `rc_expected` (step), `reason` (run, step and gate: a stable kebab-case code of why it
+  ended or failed, e.g. run `declined`, `invalid`, `policy-dirty`, `policy-forbid`, `policy-filter`,
+  `policy-dirty-check-failed`, `tree-changed`; step `rc`, `gate`, `timeout`, `value-has-cr`, `value-has-nul`; gate
+  `missing`, `duplicate`, `unresolved-reference`) and `trees[].error` (git's message when a dirty check failed) are
+  part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
 - Nothing on disk is truncated.
@@ -1058,7 +1066,7 @@ section 9.2).
 
 | Code | Meaning |
 |---|---|
-| 0 | done; `wait`/`approve`: run succeeded (or released, with `--until released`) |
+| 0 | done; `wait`/`approve`: run succeeded |
 | 1 | `wait`/`approve`: run failed |
 | 2 | usage error |
 | 3 | `wait`/`approve`: run cancelled |
@@ -1066,8 +1074,8 @@ section 9.2).
 | 5 | `wait`/`approve`: rejected (the human declined) or withdrawn |
 | 6 | `wait`: timeout before the condition held |
 | 8 | output withheld (not released) |
-| 10 | invalid definition, config or submission |
-| 11 | policy refusal (ref, dirty, forbid, git filter) |
+| 10 | invalid definition, config or submission; `wait`/`approve`: the block was invalid when taken |
+| 11 | policy refusal (ref, dirty, forbid, git filter); `wait`/`approve`: the policy refused the block when it was taken |
 | 12 | not found |
 | 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without `state_dir`, collision, second operator client) |
 | 14 | operator command refused in an agent context |
@@ -1080,7 +1088,8 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 ### 13.4 wait
 
 - `--until terminal` (default): returns when the run is terminal. `--until released`: returns when the record is
-  released (a terminal run that is never released keeps it waiting).
+  released (a terminal run that is never released keeps it waiting). Either way it exits with the run's outcome code
+  (0, 1, 3, 4, 5, 10, 11).
 - `--timeout`: duration; exit 6 when it expires. Without it, waits until the condition holds.
 - Polls `events.jsonl` (and the queue entry before a run exists) every 500 ms.
 - JSON: `{ "schema": 1, "id", "run", "state", "outcome", "failed_gates": [names], "released", "next": "start|approve
