@@ -66,12 +66,18 @@ Decisions:
   elsewhere (e.g. in WSL) must point at it explicitly, by config or environment, or refuses to submit; it never
   silently uses a local, empty queue. The path translation is through `/mnt/<drive>/...`; locking semantics across the
   9P/drvfs boundary are (I) (V3).
+- An ordo pointed at a state dir it cannot write runs read-only: `pipelines`, `executors`, `status`, `runs`, `show`,
+  `log` and `wait` work; `submit` and `withdraw` are refused with exit 13 and a message naming the read-only state
+  dir. `ordo doctor` reports the mode. The first consumer mounts the Windows drive read-only inside WSL (its CI
+  security rule), so a WSL-side ordo there can read the Windows-owned state dir but not write a submission; in that
+  project the agent submits from the Windows side.
 - Writes are atomic (temp file, then rename). The append-only journal (`events.jsonl`) is the source of truth for a run
   while it runs.
 - Locks use `std::fs::File::lock`, stabilised in Rust 1.89; on Windows it uses `LockFileEx`, mandatory range locks
   (the spec cites both; V20). Lock files are separate from data files, so a held lock never blocks a reader. The OS
   releases a lock when its process dies, which makes a crash detectable: a run with no end event whose lock is free.
-- Interrupted runs are detected at console start and handled as in section 6; nothing runs automatically.
+- Interrupted runs are detected at console start and handled as in section 6: sensitive artifacts are deleted
+  automatically; no step runs automatically.
 - Closing the console while a run is active is refused; the human cancels the run first (kill-tree, run marked
   cancelled, cleanup steps offered). Kill-on-close stays, so a console crash still kills the children; that run is
   then marked interrupted.
@@ -224,7 +230,11 @@ Decisions:
     executor = "wsl"
     file = ".ordo/scripts/tf-plan.sh"
     produces = [{ name = "plan", path = "plan.bin", sensitive = true }]
-    gates = [{ parser = "terraform-plan", artifact = "plan", expect = { destroy = 0 } }]
+      [[stages.steps.parsers]]
+      parser = "terraform-plan"
+      artifact = "plan"
+      script = '''terraform show -json "$ORDO_ARTIFACT_PLAN"'''
+      gates = [{ name = "tf.destroy", int = { eq = 0 } }]
 
   [[stages]]
   id = "approve"
@@ -239,7 +249,7 @@ Decisions:
     executor = "wsl"
     file = ".ordo/scripts/tf-apply.sh"
     consumes = ["plan"]
-    gates = [{ contract = "applied", expect = "1" }]
+    gates = [{ name = "applied", eq = "1" }]
   ```
 
 Rejected:
@@ -808,7 +818,7 @@ Each item is (I) until a test or probe settles it; no spec text, plan step or te
 |---|---|---|
 | V1 | What ConPTY does to the output of an `ssh.exe -t` session | 2 |
 | V2 | ConPTY wrapping of long gate lines at a very wide column count | 4 |
-| V3 | `File::lock` semantics across the WSL/Windows boundary (9P/drvfs) on the state dir | 2 |
+| V3 | `File::lock` semantics across the WSL/Windows boundary (9P/drvfs) on the state dir, including lock probing (is `console.lock` free?) through a read-only drvfs mount | 2 |
 | V4 | Reading and hashing artifacts through `\\wsl.localhost\<distro>\...` | 3 |
 | V5 | tty file hand-off for remote steps (script copied first, or a separate fd) with `ssh.exe -t` | 3 |
 | V6 | File hand-off for the WSL executor: placing the script in the distro's namespace | 8 |
