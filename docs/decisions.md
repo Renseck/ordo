@@ -226,3 +226,103 @@ Rejected:
 - Storybloq for tracking: its session ceremony pays off where tickets track live state; here the state is the code and
   the spec.
 - A glibc Linux build: version mismatch across distros.
+
+## D14 WSL detection (V22)
+
+Decision: ordo runs inside WSL when it is Linux and `WSL_DISTRO_NAME` is set, or `/proc/sys/kernel/osrelease`
+contains `microsoft` (case-insensitive). Amends S4.1.
+
+Rationale: V22 found no `WSLInterop*` entry under `/proc/sys/fs/binfmt_misc` in two distros, one with interop
+disabled and one with it enabled; `WSL_DISTRO_NAME` is unset under `env -i`; `osrelease` read
+`6.6.87.2-microsoft-standard-WSL2` in both, also under `env -i`.
+
+Rejected:
+
+- `/proc/sys/fs/binfmt_misc/WSLInterop`: absent in both distros tested, with interop on and off.
+
+## D15 Locks do not cross 9P/drvfs (V3)
+
+Decision: a lock held on one side of the WSL/Windows boundary is neither seen nor excluded on the other. A Linux ordo
+inside WSL whose state dir is not `"local"` treats `console.lock` and resource-lock state as unknown ("operator
+client status unknown", never "operator client died") and refuses operator commands with exit 13. Amends S4.4 and
+S13.4. A liveness signal for such readers is open point O12.
+
+Rationale: V3: with `File::lock` held on Windows, `flock -n` (shared and exclusive) through `/mnt/c` succeeded from a
+distro mounting `C:` read-only and from one mounting it read-write; with `flock` held in WSL, Windows `try_lock`
+succeeded.
+
+Rejected:
+
+- Trusting lock probes across the boundary: they always report free, so `wait` would report a dead console falsely.
+
+## D16 Dirty check on a private copy of the index (V26)
+
+Decision: the tracked-file dirty check runs `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=all HEAD
+--` with the hardening flags and `GIT_INDEX_FILE` pointing at a copy of the repo's index in the project's `tmp/`. The
+copy is deleted on every exit path. A split-index repo (`core.splitIndex`, or a `link` extension in the index) is
+refused with reason `dirty-check-failed` until a VERIFY covers it. A check that fails for any reason (copy error,
+torn or corrupt copy, git error, missing filter driver) never reads as clean: it refuses (exit 11) with reason
+`dirty-check-failed` and git's message in the record (`trees[].error`). Amends S9.6.
+
+Rationale: V26: `git diff HEAD` rewrote `.git/index` after a touch (git 2.52.0.windows.1 and 2.43.0, also with
+`GIT_OPTIONAL_LOCKS=0`); on the private copy it agreed with `git status --porcelain` (clean, touched, modified,
+deleted, chmod, untracked; `core.autocrlf` from system, false and true; WSL) and the repo's index hash was unchanged.
+
+Rejected:
+
+- `git diff HEAD` on the repo's own index: writes the index.
+- `git diff-index HEAD`: does not write, but reports touched files as dirty.
+
+## D17 Network access for builds
+
+Decision: during implementation, network access is allowed for exactly two things: rustup (the pinned toolchain, its
+components and targets) and crates.io for dependencies with a D9 line. `Cargo.lock` is committed; after the first
+resolve every build and test runs with `--locked`. A new crate still needs its D9 line first. portable-pty, proptest
+and jiff with its tz database are in.
+
+Rationale: a reproducible dependency set; no download outside the two sources.
+
+Rejected:
+
+- Offline only from the local cache: portable-pty and proptest were not cached, and jiff's tz-db crate was missing.
+- Hand-declared ConPTY instead of portable-pty: more unsafe of our own for no gain.
+
+## D18 Toolchain pin
+
+Decision: `rust-toolchain.toml` pins channel `1.100.1` exactly, with components rustfmt and clippy and targets
+`x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl`. MSRV stays `rust-version = "1.89"` in the workspace
+manifest. Toolchain bumps are deliberate commits.
+
+Rationale: the same compiler and lints for every task gate; a bump shows in history.
+
+Rejected:
+
+- `channel = "stable"`: the toolchain changes under the code without a commit.
+
+## D19 Record fields
+
+Decision: record_schema 1 carries `release_required` (run), `rc_expected` and `reason` (step), and `reason` (gate);
+reasons are stable kebab-case codes. Amends S12.3.
+
+Rationale: `show` renders expected rc and why a step or gate failed without re-deriving it; `wait` and the agent
+read the release requirement from the record.
+
+Rejected:
+
+- Deriving them at render time: the project config may have changed since the run.
+
+## D20 Modules with unsafe code (hard rule 11)
+
+Decision: `unsafe` is allowed only in these modules, each with its reason:
+
+- `ordo-exec::kill` (copied from planrun with a provenance header): job objects with `KILL_ON_JOB_CLOSE`, the process
+  handle wait and the console control handler on Windows; `setsid`, `prctl`, `waitid`, `kill`, `signal` and `raise`
+  on Unix, declared by hand. The process tree cannot be killed reliably without them.
+
+portable-pty's own `unsafe` (ConPTY and Unix PTY calls) belongs to that dependency, not to ordo, and is covered by its
+D9 line. The workspace denies `unsafe_code`; the listed module allows it with `#![allow(unsafe_code)]` and a `SAFETY`
+comment on every block.
+
+Rejected:
+
+- `windows-sys`/`libc` bindings for the same calls: the copied module already declares the few it needs.

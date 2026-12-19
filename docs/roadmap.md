@@ -17,6 +17,11 @@ and a handover in `docs/handovers/`.
 | P4 | Claude Code integration: `claude` subcommands, plugin files, vendored kit, drift guards, install scripts, evals e1-e8, doctor's Claude Code checks | `Invoke-Kit.ps1 audit -Run` passes; evals pass 3 consecutive runs | open |
 | P5 | release workflow (Windows msvc, Linux musl, `SHA256SUMS`, schemas), mise install test from a pre-release tag (V16), `docs/cli.md` final | a pre-release installs through mise at the first consumer's pinned version | open |
 
+## Linux tests
+
+Local Linux tests run in the Debian WSL distro with a user-level rustup (`~/.cargo`, `~/.rustup`; no apt, no sudo).
+CI on ubuntu-latest repeats them once the plan lands on main.
+
 ## Open points
 
 | # | Point | Status |
@@ -32,6 +37,7 @@ and a handover in `docs/handovers/`.
 | O9 | GitHub issues if adopter bugs pile up. | open |
 | O10 | First-consumer adoption, in that project: its adoption conflicts, missing recipes, the self-hosted runner decision. | open |
 | O11 | Phase split P0-P5. | settled: spec section 19 |
+| O12 | A liveness signal for readers that cannot probe locks (D15), e.g. a console heartbeat file read as history to report the status, never as authority; replaces "operator client status unknown". Not in v1. | open |
 
 ## VERIFY
 
@@ -41,15 +47,15 @@ An item is (I) until a test or probe settles it; no spec text, plan step or test
 |---|---|---|---|
 | V1 | ConPTY rendering of `ssh.exe -t` output | 9.2 | open |
 | V2 | ConPTY wrapping at 32767 columns | 9.2 | open |
-| V3 | `File::lock` across 9P/drvfs, including probing `console.lock` through a read-only mount | 4.4 | open |
+| V3 | `File::lock` across 9P/drvfs, including probing `console.lock` through a read-only mount | 4.4 | settled, contradicts the spec, amended by D15 (2026-12-19): Windows `File::lock` held, `flock -n` shared and exclusive through `/mnt/c` succeeded from a distro mounting `C:` read-only and one mounting it read-write; `flock` held in WSL, Windows `try_lock` returned Ok |
 | V4 | reading, hashing and deleting artifacts through `\\wsl.localhost\<distro>\...` | 11.8 | open |
 | V5 | tty file hand-off to a remote side with `ssh.exe -t` | 6.3 | open |
-| V6 | hand-off files written through a console path into a WSL distro | 8.4 | open |
+| V6 | hand-off files written through a console path into a WSL distro | 8.4 | settled (2026-12-19): file written through `\\wsl.localhost\<distro>\tmp\...` from pwsh, re-read sha256 equal, WSL `sha256sum` identical, executed by bash, owned by the distro user, removed; holds with interop disabled |
 | V7 | `terraform show -json` top-level fields at the pinned `format_version` | 10.7 | open |
 | V8 | `terraform apply` summary forms at the pinned version | 10.7 | open |
 | V9 | Ansible recap and `changed_tasks` output at the pinned version | 10.7 | open |
 | V10 | Claude Code sandbox on native Windows | 14.3 | open |
-| V11 | `isatty` under the Claude Code Bash tool on Windows | 13.1 | open |
+| V11 | `isatty` under the Claude Code Bash tool on Windows | 13.1 | settled (2026-12-19): under the Claude Code Bash tool on Windows, `IsTerminal` is false for stdin, stdout and stderr; `CLAUDECODE=1` |
 | V12 | Claude Code woken while idle by a background command's exit | 13.5 | open |
 | V13 | Bash tool timeout cap | 13.5 | open |
 | V14 | plugin-shipped `permissions.deny` | 15 | open |
@@ -58,10 +64,10 @@ An item is (I) until a test or probe settles it; no spec text, plan step or test
 | V17 | git config keys a dirty check can act on, at the git version used | 9.6 | open |
 | V18 | tool-manager tools through a WSL executor's `init` (adoption side) | 6.3 | open |
 | V19 | check-jsonschema reading TOML at the consumer's pinned version | 6 | open |
-| V20 | `File::lock` stabilisation (1.89) and Windows semantics, cited | 4.4 | settled: std source `library/std/src/fs.rs` at rustc 1.100.1 (`#[stable(since = "1.89.0")]`, `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK` on Windows, `flock` on Unix); Microsoft Learn LockFileEx page cited in D4 |
-| V21 | Terraform documentation on sensitive values in plan files and `show -json`, cited | 10.7 | open: citation pending (D11) |
-| V22 | WSL detection signals (`WSL_DISTRO_NAME`, `WSLInterop`) with interop disabled | 4.1 | open |
-| V23 | PowerShell treats U+2018-U+201B as single quotes in single-quoted strings | 8.2 | open |
-| V24 | `wsl.exe -e` argv passing without shell re-parse, and `--cd` | 6.3 | open |
+| V20 | `File::lock` stabilisation (1.89) and Windows semantics, cited | 4.4 | settled: std source `library/std/src/fs.rs` at rustc 1.100.1 (`#[stable(since = "1.89.0")]`, `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK` on Windows, `flock` on Unix); Microsoft Learn LockFileEx page cited in D4; Windows `try_lock` against a held lock returned `WouldBlock` |
+| V21 | Terraform documentation on sensitive values in plan files and `show -json`, cited | 10.7 | pending: citation not yet taken (D11) |
+| V22 | WSL detection signals (`WSL_DISTRO_NAME`, `WSLInterop`) with interop disabled | 4.1 | settled, contradicts the spec, amended by D14 (2026-12-19): no `WSLInterop*` under `/proc/sys/fs/binfmt_misc` in two distros (interop disabled and enabled); `WSL_DISTRO_NAME` unset under `env -i`; `/proc/sys/kernel/osrelease` = `6.6.87.2-microsoft-standard-WSL2` in both, also under `env -i` |
+| V23 | PowerShell treats U+2018-U+201B as single quotes in single-quoted strings | 8.2 | settled (2026-12-19): doubling each of U+0027, U+2018, U+2019, U+201A, U+201B inside a single-quoted string round-trips in pwsh 7.6.11 and Windows PowerShell 5.1; each undoubled is a parse error |
+| V24 | `wsl.exe -e` argv passing without shell re-parse, and `--cd` | 6.3 | settled (2026-12-19): `wsl.exe -d <distro> --cd /tmp -e /usr/bin/printf "[%s]\n" <args>` from a Rust `Command` returned 11 arguments byte-exact (spaces, `$HOME`, quotes, `;`, backticks, `*`, tab, backslashes, non-ASCII, empty); `--cd /usr/share` gave `pwd` = `/usr/share` |
 | V25 | jiff's bundled tz database on Windows | 11.2 | open |
-| V26 | dirty check agrees with `git status --porcelain` on Windows (`core.autocrlf` true and false), in WSL, and with an LFS-tracked file; no index write (index mtime and hash unchanged) | 9.6 | open |
+| V26 | dirty check agrees with `git status --porcelain` on Windows (`core.autocrlf` true and false), in WSL, and with an LFS-tracked file; no index write (index mtime and hash unchanged) | 9.6 | settled, contradicts the spec, amended by D16 (2026-12-19): `git diff --quiet ... HEAD --` agreed with `git status --porcelain` (clean, touched, modified, untracked; autocrlf system/false/true; LFS repo) but rewrote `.git/index` after a touch (git 2.52.0.windows.1, git 2.43.0 in WSL; also with `GIT_OPTIONAL_LOCKS=0`); settled method, the private index copy (`GIT_INDEX_FILE`): agreement on clean, touched, modified, deleted, chmod (Windows) and clean, touched, modified, untracked (WSL), repo index hash unchanged. Git for Windows defines `filter.lfs.*` at system level |

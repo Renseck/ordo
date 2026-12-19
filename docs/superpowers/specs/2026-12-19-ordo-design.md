@@ -109,9 +109,9 @@ The state dir root is resolved in this order:
    This is the durable WSL pointer: an ordo inside WSL that talks to a Windows console sets
    `state_dir = "/mnt/<drive>/Users/<user>/AppData/Local/ordo"`.
 3. OS default: `%LOCALAPPDATA%\ordo` on Windows; `$XDG_STATE_HOME/ordo` on Linux (default `~/.local/state/ordo`).
-   Exception: on Linux inside WSL (detected by `WSL_DISTRO_NAME` being set or `/proc/sys/fs/binfmt_misc/WSLInterop`
-   existing (I) (V22)) with no `state_dir` in the user config, every command that needs the state dir refuses with
-   exit 13: `ordo in WSL needs state_dir in <config path>: the Windows state dir under /mnt/<drive>/..., or "local"`.
+   Exception: on Linux inside WSL (detected by `WSL_DISTRO_NAME` being set or `/proc/sys/kernel/osrelease`
+   containing `microsoft`, case-insensitive (V22, D14)) with no `state_dir` in the user config, every command that
+   needs the state dir refuses with exit 13: `ordo in WSL needs state_dir in <config path>: the Windows state dir under /mnt/<drive>/..., or "local"`.
    ordo never silently uses an empty local queue.
 
 Below the root: `projects/<project-id>/`. ordo creates directories it needs on first write.
@@ -152,16 +152,18 @@ projects/<project-id>/
 ### 4.4 Locks
 
 - `std::fs::File::lock` / `try_lock` (exclusive) and `lock_shared`, stabilised in Rust 1.89; on Windows implemented
-  with `LockFileEx`, mandatory byte-range locks (cite both in docs/decisions.md) (I) (V20).
+  with `LockFileEx`, mandatory byte-range locks (cited in docs/decisions.md D4) (V20).
 - Lock files are separate from data files and are never read for content, so a held lock never blocks a reader.
 - `console.lock`: held exclusively by an operator client for its whole life. A second operator client for the same
   project refuses with exit 13.
 - `locks/<resource>.lock`: held by the operator client for a run's resources (section 11.2).
 - The OS releases locks when the holder dies. "Run has no end event and `console.lock` is free" therefore means the
   operator client died.
-- Across WSL and Windows (9P/drvfs), lock semantics, including probing whether `console.lock` is free through a
-  read-only mount, are (I) (V3). Until V3 is settled, a reader that cannot determine the lock state treats the
-  operator client's status as unknown (section 13.4).
+- Locks do not cross the WSL/Windows boundary (9P/drvfs) in either direction (V3, D15): a lock held on one side is
+  neither seen nor excluded on the other, through a read-only or a read-write mount. A Linux ordo inside WSL whose
+  state dir is not `"local"` therefore treats the state of `console.lock` and of every resource lock as unknown
+  (section 13.4: "operator client status unknown"), and refuses operator commands with exit 13, because its
+  `console.lock` cannot exclude an operator client on Windows. A liveness signal for such readers is open point O12.
 
 ## 5. User config
 
@@ -248,7 +250,7 @@ Rules:
 - `argv_prefix` turns a fixed argv into a command in the executor's namespace. It is used only for `check`,
   `hash_command` and the git module; parsers run as scripts through the executor (section 10.7). Native Windows or
   Linux executors leave it empty. A WSL executor uses e.g. `["wsl.exe", "-d", "<distro>", "--cd", "{workdir}", "-e"]`;
-  whether `wsl.exe -e` passes argv without re-parsing by a shell, and `--cd` works as used, is (I) (V24). A remote
+  whether `wsl.exe -e` passes argv without re-parsing by a shell, and `--cd` works as used, holds (V24). A remote
   executor has no `argv_prefix` and therefore no `workdir`, `check` or `hash_command`.
 - `check` and `hash_command` run without the preamble and without `init`: they must use absolute paths or system
   tools, never tools a tool manager provides.
@@ -338,8 +340,9 @@ directory is the definitions tree. ordo never writes under `.ordo/`.
 Unique ids (executors, pipelines, stages, steps within a pipeline); every referenced executor, resource pattern,
 artifact and input exists; lock names (after display templating) match `resources.allowed`; every regex compiles;
 `tty` steps use file hand-off executors; artifact steps, and parsers that name an artifact, use executors with
-`[artifacts]`; lock and obligation names are valid after display templating (section 11.7); contract gate names do not use a reserved parser prefix (`ansible.`, `tf.`, `tf_apply.`); every
-run step has at least one gate or a `no_gates` reason; forbid patterns do not match any script (pipelines at load,
+`[artifacts]`; lock and obligation names are valid after display templating (section 11.7); contract gate names do
+not use a reserved parser prefix (`ansible.`, `tf.`, `tf_apply.`); every run step has at least one gate or a
+`no_gates` reason; forbid patterns do not match any script (pipelines at load,
 blocks at submit); multi-choice values contain no whitespace (checked when choices are discovered); `::set` variable
 names do not collide after mangling (section 8.2).
 
@@ -521,7 +524,7 @@ dialect, never spliced into the script. Each step's final step text is recorded 
   `<STEP>` likewise for the step id. Two names that mangle to the same identifier are a load error.
 - bash and sh: `export NAME='<value>'`, each `'` in the value written as `'\''`.
 - pwsh: `$env:NAME = '<value>'`, each of `'` U+2018 U+2019 U+201A U+201B doubled, because PowerShell treats all five
-  as single quotes (I) (V23).
+  as single quotes (V23).
 - Values are Unicode strings; NUL is rejected (exit 10 at submit or load; a `::set` value with NUL fails its step).
   Newlines and CR are allowed inside the quotes.
 - Property tests for each dialect: an arbitrary non-NUL string, quoted and evaluated by the real shell, prints back
@@ -552,7 +555,8 @@ line with `[Console]::Out.WriteLine`. The exact helper text is part of the pream
   and compares its sha256 with the in-memory copy before spawning (a mismatch fails the step, nothing spawned), passes
   `<dir>/<run-id>/<step-n><ext>` as `{script}`, and removes the file and directory on every exit path, including at
   crash recovery. The record states the hand-off and the file's hash.
-- Writing and reading hand-off files through a console path into a WSL distro (`\\wsl.localhost\...`) is (I) (V6).
+- Writing and reading hand-off files through a console path into a WSL distro (`\\wsl.localhost\...`) works: the
+  file re-reads and hashes identically on both sides, runs, and is removable (V6).
 
 ## 9. Execution
 
@@ -620,12 +624,14 @@ Every git invocation by ordo goes through one function that builds the argv and 
   -c status.submoduleSummary=false --no-pager -C <workdir> <plumbing command> ...`;
 - environment: every inherited `GIT_*` variable is removed. Native executors: cleared, then the OS minimum, plus
   `GIT_CONFIG_GLOBAL=<an empty file ordo owns>`. Executor-namespace git (through `argv_prefix`):
-  `env -i PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null <git> ...`;
+  `env -i PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null <git> ...`. The only `GIT_*` variables ordo sets are
+  `GIT_CONFIG_GLOBAL` and, for the tracked-file check, `GIT_INDEX_FILE` (below);
 - config levels: **system and repository (local, worktree) config apply; global config does not**, by
   `GIT_CONFIG_GLOBAL`, not by relying on HOME (on Windows git derives a home from `USERPROFILE`). System config
   matters: Git for Windows sets `core.autocrlf` there;
 - commands: `rev-parse HEAD`, `cat-file blob <ref>:<path>`, `ls-tree -r <ref> .ordo`,
-  `diff --quiet --no-ext-diff --no-textconv --ignore-submodules=all HEAD --` (dirty, tracked),
+  `diff --quiet --no-ext-diff --no-textconv --ignore-submodules=all HEAD --` on a private copy of the index (dirty,
+  tracked),
   `ls-files --others --exclude-standard -z` (dirty, untracked), `config --show-origin --show-scope --get-regexp
   '^filter\.'` at every level, and `check-attr -z filter --stdin` over tracked paths (filter detection);
 - the git module never invokes `status`, `update-index` or any command that writes the index or the working tree;
@@ -636,12 +642,12 @@ Dirty-check requirements:
 1. The check never writes to the consuming repo, the index included: no `update-index --refresh`, no `status` (which
    may rewrite the index), no lock files left behind.
 2. Stat-only differences (files touched but unchanged, stale stat information common when one tree is used from both
-   Windows and WSL) are not reported dirty: the check compares content for stat-dirty paths without writing the index
-   (`git diff --quiet --no-ext-diff HEAD --` with the hardening flags is the intended command) (I) (V26).
+   Windows and WSL) are not reported dirty: the check compares content for stat-dirty paths without writing the
+   repo's index, by running on a private copy of it (V26, D16).
 3. A clean tree reports clean under the repo's line-ending settings (`core.autocrlf` from system or repo config,
    `.gitattributes`).
 4. The check agrees with the user's own `git status --porcelain` on a clean and on a modified tree, given the config
-   levels above (I) (V26).
+   levels above (V26).
 5. Filter detection reads every config level that would apply to the user's own git, not only `--local`. For every
    filter driver referenced through `.gitattributes` by a tracked path:
    - defined at system or repo level and not listed in `policy.git.allowed_filters`: refuse (exit 11), naming it;
@@ -651,6 +657,18 @@ Dirty-check requirements:
    - listed in `allowed_filters`: the check runs it; the record lists the filters that ran.
 6. Which further config keys a dirty check can act on at the git version used is settled by V17; until then the list
    above is the minimum (I) (V17).
+
+Private index copy (D16, V26). `git diff HEAD` refreshes stale stat information and rewrites the index (observed with
+git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The tracked-file check therefore runs with
+`GIT_INDEX_FILE` pointing at a copy of the repo's index (`rev-parse --git-path index`, copied into the project's
+`tmp/`); the refresh lands in the copy.
+
+- The copy is deleted on every exit path.
+- A repo with a split index (`core.splitIndex` true at an applying level, or a `link` extension in the index) is
+  refused with reason `dirty-check-failed` until a VERIFY covers it.
+- A dirty check that fails for any reason (copy error, a torn or corrupt copy, a git error, a missing filter driver)
+  never reads as clean: it refuses (exit 11) with reason `dirty-check-failed`, and git's message goes into the
+  record (`trees[].error`).
 
 ## 10. Gates
 
@@ -906,12 +924,14 @@ No step runs automatically. There is no resume in v1.
 {
   "record_schema": 1, "ordo_version": "0.1.0",
   "run": "r-...", "project": "example", "kind": "pipeline|block|probe", "title": "...", "state": "...",
-  "reason": null, "created": "...", "started": "...", "ended": "...", "duration_ms": 0,
+  "reason": null, "release_required": true,
+  "created": "...", "started": "...", "ended": "...", "duration_ms": 0,
   "definition": { "source": "ref|worktree|submission", "ref": "main", "commit": "...",
                   "blobs": { ".ordo/pipelines/x.toml": "<blob id>" }, "submission_sha256": null,
                   "submitted_by": "...", "context": "..." },
   "trees": [ { "executor": "wsl", "tree": "git|none", "workdir": "...", "head": "...", "dirty": false,
-               "dirty_ignore": [], "filters_ran": [], "global_config": false, "policy": "pass|flag|refuse" } ],
+               "dirty_ignore": [], "filters_ran": [], "global_config": false, "policy": "pass|flag|refuse",
+               "error": null } ],
   "approvals": [ { "what": "run|step:<id>|waiver:<step>/<gate>", "by": "<os user> (operator client, tty)",
                    "at": "...", "sha256": "...", "lints": [ { "severity": "warn", "message": "...", "line": 3 } ] } ],
   "inputs": { "stack": "network" },
@@ -920,10 +940,11 @@ No step runs automatically. There is no resume in v1.
     "n": 1, "stage": "plan", "id": "plan", "type": "run", "executor": "wsl",
     "handoff": "stdin|file", "handoff_sha256": null, "io": "pipe|conpty|unix-pty",
     "text": "<preamble + script, redacted>",
-    "started": "...", "ended": "...", "rc": 0, "killed": false, "outcome": "passed",
+    "started": "...", "ended": "...", "rc_expected": 0, "rc": 0, "killed": false, "outcome": "passed",
+    "reason": null,
     "locks": [], "normaliser": 1,
     "gates": [ { "name": "tf.destroy", "source": "parser:terraform-plan", "declared": { "int": { "eq": 0 } },
-                 "resolved": { "int": { "eq": 0 } }, "actual": "0", "result": "pass|fail|waived",
+                 "resolved": { "int": { "eq": 0 } }, "actual": "0", "result": "pass|fail|waived", "reason": null,
                  "line": null, "input_waived": false, "waiver": null } ],
     "parsed": { "tf.add": "1" }, "infos": [ { "name": "...", "value": "..." } ],
     "vars": [ { "name": "...", "value": "..." } ],
@@ -938,6 +959,9 @@ No step runs automatically. There is no resume in v1.
 }
 ```
 
+- `release_required` (run), `rc_expected` (step), `reason` (step and gate: a stable kebab-case code of why it failed,
+  e.g. `rc`, `gate`, `timeout`, `missing`, `duplicate`, `unresolved-reference`) and `trees[].error` (git's message
+  when a dirty check failed) are part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
 - Nothing on disk is truncated.
@@ -987,7 +1011,7 @@ obligations are kept.
 
 Every command carries `after_help = "Agent: <mode>"` (C4). Interactive commands refuse (exit 14) when stdin or stdout
 is not a TTY or `CLAUDECODE` is set; this is not enforcement (section 14.3). What `isatty` reports under the Claude
-Code Bash tool on Windows is (I) (V11).
+Code Bash tool on Windows: stdin, stdout and stderr all report not a terminal, and `CLAUDECODE=1` (V11).
 
 `ordo approve` (line mode, P0-P1): lists the queue, takes the chosen entry, shows the approval view, asks for the
 short hash, executes in that terminal (passthrough for tty steps), stops at approve steps and gate failures with
@@ -1032,7 +1056,9 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
   <step>|waiver <step>|release|none", "note" }`.
 - Run started, journal without end event, `console.lock` free: exit 4 with `note = "operator client not running;
   outcome recorded at next console start"`.
-- Lock state indeterminable (V3): `next` unchanged, `note = "operator client status unknown"`, keeps waiting.
+- Lock state indeterminable (a Linux ordo in WSL with a non-local state dir, section 4.4, D15): `next` unchanged,
+  `note = "operator client status unknown"`, keeps waiting; it never concludes from lock state that the operator
+  client died (no exit 4 on that ground).
 - Submission queued and no operator client: keeps waiting; one stderr line `ordo: no operator client running;
   waiting`.
 
@@ -1187,6 +1213,9 @@ Adoption conflicts and missing consumer recipes are listed in brainstorm section
 
 O1-O11 as in brainstorm section 11. O11 (phase split) is resolved by section 19.
 
+O12: a liveness signal for readers that cannot probe locks (section 4.4), e.g. a console heartbeat file read as
+history to report the status, never as authority; it would replace "operator client status unknown". Not in v1.
+
 ## 22. VERIFY list
 
 | # | Item | Section |
@@ -1216,7 +1245,10 @@ O1-O11 as in brainstorm section 11. O11 (phase split) is resolved by section 19.
 | V23 | PowerShell treats U+2018-U+201B as single quotes in single-quoted strings | 8.2 |
 | V24 | `wsl.exe -e` argv passing without shell re-parse, and `--cd` | 6.3 |
 | V25 | jiff's bundled tz database on Windows | 11.2 |
-| V26 | dirty check agrees with `git status --porcelain` on Windows (`core.autocrlf` true and false), in WSL, and with an LFS-tracked file; no index write (index mtime and hash unchanged) | 9.6 |
+| V26 | dirty check agrees with `git status --porcelain` on Windows (`core.autocrlf` true and false), in WSL, and with an LFS-tracked file; no index write (index mtime and hash unchanged); settled method: the private index copy (D16) | 9.6 |
+
+Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
+the original text and are amended by D15, D14 and D16; V6, V11, V20, V23 and V24 held as written.
 
 ## 23. Decisions to seed docs/decisions.md
 
