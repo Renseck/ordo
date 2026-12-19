@@ -116,6 +116,21 @@ pub enum LockError {
     },
 }
 
+/// The locks a step acquires itself (D48): its own and its executor's, sorted, without
+/// duplicates, minus the locks the run already holds (pipeline locks). Those are neither
+/// acquired again nor released after the step.
+pub fn own_locks(held: &[String], step: &[String], executor: &[String]) -> Vec<String> {
+    let mut own: Vec<String> = step
+        .iter()
+        .chain(executor)
+        .filter(|l| !held.contains(l))
+        .cloned()
+        .collect();
+    own.sort();
+    own.dedup();
+    own
+}
+
 /// A set of held resource locks; dropping it releases them.
 #[derive(Debug, Default)]
 pub struct HeldLocks {
@@ -199,6 +214,26 @@ mod tests {
         assert!(!console_lock_free(&dir).unwrap_or(true));
         drop(first);
         assert!(console_lock_free(&dir).unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_does_not_take_again_what_the_run_holds_d48() {
+        let dir = temp("reentry");
+        let run = vec!["host:main".to_owned()];
+        let held = acquire_all(&dir, &run).unwrap_or_else(|e| panic!("{e}"));
+        let step = vec!["host:main".to_owned(), "tfstate:net".to_owned()];
+        let exec = vec!["host:main".to_owned(), "tfstate:net".to_owned()];
+        let own = own_locks(&run, &step, &exec);
+        assert_eq!(own, ["tfstate:net"]);
+        let step_held = acquire_all(&dir, &own).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            matches!(acquire_all(&dir, &run), Err(LockError::Busy(_))),
+            "taking a held lock again in the same process is busy: that is why D48 skips it"
+        );
+        drop(step_held);
+        assert!(acquire_all(&dir, &own).is_ok());
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
