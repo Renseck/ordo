@@ -617,13 +617,14 @@ pub fn step_document(
             ),
             "infos" => json!(r.infos),
             "output" => {
-                let bytes = output(r.n).filter(|b| sha256_hex(b) == r.output.out.sha256);
-                let Some(bytes) = bytes else {
+                let stored = r.output.as_ref().map(|o| o.out.sha256.clone());
+                let bytes = output(r.n).filter(|b| Some(sha256_hex(b)) == stored);
+                let (Some(bytes), Some(sha256)) = (bytes, stored) else {
                     items.push(json!({ "item": item, "changed": OUTPUT_CHANGED }));
                     continue;
                 };
                 let normalised = ordo_exec::normalise::normalise(&bytes);
-                json!({ "text": normalised.lines.join("\n"), "sha256": r.output.out.sha256 })
+                json!({ "text": normalised.lines.join("\n"), "sha256": sha256 })
             }
             _ => Value::Null,
         };

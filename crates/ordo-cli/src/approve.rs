@@ -703,7 +703,7 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
         record.title,
         runs::state_name(record.state)
     );
-    for s in &record.steps {
+    for s in record.steps.iter().chain(&record.finally) {
         print_gates(s);
     }
     let mut term = Term::start();

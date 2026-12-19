@@ -381,17 +381,20 @@ pub struct StepRecord {
     /// The step type.
     #[serde(rename = "type")]
     pub step_type: StepType,
-    /// The executor.
-    pub executor: String,
-    /// The hand-off used.
-    pub handoff: Handoff,
+    /// The executor; absent when no process ran (approve steps, steps never spawned; D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
+    /// The hand-off used; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Handoff>,
     /// The sha256 of the hand-off file's bytes as written, byte order mark included (file
     /// hand-off).
     pub handoff_sha256: Option<String>,
     /// The hand-off file's encoding (file hand-off, D26).
     pub handoff_encoding: Option<crate::project::FileEncoding>,
-    /// The I/O mode.
-    pub io: Io,
+    /// The I/O mode; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io: Option<Io>,
     /// The step text, preamble plus script (redacted).
     pub text: String,
     /// When it started.
@@ -402,16 +405,18 @@ pub struct StepRecord {
     pub rc_expected: i32,
     /// The actual rc; `None` when killed or not run.
     pub rc: Option<i32>,
-    /// Whether ordo killed it.
-    pub killed: bool,
+    /// Whether ordo killed it; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed: Option<bool>,
     /// The outcome.
     pub outcome: Option<StepOutcome>,
     /// Why it failed, when it did: a stable code (`rc`, `gate`, `timeout`, `spawn`, ...).
     pub reason: Option<String>,
     /// The locks it held.
     pub locks: Vec<String>,
-    /// The normaliser version.
-    pub normaliser: u32,
+    /// The normaliser version; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normaliser: Option<u32>,
     /// The no-gates reason, when declared.
     pub no_gates: Option<String>,
     /// Gates.
@@ -426,12 +431,14 @@ pub struct StepRecord {
     pub warnings: Vec<Warning>,
     /// Redaction counts per rule.
     pub redactions: BTreeMap<String, u64>,
-    /// Replacement characters from lossy decoding.
-    pub lossy_chars: u64,
+    /// Replacement characters from lossy decoding; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lossy_chars: Option<u64>,
     /// Artifacts.
     pub artifacts: Vec<ArtifactRecord>,
-    /// The stored streams.
-    pub output: Outputs,
+    /// The stored streams; absent when no process ran (D72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Outputs>,
 }
 
 /// Obligations opened and closed by the run (P1).

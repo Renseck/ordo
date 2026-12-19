@@ -1035,8 +1035,11 @@
           ]
         },
         "executor": {
-          "description": "The executor.",
-          "type": "string"
+          "description": "The executor; absent when no process ran (approve steps, steps never spawned; D72).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "gates": {
           "description": "Gates.",
@@ -1046,8 +1049,15 @@
           }
         },
         "handoff": {
-          "description": "The hand-off used.",
-          "$ref": "#/$defs/Handoff"
+          "description": "The hand-off used; absent when no process ran (D72).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Handoff"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "handoff_encoding": {
           "description": "The hand-off file's encoding (file hand-off, D26).",
@@ -1079,12 +1089,22 @@
           }
         },
         "io": {
-          "description": "The I/O mode.",
-          "$ref": "#/$defs/Io"
+          "description": "The I/O mode; absent when no process ran (D72).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Io"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "killed": {
-          "description": "Whether ordo killed it.",
-          "type": "boolean"
+          "description": "Whether ordo killed it; absent when no process ran (D72).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "locks": {
           "description": "The locks it held.",
@@ -1094,8 +1114,11 @@
           }
         },
         "lossy_chars": {
-          "description": "Replacement characters from lossy decoding.",
-          "type": "integer",
+          "description": "Replacement characters from lossy decoding; absent when no process ran (D72).",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -1113,8 +1136,11 @@
           ]
         },
         "normaliser": {
-          "description": "The normaliser version.",
-          "type": "integer",
+          "description": "The normaliser version; absent when no process ran (D72).",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
@@ -1130,8 +1156,15 @@
           ]
         },
         "output": {
-          "description": "The stored streams.",
-          "$ref": "#/$defs/Outputs"
+          "description": "The stored streams; absent when no process ran (D72).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outputs"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "parsed": {
           "description": "Values parsers exposed.",
@@ -1211,23 +1244,16 @@
         "n",
         "id",
         "type",
-        "executor",
-        "handoff",
-        "io",
         "text",
         "rc_expected",
-        "killed",
         "locks",
-        "normaliser",
         "gates",
         "parsed",
         "infos",
         "vars",
         "warnings",
         "redactions",
-        "lossy_chars",
-        "artifacts",
-        "output"
+        "artifacts"
       ]
     },
     "StepType": {

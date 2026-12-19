@@ -176,6 +176,18 @@ fn a_pipeline_runs_with_an_approve_step_set_values_and_references() {
     let ids: Vec<&str> = steps.iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(ids, ["check", "ok", "real"]);
     assert_eq!(steps[1]["type"], "approve");
+    for k in [
+        "executor",
+        "handoff",
+        "io",
+        "killed",
+        "normaliser",
+        "lossy_chars",
+        "output",
+    ] {
+        assert!(steps[1].get(k).is_none(), "D72: {k} in an approve step");
+        assert!(steps[0].get(k).is_some(), "{k} missing in a step that ran");
+    }
     assert!(
         steps[2]["text"]
             .as_str()
@@ -274,6 +286,8 @@ fn finally_steps_are_skipped_when_no_run_step_was_spawned_d46() {
     assert_eq!(r["state"], "rejected");
     assert_eq!(r["finally"][0]["outcome"], "skipped");
     assert_eq!(r["finally"][0]["rc"], serde_json::Value::Null);
+    assert!(r["finally"][0].get("executor").is_none(), "D72");
+    assert!(r["finally"][0].get("output").is_none(), "D72");
 }
 
 const SECRET: &str = r#"schema = 1
@@ -682,4 +696,63 @@ fn validate_detects_what_it_reads_d53() {
     }
     let bad = start.replace("alpha", "gamma");
     assert_eq!(code(&f.run(&["validate", "-"], &bad)), 10);
+}
+
+#[test]
+fn before_release_a_pipeline_record_withholds_values_in_every_step() {
+    let f = Fixture::new("pwithhold");
+    with_pipelines(&f);
+    let mut pty = f.pty(&[
+        "start",
+        "flow",
+        "--input",
+        "count=3",
+        "--input",
+        "target=alpha",
+    ]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    let text = pty.expect("approve step ok: type");
+    pty.type_line(&last_hash(&text, "step document sha256: ")[..8]);
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    let run = record(&f)["run"].as_str().unwrap_or_default().to_owned();
+    let o = f.run(&["show", &run, "--json"], "");
+    assert_eq!(code(&o), 0, "{}", common::err(&o));
+    let v: serde_json::Value =
+        serde_json::from_str(&common::out(&o)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(v["released"], false);
+    for s in v["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(v["finally"].as_array().into_iter().flatten())
+    {
+        for k in ["text", "vars", "infos", "output"] {
+            assert!(s.get(k).is_none(), "{k} visible in {s}");
+        }
+        for g in s["gates"].as_array().into_iter().flatten() {
+            assert!(
+                g.get("actual").is_none() && g.get("resolved").is_none(),
+                "{g}"
+            );
+        }
+    }
+    assert!(!common::out(&o).contains("seven"), "{}", common::out(&o));
+    let o = f.run(&["show", &run], "");
+    let text = common::out(&o);
+    assert!(text.contains("step 4 cleanup (finally): passed"), "{text}");
+    assert!(
+        text.contains("step 2 ok (stage check): approve, passed"),
+        "{text}"
+    );
+    assert!(text.contains("output withheld until release"), "{text}");
+    assert_eq!(code(&f.run(&["log", &run, "--step", "4"], "")), 8);
+    let mut pty = f.pty(&["release", &run]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    let o = f.run(&["show", &run, "--json"], "");
+    assert!(common::out(&o).contains("seven"), "{}", common::out(&o));
+    let o = f.run(&["show", &run, "--output"], "");
+    assert!(common::out(&o).contains("cleanup"), "{}", common::out(&o));
 }

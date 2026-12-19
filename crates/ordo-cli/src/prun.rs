@@ -12,8 +12,8 @@ use ordo_engine::{Action, Cause, FinallyPlan, Input, Plan, Planned, Run};
 use ordo_exec::template::Fill;
 use ordo_gate::refs::{RunRefs, StepValues};
 use ordo_model::record::{
-    Approval, Definition, DefinitionSource, ExecutorRecord, GateResult, Io, ObligationsRecord,
-    RunKind, RunRecord, RunState, StepOutcome, StepRecord, StepType, Warning,
+    Approval, Definition, DefinitionSource, ExecutorRecord, GateResult, ObligationsRecord, RunKind,
+    RunRecord, RunState, StepOutcome, StepRecord, StepType, Warning,
 };
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
@@ -156,42 +156,32 @@ fn with_outcome(mut record: StepRecord, engine: &Run, i: usize) -> StepRecord {
 }
 
 /// A record for a step without a process: an approve step, or a step that never started.
-fn bare_step(p: &PStep, prepared: &PPrepared) -> StepRecord {
-    let (step_type, executor, handoff) = match &p.kind {
-        Kind::Approve(_) => (
-            StepType::Approve,
-            String::new(),
-            ordo_model::project::Handoff::Stdin,
-        ),
-        Kind::Run(r) => (
-            StepType::Run,
-            r.step.executor.clone(),
-            prepared
-                .executors
-                .get(&r.step.executor)
-                .map_or(ordo_model::project::Handoff::Stdin, |e| e.executor.handoff),
-        ),
+/// The process fields are absent (D72).
+fn bare_step(p: &PStep) -> StepRecord {
+    let step_type = match &p.kind {
+        Kind::Approve(_) => StepType::Approve,
+        Kind::Run(_) => StepType::Run,
     };
     StepRecord {
         n: p.n,
         stage: p.stage.clone(),
         id: p.id.clone(),
         step_type,
-        executor,
-        handoff,
+        executor: None,
+        handoff: None,
         handoff_sha256: None,
         handoff_encoding: None,
-        io: Io::Pipe,
+        io: None,
         text: p.run().map(|r| r.text.clone()).unwrap_or_default(),
         started: None,
         ended: None,
         rc_expected: p.run().map_or(0, |r| r.step.rc),
         rc: None,
-        killed: false,
+        killed: None,
         outcome: None,
         reason: None,
         locks: Vec::new(),
-        normaliser: ordo_exec::normalise::VERSION,
+        normaliser: None,
         no_gates: p.run().and_then(|r| r.step.no_gates.clone()),
         gates: Vec::new(),
         parsed: BTreeMap::new(),
@@ -199,9 +189,9 @@ fn bare_step(p: &PStep, prepared: &PPrepared) -> StepRecord {
         vars: Vec::new(),
         warnings: Vec::new(),
         redactions: BTreeMap::new(),
-        lossy_chars: 0,
+        lossy_chars: None,
         artifacts: Vec::new(),
-        output: Default::default(),
+        output: None,
     }
 }
 
@@ -417,7 +407,7 @@ impl<'a> Driver<'a> {
                 s.id
             )
         };
-        let mut record = bare_step(s, self.p);
+        let mut record = bare_step(s);
         record.started = Some(now());
         let answer = loop {
             match term.ask(&prompt) {
@@ -619,7 +609,7 @@ fn step_records(d: &Driver) -> (Vec<StepRecord>, Vec<StepRecord>) {
         let record = match (&d.done.ran[i], &d.done.approved[i]) {
             (Some(r), _) => r.record.clone(),
             (None, Some(a)) => a.clone(),
-            (None, None) if d.engine.outcome(i).is_some() => bare_step(s, d.p),
+            (None, None) if d.engine.outcome(i).is_some() => bare_step(s),
             (None, None) => continue,
         };
         let record = with_outcome(record, &d.engine, i);

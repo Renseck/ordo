@@ -169,15 +169,17 @@ impl Seen {
 fn failed_gates(record: Option<&RunRecord>) -> Vec<String> {
     record
         .into_iter()
-        .flat_map(|r| r.steps.iter())
+        .flat_map(|r| r.steps.iter().chain(&r.finally))
         .flat_map(|s| s.gates.iter())
         .filter(|g| g.result == ordo_model::record::GateResult::Fail)
         .map(|g| g.name.clone())
         .collect()
 }
 
-/// The record as the agent may see it: before release, without output summaries' hashes kept,
-/// actual values, parsed values, vars, infos and step texts' output removed.
+/// The record as the agent may see it: before release, without output summaries, actual
+/// values, parsed values, vars and infos, in main and finally steps. A pipeline step's text and
+/// its gates' resolved operands are withheld too: the text carries earlier steps' `::set` values
+/// (D28) and a resolved operand can carry an earlier gate's actual value (D39).
 fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
@@ -189,33 +191,89 @@ fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     if !withheld {
         return v;
     }
-    for step in v["steps"].as_array_mut().into_iter().flatten() {
-        let Some(s) = step.as_object_mut() else {
-            continue;
-        };
-        for k in [
-            "parsed",
-            "infos",
-            "vars",
-            "output",
-            "redactions",
-            "lossy_chars",
-        ] {
-            s.remove(k);
-        }
-        for gate in s
-            .get_mut("gates")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(g) = gate.as_object_mut() {
-                g.remove("actual");
-                g.remove("line");
-            }
+    let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
+    for list in ["steps", "finally"] {
+        for step in v[list].as_array_mut().into_iter().flatten() {
+            withhold_step(step, pipeline);
         }
     }
     v
+}
+
+fn withhold_step(step: &mut Value, pipeline: bool) {
+    let Some(s) = step.as_object_mut() else {
+        return;
+    };
+    for k in [
+        "parsed",
+        "infos",
+        "vars",
+        "output",
+        "redactions",
+        "lossy_chars",
+    ] {
+        s.remove(k);
+    }
+    if pipeline {
+        s.remove("text");
+    }
+    for gate in s
+        .get_mut("gates")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(g) = gate.as_object_mut() else {
+            continue;
+        };
+        g.remove("actual");
+        g.remove("line");
+        if pipeline {
+            g.remove("resolved");
+        }
+    }
+}
+
+/// Prints one step's status line, gate table, waivers, and (when released) infos and warnings.
+fn print_step(s: &ordo_model::record::StepRecord, finally: bool, withheld: bool) {
+    let outcome = s.outcome.map(|o| o.as_str()).unwrap_or("?");
+    let place = match (&s.stage, finally) {
+        (_, true) => " (finally)".to_owned(),
+        (Some(stage), false) => format!(" (stage {stage})"),
+        (None, false) => String::new(),
+    };
+    if s.step_type == ordo_model::record::StepType::Approve {
+        println!("step {} {}{place}: approve, {outcome}", s.n, s.id);
+        return;
+    }
+    let rc = s.rc.map_or_else(|| "-".into(), |r| r.to_string());
+    println!(
+        "step {} {}{place}: {outcome} rc {rc} (expected {})",
+        s.n, s.id, s.rc_expected
+    );
+    for g in &s.gates {
+        let expected = serde_json::to_value(&g.declared)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let actual = if withheld {
+            "(withheld)".into()
+        } else {
+            g.actual.clone().unwrap_or_else(|| "-".into())
+        };
+        println!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
+        if let Some(w) = &g.waiver {
+            println!("  waived by {} at {}: {}", w.by, w.at, w.note);
+        }
+    }
+    if withheld {
+        return;
+    }
+    for i in &s.infos {
+        println!("  info {} = {}", i.name, i.value);
+    }
+    for w in &s.warnings {
+        println!("  warning {}: {}", w.code, w.detail);
+    }
 }
 
 /// `ordo show <id> [--json] [--output]`.
@@ -287,40 +345,28 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     for a in &record.approvals {
         println!("approved {} by {} at {}", a.what, a.by, a.at);
     }
-    for s in &record.steps {
-        let outcome = s.outcome.map(|o| o.as_str()).unwrap_or("?");
-        let rc = s.rc.map_or_else(|| "-".into(), |r| r.to_string());
+    if let Some(commit) = &record.definition.commit {
         println!(
-            "step {} {}: {outcome} rc {rc} (expected {})",
-            s.n, s.id, s.rc_expected
+            "definitions: {} at {commit}",
+            record.definition.git_ref.as_deref().unwrap_or("?")
         );
-        for g in &s.gates {
-            let expected = serde_json::to_value(&g.declared)
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            let actual = if seen.withheld() {
-                "(withheld)".into()
-            } else {
-                g.actual.clone().unwrap_or_else(|| "-".into())
-            };
-            println!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
-        }
-        if seen.withheld() {
-            continue;
-        }
-        for i in &s.infos {
-            println!("  info {} = {}", i.name, i.value);
-        }
-        for w in &s.warnings {
-            println!("  warning {}: {}", w.code, w.detail);
-        }
+    }
+    for (name, value) in &record.inputs {
+        println!("input {name} = {value:?}");
+    }
+    for s in &record.steps {
+        print_step(s, false, seen.withheld());
+    }
+    for s in &record.finally {
+        print_step(s, true, seen.withheld());
     }
     if seen.withheld() {
         println!("output withheld until release");
         return Ok(Exit::Ok);
     }
     if output {
-        for s in &record.steps {
+        let runs = record.steps.iter().chain(&record.finally);
+        for s in runs.filter(|s| s.step_type == ordo_model::record::StepType::Run) {
             let raw = std::fs::read(
                 store
                     .run_dir(&run)
