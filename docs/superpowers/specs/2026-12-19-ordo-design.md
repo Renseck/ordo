@@ -1011,6 +1011,11 @@ No step runs automatically. There is no resume in v1.
   part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
+- Release is verified on every read: `show`, `log` and `wait` treat a record as released only when `release` is
+  present and the record, serialised exactly as `ordo release` hashes it (`release` null, the same serialiser),
+  hashes to `release.sha256`. A journal `released` event alone never releases. On a mismatch the record reads as
+  unreleased (withheld), stderr gets `ordo: release hash mismatch for <run>`, and JSON output carries
+  `"release_mismatch": true`.
 - Nothing on disk is truncated.
 
 ### 12.4 Rendering

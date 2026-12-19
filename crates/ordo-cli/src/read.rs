@@ -63,7 +63,10 @@ struct Seen {
     reason: Option<String>,
     outcome: Option<String>,
     ended: bool,
+    /// The record's release verifies (the journal alone never counts).
     released: bool,
+    /// The record carries a release whose hash no longer matches: read as unreleased.
+    release_mismatch: bool,
     release_required: bool,
     record: Option<RunRecord>,
     title: String,
@@ -86,7 +89,11 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         .and_then(|e| e.fields.get("release_required"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let released = events.iter().any(|e| e.ev == "released");
+    let check = record
+        .as_ref()
+        .map_or(runs::ReleaseCheck::Absent, runs::check_release);
+    let released = check == runs::ReleaseCheck::Verified;
+    let release_mismatch = check == runs::ReleaseCheck::Mismatch;
     if let Some(end) = runs::ended(&events) {
         let state = end
             .str_field("state")
@@ -98,6 +105,7 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             outcome: str_of(end, "outcome"),
             ended: true,
             released,
+            release_mismatch,
             release_required,
             record,
             title,
@@ -116,6 +124,7 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         outcome: None,
         ended: false,
         released,
+        release_mismatch,
         release_required,
         record,
         title,
@@ -124,7 +133,14 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
 
 impl Seen {
     fn withheld(&self) -> bool {
-        self.release_required && !self.released
+        (self.release_required || self.release_mismatch) && !self.released
+    }
+
+    /// Prints the mismatch warning on stderr, when there is one.
+    fn warn(&self, run: &str) {
+        if self.release_mismatch {
+            eprintln!("ordo: release hash mismatch for {run}");
+        }
     }
 }
 
@@ -140,10 +156,13 @@ fn failed_gates(record: Option<&RunRecord>) -> Vec<String> {
 
 /// The record as the agent may see it: before release, without output summaries' hashes kept,
 /// actual values, parsed values, vars, infos and step texts' output removed.
-fn visible(record: &RunRecord, withheld: bool) -> Value {
+fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         o.insert("released".into(), Value::Bool(!withheld));
+        if mismatch {
+            o.insert("release_mismatch".into(), Value::Bool(true));
+        }
     }
     if !withheld {
         return v;
@@ -206,6 +225,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         Target::Run { id, sub } => (id, sub),
     };
     let seen = seen(store, &run)?;
+    seen.warn(&run);
     if output && seen.withheld() {
         return Err(Fail::new(
             Exit::Withheld,
@@ -214,7 +234,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     }
     if as_json {
         let v = match &seen.record {
-            Some(r) => visible(r, seen.withheld()),
+            Some(r) => visible(r, seen.withheld(), seen.release_mismatch),
             None => {
                 json!({ "record_schema": 1, "run": run, "state": state_name(seen.state), "title": seen.title, "released": false })
             }
@@ -309,6 +329,7 @@ pub fn log(
         return Err(Fail::new(Exit::Withheld, "output withheld: no run yet"));
     };
     let seen = seen(store, &run)?;
+    seen.warn(&run);
     if seen.withheld() {
         return Err(Fail::new(
             Exit::Withheld,
@@ -461,7 +482,7 @@ fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fa
             }
             let json = json!({ "schema": 1, "id": sub.unwrap_or_else(|| run.clone()), "run": run,
                 "state": state_name(s.state), "outcome": s.outcome, "reason": s.reason, "failed_gates": failed,
-                "released": s.released, "next": next, "note": note });
+                "released": s.released, "release_mismatch": s.release_mismatch, "next": next, "note": note });
             Ok(Observed {
                 json,
                 exit,
@@ -497,11 +518,19 @@ pub fn wait(
     let state = ctx::state(&project, false)?;
     let started = Instant::now();
     let mut said = false;
+    let mut warned = false;
     loop {
         let o = observe(&state, id, until_released)?;
         if let Some(note) = o.note_once.filter(|_| !said) {
             eprintln!("ordo: {note}");
             said = true;
+        }
+        if o.json["release_mismatch"] == Value::Bool(true) && !warned {
+            eprintln!(
+                "ordo: release hash mismatch for {}",
+                o.json["run"].as_str().unwrap_or(id)
+            );
+            warned = true;
         }
         let expired = limit.is_some_and(|l| started.elapsed() >= l);
         let exit = o.exit.or(expired.then_some(Exit::Timeout));

@@ -11,6 +11,38 @@ use serde_json::Value;
 
 use crate::exit::Exit;
 
+/// The hash a release covers: sha256 over the record serialised as `release` writes it
+/// (`serde_json::to_vec_pretty`) with `release` set to null (spec 12.3).
+pub fn release_hash(record: &RunRecord) -> Result<String, serde_json::Error> {
+    let mut bare = record.clone();
+    bare.release = None;
+    let bytes = serde_json::to_vec_pretty(&bare)?;
+    Ok(ordo_exec::process::sha256_hex(&bytes))
+}
+
+/// What a record's release says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseCheck {
+    /// Not released: no `release` in the record.
+    Absent,
+    /// Released, and the record still hashes to `release.sha256`.
+    Verified,
+    /// `release` is present but the record no longer hashes to its sha256: read as unreleased.
+    Mismatch,
+}
+
+/// Checks a record's release. Only the record decides; a journal `released` event alone never
+/// releases anything.
+pub fn check_release(record: &RunRecord) -> ReleaseCheck {
+    let Some(release) = &record.release else {
+        return ReleaseCheck::Absent;
+    };
+    match release_hash(record) {
+        Ok(hash) if hash == release.sha256 => ReleaseCheck::Verified,
+        _ => ReleaseCheck::Mismatch,
+    }
+}
+
 /// The record format this binary writes.
 pub const RECORD_SCHEMA: u32 = 1;
 

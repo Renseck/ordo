@@ -1115,9 +1115,8 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
     if !term.yes("release the full record (output, gate values, infos) to the agent? [y/N] ") {
         return Ok(Exit::Ok);
     }
-    let bytes =
-        serde_json::to_vec_pretty(&record).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    let sha256 = sha256_hex(&bytes);
+    let sha256 =
+        runs::release_hash(&record).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
     let by = term::operator();
     record.release = Some(ordo_model::record::Release {
         by: by.clone(),

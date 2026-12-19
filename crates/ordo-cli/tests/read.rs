@@ -138,3 +138,84 @@ fn wait_until_released_exits_with_the_run_s_outcome_once_released() {
     assert_eq!(pty.wait(), 0, "{}", pty.text());
     assert_eq!(code(&f.run(&["wait", &id, "--until", "released"], "")), 1);
 }
+
+/// Approves `BLOCK` and returns (submission id, run id, run dir).
+fn approved_run(f: &Fixture) -> (String, String, std::path::PathBuf) {
+    let id = submit(f, BLOCK);
+    assert_eq!(approve(f, &id), 0);
+    let waited = f.run(&["wait", &id, "--json"], "");
+    let run = json(&waited)["run"].as_str().unwrap_or_default().to_owned();
+    let dir = f.project_state().join("runs").join(&run);
+    (id, run, dir)
+}
+
+fn release(f: &Fixture, run: &str) {
+    let mut pty = f.pty(&["release", run]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+}
+
+#[test]
+fn a_record_changed_after_release_reads_as_withheld_with_a_warning() {
+    let f = Fixture::new("tamper");
+    let (id, run, dir) = approved_run(&f);
+    release(&f, &run);
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert_eq!(json(&shown)["steps"][0]["gates"][0]["actual"], "7");
+    assert!(!err(&shown).contains("mismatch"), "{}", err(&shown));
+
+    let path = dir.join("record.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("\"actual\": \"7\"").count(), 1, "{text}");
+    std::fs::write(
+        &path,
+        text.replace("\"actual\": \"7\"", "\"actual\": \"9\""),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let warning = format!("ordo: release hash mismatch for {run}");
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert_eq!(code(&shown), 0);
+    assert!(err(&shown).contains(&warning), "{}", err(&shown));
+    let v = json(&shown);
+    assert_eq!(
+        (&v["released"], &v["release_mismatch"]),
+        (&false.into(), &true.into())
+    );
+    assert!(!out(&shown).contains("\"actual\""), "{}", out(&shown));
+    let log = f.run(&["log", &id], "");
+    assert_eq!(code(&log), 8);
+    assert!(err(&log).contains(&warning), "{}", err(&log));
+    let waited = f.run(
+        &[
+            "wait",
+            &id,
+            "--until",
+            "released",
+            "--timeout",
+            "1s",
+            "--json",
+        ],
+        "",
+    );
+    assert_eq!(code(&waited), 6);
+    assert!(err(&waited).contains(&warning), "{}", err(&waited));
+    assert_eq!(json(&waited)["release_mismatch"], true);
+}
+
+#[test]
+fn a_released_event_without_a_record_release_releases_nothing() {
+    let f = Fixture::new("forged");
+    let (id, _run, dir) = approved_run(&f);
+    let journal = dir.join("events.jsonl");
+    let mut text = std::fs::read_to_string(&journal).unwrap_or_else(|e| panic!("{e}"));
+    text.push_str("{\"t\":\"2026-12-19T00:00:00.000Z\",\"mono_ms\":1,\"ev\":\"released\",\"sha256\":\"00\",\"by\":\"x\"}\n");
+    std::fs::write(&journal, text).unwrap_or_else(|e| panic!("{e}"));
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert_eq!(json(&shown)["released"], false);
+    assert!(!out(&shown).contains("hello-42"), "{}", out(&shown));
+    assert_eq!(code(&f.run(&["log", &id], "")), 8);
+    let waited = f.run(&["wait", &id, "--until", "released", "--timeout", "1s"], "");
+    assert_eq!(code(&waited), 6);
+}

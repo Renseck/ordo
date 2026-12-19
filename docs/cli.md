@@ -48,6 +48,11 @@ pass/fail only: no output, actual values, parsed values, vars or infos. `show` p
 and `show --json` carries `"released": false`; `show --output` and `log` exit 8. The human releases with
 `ordo release <run>`.
 
+A record counts as released only when its `release` is present and the record, serialised with `release` set to null,
+still hashes to `release.sha256`; a journal `released` event alone releases nothing. On a mismatch `show`, `log` and
+`wait` treat the record as unreleased, print `ordo: release hash mismatch for <run>` on stderr, and their JSON carries
+`"release_mismatch": true`.
+
 ## wait
 
 - `--until terminal` (default) returns when the run ended; `--until released` when its record is released (or needs
