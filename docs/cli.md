@@ -1,4 +1,4 @@
-# ordo command line (P0, P1a)
+# ordo command line (P0, P1a, P1b)
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.
@@ -14,17 +14,18 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo submit pipeline <id> [--input k=v...] [--context <text>] [--json]` | safe | queues a pipeline start request; prints its submission id |
 | `ordo withdraw <sub-id>` | safe | withdraws a queued submission the operator client has not taken |
 | `ordo wait <id> [--until terminal\|released] [--timeout <dur>] [--json]` | safe | waits for a block or run to end, or to be released |
-| `ordo status [<id>] [--json]` | safe | the queue and active runs, or one id |
+| `ordo status [<id>] [--json]` | safe | the queue, active runs (a run blocked by a blackout window highlighted), sensitive artifacts not deleted, runs whose recovery deleted nothing, and open obligations; or one id |
 | `ordo runs [--state <s>] [--limit N] [--json]` | safe | runs, newest first |
 | `ordo show <id> [--json] [--output]` | safe | a run's record; output and values only after release |
 | `ordo log <id> [--step N] [--stream out\|err\|merged] [--text\|--raw] [--tail N]` | safe | a step's stored output; exit 8 before release |
 | `ordo schema [<name>] [--write]` | safe | prints a JSON Schema, or regenerates `schema/v1` |
-| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, shells, operator client |
+| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, shells, operator client, sensitive artifacts not deleted, open obligations |
 | `ordo help exit-codes` | safe | the exit code table below |
 | `ordo approve [<sub-id>]` | interactive | takes a block or start request, shows the approval view, runs it after the human types the short hash |
 | `ordo start <pipeline> [--input k=v...]` | interactive | starts a pipeline: asks for missing inputs, shows the approval view, runs it after the human types the short hash |
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
-| `ordo prune` | interactive | offers runs past `[retention]` for deletion |
+| `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation are kept |
+| `ordo dismiss <name>` | interactive | dismisses an open obligation after asking for a note (D50, D90) |
 
 `--project <dir>` (every command) names the definitions tree; without it, ordo uses the first `.ordo/project.toml` at
 or above the current directory. Ids are submission ids (`s-...`) or run ids (`r-...`); a submission id follows its
@@ -71,6 +72,45 @@ waivable gate asks for a note (approval `waiver:<step>/<gate>`). Finally steps r
 `always` steps run, `offer` steps run after a success and are asked for after a failure, a cancel or a decline
 (approval `finally:<id>`); a finally step whose tree changed is asked for, not run; none run when no run step was
 spawned (D46).
+
+## P1b in line mode
+
+Operator-client start (`ordo approve`, `ordo start`), in this order: crash recovery (sensitive artifacts first, D85),
+every executor `check` once (D34, D87), then the recovery offers.
+
+- Executor checks: each executor with a `check` runs it once per operator-client start, within `check_timeout`. The
+  approval view shows `executor <name>: check passed (verified)`, `CHECK FAILED` with the output, or `unverified (no
+  check ran)` (no check, or definitions from the working tree, D33). A failed check refuses every run that uses the
+  executor: `rejected`, `policy-executor-check`, exit 11. Agents see the check's state, never its output.
+- Crash recovery offer (spec 11.6, D47, D91): a pipeline run the operator client died in is offered once, as a new
+  recovery run of its unfinished finally steps, rebuilt from the stored step texts (a mismatch offers nothing and says
+  why). The recovery run is approved by its short hash like any run; `n` ends it `rejected`, `declined`. Either way
+  the interrupted run's journal names the recovery run, `status` prints `recovered by: <run>`, and it is not offered
+  again.
+- Multi choices (D37, D89): the input form takes numbers or values separated by spaces, or `-` for the empty set; the
+  value is one canonical set (sorted, no duplicates). `--input name=value` repeats for a multi input. `-` is never a
+  choice value.
+- Choices commands (D36, D88): an input whose choices come from a command shows the command and asks `run choices
+  command for <input>? [y/N]`; the approval is stored and recorded as `choices:<input>`. Its stdout lines are the
+  choices (in memory); its stderr is stored, redacted. A line that is `-`, or that a redaction rule changes, ends the
+  form (`value-dash`, `value-redacted`, exit 10). Any error ends the form; a decline ends it `declined`, exit 5. A
+  pipeline with a choices command needs definitions that pass the policy: else `policy-definitions`, exit 11.
+- Blackout windows (D49, D88, D94): a run step that would take a lock inside a window waits as `blocked`; `status`
+  and `wait` say `blocked by blackout until <time>`. Ctrl-C then asks: `c` cancels, `o` overrides with a non-empty
+  note (approval `override:<step>`), Enter keeps waiting. A choices command inside a window asks for an override note
+  instead; an empty note ends the form. The record states the bundled tz database (`tzdb`).
+- Obligations (spec 11.7, D50, D90): a run step with `opens` or `closes` changes the obligation when it passes or is
+  waived. Names are rendered and checked when the run is prepared: an invalid one ends it `rejected`, `invalid`, exit
+  10, before approval. `ordo dismiss <name>` shows the obligation and asks for a note; the dismissal is appended to
+  `obligations/dismissed.jsonl`. Not open: exit 12. An empty note, Ctrl-C or end of input dismisses nothing: exit 5.
+- Cancel during the finally phase of a succeeded run ends it `cancelled`, `finally-cancelled`, exit 3, unless a
+  finally step had already failed (D95).
+
+Run reasons added in P1b: `policy-executor-check`, `policy-definitions` (exit 11); `artifact-dir-exists`,
+`artifact-dir-failed` (the run's artifact directory, D84; exit 1, no step runs); `finally-cancelled` (exit 3). Step
+reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). Warning codes on a
+step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
+could not be written; the step still passes), `journal-failed` (D91).
 
 ## Release
 
@@ -120,12 +160,12 @@ can carry earlier steps' values.
 | 2 | usage error |
 | 3 | wait/approve: run cancelled |
 | 4 | wait/approve: interrupted, unknown_on_target, or the operator client died during the run |
-| 5 | wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29) |
+| 5 | wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); dismiss: no note, nothing dismissed (D90) |
 | 6 | wait: timeout before the condition held |
 | 8 | output withheld (not released) |
 | 10 | invalid definition, config or submission; wait/approve: the block was invalid when taken |
-| 11 | policy refusal (ref, dirty, forbid, git filter, HEAD not at the definitions commit (D31), failed executor check (D34), definitions not from a ref (D33)); wait/approve: the policy refused the run when it was taken |
-| 12 | not found |
+| 11 | policy refusal (ref, dirty, forbid, git filter, HEAD not at the definitions commit (D31), failed executor check (D34), definitions not from a ref (D33), a choices command with definitions that did not pass the policy); wait/approve: the policy refused the run when it was taken |
+| 12 | not found; dismiss: the obligation is not open (D90) |
 | 13 | project or state error (no project, state dir unreachable, read-only state dir for a write, WSL without state_dir, collision, second operator client, release refused on a raw-file hash mismatch (D54)); wait/approve: a tty block refused without the operator client's own job (D27) |
 | 14 | operator command refused in an agent context |
 | 70 | internal error |
