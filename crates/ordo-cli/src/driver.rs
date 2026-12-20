@@ -1100,6 +1100,7 @@ fn definition(project: &Project, p: &Prepared) -> Definition {
         submission_sha256: Some(p.submission_sha256.clone()),
         submitted_by: p.block.submitted_by.clone(),
         context: p.block.context.clone(),
+        recovers: None,
     }
 }
 

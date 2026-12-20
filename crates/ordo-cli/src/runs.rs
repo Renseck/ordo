@@ -319,6 +319,7 @@ pub fn bare_record(
             submission_sha256: field("submission_sha256"),
             submitted_by: field("submitted_by"),
             context: field("context"),
+            recovers: field("recovers"),
         },
         trees: Vec::new(),
         approvals: Vec::new(),

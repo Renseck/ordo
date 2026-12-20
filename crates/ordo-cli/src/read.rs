@@ -594,9 +594,15 @@ fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fa
                     Some(false) => {}
                 }
             }
+            // D91: an interrupted run names the recovery run offered for its finally steps.
+            let recovered_by = store
+                .events(&run)
+                .ok()
+                .and_then(|e| crate::rrun::recovered_by(&e));
             let json = json!({ "schema": 1, "id": sub.unwrap_or_else(|| run.clone()), "run": run,
                 "state": state_name(s.state), "outcome": s.outcome, "reason": s.reason, "failed_gates": failed,
-                "released": s.released, "release_mismatch": s.release_mismatch, "next": next, "note": note });
+                "released": s.released, "release_mismatch": s.release_mismatch, "next": next, "note": note,
+                "recovered_by": recovered_by });
             Ok(Observed {
                 json,
                 exit,
@@ -672,6 +678,9 @@ fn print_observed(v: &Value, as_json: bool) {
     );
     if let Some(n) = v["note"].as_str() {
         println!("note: {n}");
+    }
+    if let Some(r) = v["recovered_by"].as_str() {
+        println!("recovered by: {r}");
     }
 }
 

@@ -107,6 +107,15 @@ impl Run {
         }
     }
 
+    /// A recovery run (spec 11.6, D47): only finally steps, run because the interrupted run
+    /// spawned its main steps; the human approved the whole document, so none is offered again
+    /// unless its tree changed.
+    pub fn recovery(plan: Plan) -> Run {
+        let mut run = Run::new(plan);
+        run.spawned = true;
+        run
+    }
+
     /// The run's state.
     pub fn state(&self) -> RunState {
         self.state
@@ -656,6 +665,28 @@ mod tests {
         assert_eq!(r.outcome(1), None);
         assert_eq!(r.outcome(2), Some(StepOutcome::Failed));
         assert_eq!(r.outcome(3), Some(StepOutcome::Passed));
+    }
+
+    #[test]
+    fn a_recovery_run_runs_its_finally_steps_without_asking() {
+        let mut r = Run::recovery(Plan {
+            main: Vec::new(),
+            finally: vec![
+                FinallyPlan {
+                    always: false,
+                    step_locks: false,
+                },
+                FinallyPlan {
+                    always: true,
+                    step_locks: false,
+                },
+            ],
+        });
+        let a = feed(
+            &mut r,
+            vec![Input::Approved, Input::LocksAcquired, checked()],
+        );
+        assert!(matches!(a.last(), Some(Action::StartStep)), "{a:?}");
     }
 
     #[test]

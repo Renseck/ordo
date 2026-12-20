@@ -185,6 +185,52 @@ pub struct PPrepared {
     pub doc_sha256: String,
     /// Every artifact the pipeline produces, by name (spec 11.8).
     pub produced: BTreeMap<String, ordo_model::pipeline::Produce>,
+    /// For a recovery run, what the interrupted run left (spec 11.6, D47).
+    pub recovery: Option<Recovery>,
+}
+
+/// A var as the interrupted run's journal holds it (D92).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveredVar {
+    /// The value, as journaled.
+    Value(String),
+    /// Redaction changed it: not exported.
+    Redacted,
+}
+
+/// What a recovery run takes from the interrupted run (spec 11.6, D47, D91, D92).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    /// The interrupted run.
+    pub run: String,
+    /// Its approval document's sha256, as its `approved` event holds it.
+    pub approved_sha256: String,
+    /// Its steps that have a `step-ended` event, by id.
+    pub ended: BTreeSet<String>,
+    /// The vars its journal holds, by (step, name).
+    pub vars: BTreeMap<(String, String), RecoveredVar>,
+    /// Finally steps that already ran, with their outcome: left out (D91).
+    pub already_ran: Vec<(String, String)>,
+    /// Finally steps started without `step-ended`: included and highlighted (D91).
+    pub in_flight: Vec<String>,
+    /// Every declared `sets` of the interrupted run as `(step, name)`, so that a recovery run
+    /// interrupted in turn can name its var placeholders.
+    pub declared: Vec<(String, String)>,
+}
+
+impl Recovery {
+    /// What a var slot receives from the interrupted run (D28, D67, D92).
+    pub fn fill(&self, step: &str, name: &str) -> ordo_exec::template::Fill {
+        use ordo_exec::template::Fill;
+        if !self.ended.contains(step) {
+            return Fill::NotRun;
+        }
+        match self.vars.get(&(step.to_owned(), name.to_owned())) {
+            Some(RecoveredVar::Value(v)) => Fill::Value(v.clone()),
+            Some(RecoveredVar::Redacted) => Fill::Redacted,
+            None => Fill::NotSet,
+        }
+    }
 }
 
 /// The `(step, name)` pairs a step receives (D28): the declared `sets` of the main run steps
@@ -195,6 +241,26 @@ pub fn slots_for(main: &[&Step], before: usize) -> Vec<(String, String)> {
         .filter_map(|s| s.as_run())
         .flat_map(|r| r.sets.iter().map(|n| (r.id.clone(), n.clone())))
         .collect()
+}
+
+impl ExecPrep {
+    /// An executor as an approval document stored it (a recovery run, D47): the table and
+    /// its snapshot sha256 as approved; the program resolved now.
+    pub fn from_table(table: Value, snapshot_sha256: String) -> Result<ExecPrep, String> {
+        let executor: Executor = serde_json::from_value(table.clone())
+            .map_err(|_| "a stored executor table does not parse".to_owned())?;
+        let program = resolve_program(
+            &executor.program,
+            var("PATH").as_deref(),
+            var("PATHEXT").as_deref(),
+        );
+        Ok(ExecPrep {
+            executor,
+            program,
+            snapshot_sha256,
+            table,
+        })
+    }
 }
 
 fn exec_prep(name: &str, project: &Project) -> Result<ExecPrep, Refused> {
@@ -244,7 +310,56 @@ fn run_prep(
     executor: &Executor,
     slots: &[(String, String)],
 ) -> Result<RunPrep, Refused> {
-    let script = script_text(step, &c.project.defs.scripts);
+    let scripts = &c.project.defs.scripts;
+    let parsers: Vec<Option<&str>> = step
+        .parsers
+        .iter()
+        .map(|p| {
+            (!ordo_gate::parsers::is_scriptless(p.parser))
+                .then(|| ordo_config::pipeline::parser_script_text(p, scripts))
+        })
+        .collect();
+    run_prep_from(
+        c,
+        step,
+        executor,
+        slots,
+        script_text(step, scripts),
+        &parsers,
+    )
+}
+
+/// A recovery run's step (D47): built like any run step's, for `run_id`, from the scripts its
+/// stored texts carry (`parsers[i]` is `None` for a scriptless parser).
+#[allow(clippy::too_many_arguments)]
+pub fn recovery_prep(
+    project: &Project,
+    run_id: &str,
+    inputs: &BTreeMap<String, String>,
+    produced: &BTreeMap<String, ordo_model::pipeline::Produce>,
+    step: &RunStep,
+    executor: &Executor,
+    slots: &[(String, String)],
+    script: &str,
+    parsers: &[Option<&str>],
+) -> Result<RunPrep, String> {
+    let c = Ctx {
+        project,
+        run_id,
+        inputs,
+        produced,
+    };
+    run_prep_from(&c, step, executor, slots, script, parsers).map_err(|r| r.message)
+}
+
+fn run_prep_from(
+    c: &Ctx,
+    step: &RunStep,
+    executor: &Executor,
+    slots: &[(String, String)],
+    script: &str,
+    parser_scripts: &[Option<&str>],
+) -> Result<RunPrep, Refused> {
     let (own, used) = crate::artifacts::named_for(&step.produces, &step.consumes, c.produced);
     let named: Vec<_> = own.into_iter().chain(used).collect();
     let (artifacts, artifact_paths) = crate::artifacts::preamble_values(executor, c.run_id, &named);
@@ -272,10 +387,10 @@ fn run_prep(
     let text = template.static_text();
     let mut parsers = Vec::with_capacity(step.parsers.len());
     for (i, p) in step.parsers.iter().enumerate() {
-        if ordo_gate::parsers::is_scriptless(p.parser) {
+        let Some(script) = parser_scripts.get(i).copied().flatten() else {
             parsers.push(None);
             continue;
-        }
+        };
         // D82: the step's static assignments plus the artifact the parser names; the step's
         // var slots; no nonce.
         let mut with_own = named.clone();
@@ -296,7 +411,6 @@ fn run_prep(
             artifact_paths,
             ..values.clone()
         };
-        let script = ordo_config::pipeline::parser_script_text(p, &c.project.defs.scripts);
         let t = Template::parser(
             executor.dialect,
             &pvalues,
@@ -469,6 +583,7 @@ pub fn prepare(
         origin,
         doc_sha256: String::new(),
         produced,
+        recovery: None,
     };
     p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(p)
@@ -506,8 +621,29 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
         })
         .collect();
     let steps: Vec<Value> = p.steps.iter().map(step_json).collect();
+    // D47: a recovery document carries what it recovers and the vars the steps receive; they
+    // are part of the hashed document.
+    let recovery = p.recovery.as_ref().map(|r| {
+        let vars: Vec<Value> = r
+            .vars
+            .iter()
+            .map(|((step, name), v)| match v {
+                RecoveredVar::Value(v) => json!({ "step": step, "name": name, "value": v }),
+                RecoveredVar::Redacted => json!({ "step": step, "name": name, "redacted": true }),
+            })
+            .collect();
+        let declared: Vec<Value> = r
+            .declared
+            .iter()
+            .map(|(step, name)| json!({ "step": step, "name": name }))
+            .collect();
+        json!({ "recovers": r.run, "approved_sha256": r.approved_sha256,
+                "steps_ended": r.ended, "vars": vars, "already_ran": r.already_ran,
+                "in_flight": r.in_flight, "declared": declared, "produced": p.produced })
+    });
     json!({
         "kind": "pipeline",
+        "recovery": recovery,
         "run": p.run_id,
         "pipeline": p.pipeline.id,
         "path": p.path,
@@ -540,6 +676,9 @@ fn step_json(s: &PStep) -> Value {
 pub fn show(p: &PPrepared, project: &Project) {
     let rule = "-".repeat(72);
     println!("{rule}\n{}: {}", p.pipeline.id, p.title);
+    if let Some(r) = &p.recovery {
+        show_recovery(r, p);
+    }
     println!("pipeline file: {}", p.path);
     match &project.source {
         Source::Ref { name, commit, .. } => println!("definitions: {name} at {commit}"),
@@ -607,6 +746,33 @@ pub fn show(p: &PPrepared, project: &Project) {
         }
     );
     println!("{rule}\ndocument sha256: {}", p.doc_sha256);
+}
+
+/// What a recovery document adds to the view (spec 11.6, D47, D91, D92).
+fn show_recovery(r: &Recovery, p: &PPrepared) {
+    println!(
+        "RECOVERY of interrupted run {}: its finally steps, from its stored approval document",
+        r.run
+    );
+    if let (Some(commit), Some(head)) = (&p.commit, p.trees.iter().find_map(|t| t.head.as_ref()))
+        && commit != head
+    {
+        println!("!!! HEAD {head} differs from the original definitions commit {commit}");
+    }
+    for (id, outcome) in &r.already_ran {
+        println!("already ran: {id}: {outcome} (left out)");
+    }
+    for id in &r.in_flight {
+        println!("!!! IN FLIGHT when the operator client died: {id} (included)");
+    }
+    for ((step, name), v) in &r.vars {
+        match v {
+            RecoveredVar::Value(v) => println!("var {step}.{name} = {v:?}"),
+            RecoveredVar::Redacted => {
+                println!("var {step}.{name}: value redacted in the journal; not exported");
+            }
+        }
+    }
 }
 
 fn show_step(s: &PStep, p: &PPrepared, rule: &str) {

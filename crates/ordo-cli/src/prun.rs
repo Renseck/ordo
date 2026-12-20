@@ -53,6 +53,7 @@ pub fn created_fields(p: &PPrepared) -> Value {
         "submission": sub, "kind": "pipeline", "pipeline": p.pipeline.id, "title": p.title,
         "submission_sha256": sha, "submitted_by": by, "context": context,
         "release_required": p.release_required,
+        "recovers": p.recovery.as_ref().map(|r| r.run.clone()),
     })
 }
 
@@ -355,9 +356,11 @@ impl<'a> Driver<'a> {
         };
         let values = self.done.values(&self.engine);
         let nonce = ordo_store::files::random_hex(16).map_err(internal("random"))?;
+        let recovery = self.p.recovery.as_ref();
         let fill = |step: &str, name: &str| {
             let Some(v) = values.get(step) else {
-                return Fill::NotRun;
+                // A recovery run's sources are the interrupted run's steps (D47, D92).
+                return recovery.map_or(Fill::NotRun, |r| r.fill(step, name));
             };
             v.vars
                 .get(name)
@@ -651,7 +654,11 @@ pub fn execute(
         project,
         store,
         p,
-        engine: Run::new(plan(p)),
+        engine: if p.recovery.is_some() {
+            Run::recovery(plan(p))
+        } else {
+            Run::new(plan(p))
+        },
         done: Done {
             ran: (0..p.steps.len()).map(|_| None).collect(),
             approved: vec![None; p.steps.len()],
@@ -689,6 +696,10 @@ pub fn execute(
         .map_err(internal("approval.json"))?;
     d.journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
         .map_err(internal("journal"))?;
+    // D91: the interrupted run names its recovery run only now, with the approval stored: a
+    // death before this point leaves it to be offered again; after it, this run is itself
+    // recoverable from its own approval document.
+    crate::rrun::mark_recovered(store, p)?;
     if let Origin::Request { sub, .. } = &p.origin {
         let _ = store.finish_take(sub);
     }
@@ -816,6 +827,11 @@ fn finish(
             DefinitionSource::Ref,
         ),
     };
+    let source = if p.recovery.is_some() {
+        DefinitionSource::Recovery
+    } else {
+        source
+    };
     let (submission_sha256, submitted_by, context) = match &p.origin {
         Origin::Start => (None, None, None),
         Origin::Request {
@@ -847,6 +863,7 @@ fn finish(
             submission_sha256,
             submitted_by,
             context,
+            recovers: p.recovery.as_ref().map(|r| r.run.clone()),
         },
         trees: p.trees.clone(),
         approvals: d.approvals.clone(),

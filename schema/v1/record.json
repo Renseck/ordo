@@ -285,6 +285,13 @@
             "null"
           ]
         },
+        "recovers": {
+          "description": "The interrupted run a recovery run recovers (D47).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "ref": {
           "description": "The policy ref.",
           "type": [
@@ -334,6 +341,11 @@
           "description": "A queued submission.",
           "type": "string",
           "const": "submission"
+        },
+        {
+          "description": "The stored approval document of an interrupted run (spec 11.6, D47).",
+          "type": "string",
+          "const": "recovery"
         }
       ]
     },

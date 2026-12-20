@@ -220,7 +220,10 @@ pub struct Pty {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn std::io::Write + Send>,
     output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-    _master: Box<dyn portable_pty::MasterPty + Send>,
+    /// Dropped once the process exited, so the reader sees the end of the output.
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    /// Signals that the reader thread has read everything.
+    drained: std::sync::mpsc::Receiver<()>,
 }
 
 impl Fixture {
@@ -255,6 +258,7 @@ impl Fixture {
         let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = output.clone();
         let (dsr_tx, dsr_rx) = std::sync::mpsc::channel::<()>();
+        let (drained_tx, drained) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 4096];
@@ -272,6 +276,7 @@ impl Fixture {
                     }
                 }
             }
+            let _ = drained_tx.send(());
         });
         if dsr_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -283,7 +288,8 @@ impl Fixture {
             child,
             writer,
             output,
-            _master: pair.master,
+            master: Some(pair.master),
+            drained,
         }
     }
 }
@@ -327,11 +333,23 @@ impl Pty {
         let _ = self.writer.flush();
     }
 
+    /// Kills the process, as a crash would (no clean-up runs in it), and reaps it.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     /// Waits for the exit code (30 s at most).
     pub fn wait(&mut self) -> u32 {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             if let Ok(Some(status)) = self.child.try_wait() {
+                // The process may exit before the PTY delivered all of its output: close the
+                // PTY and wait for the reader to reach the end, so `text()` is complete.
+                drop(self.master.take());
+                let _ = self
+                    .drained
+                    .recv_timeout(std::time::Duration::from_secs(10));
                 return status.exit_code();
             }
             if std::time::Instant::now() > until {

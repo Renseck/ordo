@@ -39,8 +39,9 @@ pub struct Targets {
     pub sensitive: Vec<Sensitive>,
 }
 
-/// The run's targets from `approval.json` (D85); an error says why nothing may be deleted.
-pub fn targets(store: &ProjectStore, run: &str, events: &[Event]) -> Result<Targets, String> {
+/// The run's stored approval document, after its sha256 matched the `approved` event (D47,
+/// D85); an error says why it may not be used.
+pub fn stored_document(store: &ProjectStore, run: &str, events: &[Event]) -> Result<Value, String> {
     let approved = events
         .iter()
         .find(|e| e.ev == "approved")
@@ -53,9 +54,12 @@ pub fn targets(store: &ProjectStore, run: &str, events: &[Event]) -> Result<Targ
     if ordo_exec::process::sha256_hex(&bytes) != approved {
         return Err("approval.json does not match the approved event".into());
     }
-    let doc: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "approval.json does not parse".to_owned())?;
-    from_document(&doc)
+    serde_json::from_slice(&bytes).map_err(|_| "approval.json does not parse".to_owned())
+}
+
+/// The run's targets from `approval.json` (D85); an error says why nothing may be deleted.
+pub fn targets(store: &ProjectStore, run: &str, events: &[Event]) -> Result<Targets, String> {
+    from_document(&stored_document(store, run, events)?)
 }
 
 /// The targets an approval document names: its executors' tables and the sensitive artifacts

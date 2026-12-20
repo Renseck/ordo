@@ -71,12 +71,15 @@ fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> 
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
         eprintln!("ordo: {line}");
     }
+    let mut term = Term::start();
+    // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
+    crate::rrun::offer_all(&project, &store, &mut term)?;
     Ok(Session {
         project,
         store,
         _console: console,
         outer,
-        term: Term::start(),
+        term,
     })
 }
 
@@ -276,7 +279,7 @@ fn start_with(
 }
 
 /// Asks for the first 8 hex digits of `sha`; `false` when the human declines.
-fn ask_hash(term: &mut Term, sha: &str) -> bool {
+pub fn ask_hash(term: &mut Term, sha: &str) -> bool {
     let prompt = "approve: type the first 8 hex digits of the document sha256, or n to decline: ";
     loop {
         match term.ask(prompt) {
@@ -452,6 +455,22 @@ fn refuse(
 ) -> Result<String, Fail> {
     let suffix = ordo_store::files::random_hex(2).map_err(internal("random"))?;
     let run = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    refuse_as(store, config, &run, sub, created, state, reason)?;
+    Ok(run)
+}
+
+/// Ends run `run` before it ran: `created`, then `ended` with `state` and `reason`, and its
+/// bare record.
+pub fn refuse_as(
+    store: &ProjectStore,
+    config: &ProjectConfig,
+    run: &str,
+    sub: Option<&str>,
+    created: Value,
+    state: RunState,
+    reason: &str,
+) -> Result<(), Fail> {
+    let run = run.to_owned();
     store.create_run(&run).map_err(internal("run"))?;
     let start = Instant::now();
     let created = event("created", start, created);
@@ -467,7 +486,7 @@ fn refuse(
         .map_err(internal("journal"))?;
     let record = runs::bare_record(&config.id, &run, &created, state, reason);
     store.write_record(&record).map_err(internal("record"))?;
-    Ok(run)
+    Ok(())
 }
 
 fn take_and_run(

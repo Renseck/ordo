@@ -126,6 +126,8 @@ pub enum DefinitionSource {
     Worktree,
     /// A queued submission.
     Submission,
+    /// The stored approval document of an interrupted run (spec 11.6, D47).
+    Recovery,
 }
 
 /// The definition a run executed.
@@ -147,6 +149,9 @@ pub struct Definition {
     pub submitted_by: Option<String>,
     /// The submission's `context`.
     pub context: Option<String>,
+    /// The interrupted run a recovery run recovers (D47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovers: Option<String>,
 }
 
 /// Whether an executor has an execution tree.

@@ -1318,9 +1318,12 @@ Rejected:
 Decision: every step's `step-ended` event is journaled when the step ends, with its exported vars (D92). A failed
 write is a recorded warning, never dropped silently, and leaves the step counted as in flight. A recovery document
 lists finally steps with a `step-ended` event as "already ran: <outcome>" and leaves them out; a finally step in
-flight (started without `step-ended`) is included and highlighted. The recovery run exists from the offer; declining
-it ends it `rejected`, reason `declined`, and the interrupted run is not offered again; its status links the recovery
-run (`recovered_by`). A recovery run takes the pipeline locks and obeys blackout like any run (D48, D49). (S11.6,
+flight (started without `step-ended`) is included and highlighted. Declining the offer creates the recovery run and
+ends it `rejected`, reason `declined`. The interrupted run's journal names the recovery run (`recovered-by`, status
+`recovered_by`) only after the human's answer: after a decline, or once an approved recovery run has stored its
+approval document. From then on it is not offered again. A client that dies during the offer leaves the run to be
+offered again; a recovery run that is itself interrupted is offered like any interrupted run, its document carrying
+the recovered run's declared names, artifacts, ended steps and vars. A recovery run takes the pipeline locks and obeys blackout like any run (D48, D49). (S11.6,
 S12.1)
 
 Rationale: a crash during the finally phase would otherwise offer clean-up that already ran; the journal wrote

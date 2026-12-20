@@ -49,6 +49,8 @@ pub enum Fill {
     /// The source step ran but did not set the name (it failed): the line becomes a comment
     /// saying so.
     NotSet,
+    /// A recovery run: the journal holds the value redacted, so it is not exported (D92).
+    Redacted,
 }
 
 /// A step text with placeholders.
@@ -72,6 +74,28 @@ fn label_error(label: &str, r: Refused) -> PreambleError {
         Refused::Nul => PreambleError::Nul(label.to_owned()),
         Refused::Cr => PreambleError::Cr(label.to_owned()),
     }
+}
+
+/// A placeholder line of a static text, as `static_text` writes it.
+fn parse_placeholder(
+    line: &str,
+    name: &dyn Fn(&str, &str) -> Option<String>,
+) -> Result<Option<Slot>, String> {
+    if line == "# ORDO_NONCE: assigned at step start" {
+        return Ok(Some(Slot::Nonce));
+    }
+    let Some(rest) = line.strip_prefix("# ORDO_VAR_") else {
+        return Ok(None);
+    };
+    let Some((var, step)) = rest.split_once(": assigned at step start from step ") else {
+        return Ok(None);
+    };
+    let var = format!("ORDO_VAR_{var}");
+    let declared = name(step, &var).ok_or_else(|| format!("{var}: no declared name"))?;
+    Ok(Some(Slot::Var {
+        step: step.to_owned(),
+        name: declared,
+    }))
 }
 
 /// The line that clears an unassigned variable.
@@ -194,6 +218,39 @@ impl Template {
         Ok(Template { dialect, parts })
     }
 
+    /// Rebuilds a template from its static text (D47: a recovery run fills the stored static
+    /// text). Only the lines before the separator are read: a nonce placeholder becomes the
+    /// nonce slot; a var placeholder becomes a var slot whose declared name `name(step, var)`
+    /// gives; any other placeholder-like line, or a var it cannot name, is an error.
+    pub fn from_static(
+        dialect: Dialect,
+        text: &str,
+        name: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> Result<Template, String> {
+        let sep = format!("{SEPARATOR}\n");
+        let head_len = text
+            .find(&sep)
+            .map(|i| i + sep.len())
+            .ok_or("the text has no separator")?;
+        let (head, tail) = text.split_at(head_len);
+        let mut parts = Vec::new();
+        let mut plain = String::new();
+        for line in head.split_inclusive('\n') {
+            let slot = parse_placeholder(line.trim_end_matches('\n'), name)?;
+            let Some(slot) = slot else {
+                plain.push_str(line);
+                continue;
+            };
+            if !plain.is_empty() {
+                parts.push(Part::Text(std::mem::take(&mut plain)));
+            }
+            parts.push(Part::Slot(slot));
+        }
+        plain.push_str(tail);
+        parts.push(Part::Text(plain));
+        Ok(Template { dialect, parts })
+    }
+
     /// The slots, in order.
     pub fn slots(&self) -> Vec<&Slot> {
         self.parts
@@ -255,6 +312,7 @@ impl Template {
                         }
                         Fill::NotRun => format!("# {var}: step {step} did not run"),
                         Fill::NotSet => format!("# {var}: step {step} did not set it"),
+                        Fill::Redacted => format!("# {var}: value redacted in the journal"),
                     };
                     unassigned.push(Unassigned {
                         var: var.clone(),
@@ -314,6 +372,48 @@ mod tests {
             let block = render(dialect, &v, Some("init x")).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(filled, step_text(&block, "echo hi"), "{dialect:?}");
         }
+    }
+
+    #[test]
+    fn a_static_text_rebuilds_into_the_same_template_d47() {
+        for dialect in [Dialect::Bash, Dialect::Sh, Dialect::Pwsh] {
+            let t = Template::new(dialect, &values(), &slots(), Some("init"), "echo hi")
+                .unwrap_or_else(|e| panic!("{e}"));
+            let names = |step: &str, var: &str| {
+                slots()
+                    .into_iter()
+                    .find(|(s, n)| s == step && var_name(s, n) == var)
+                    .map(|(_, n)| n)
+            };
+            let back = Template::from_static(dialect, &t.static_text(), &names)
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(back.static_text(), t.static_text(), "{dialect:?}");
+            assert_eq!(back.slots(), t.slots());
+            let fill = |_: &str, n: &str| Fill::Value(format!("v-{n}"));
+            assert_eq!(back.fill("n1", &fill), t.fill("n1", &fill));
+            let (text, unassigned) = back
+                .fill("n1", &|_, name| {
+                    if name == "n" {
+                        Fill::Redacted
+                    } else {
+                        Fill::Value("v".into())
+                    }
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(unassigned.len(), 1);
+            assert!(
+                text.contains("# ORDO_VAR_CHECK_N: value redacted in the journal"),
+                "{text}"
+            );
+        }
+        let no_name = Template::from_static(
+            Dialect::Sh,
+            &Template::new(Dialect::Sh, &values(), &slots(), None, "x")
+                .unwrap_or_else(|e| panic!("{e}"))
+                .static_text(),
+            &|_, _| None,
+        );
+        assert!(no_name.is_err());
     }
 
     #[test]

@@ -1273,7 +1273,10 @@ after a crash none exists. Therefore:
 - Scope (D91): finally steps with a `step-ended` event are listed as "already ran: <outcome>" and left out; one in
   flight (started, no `step-ended`, or its `step-ended` write failed) is included and highlighted. Declining ends the
   recovery run `rejected`, `declined`, and the interrupted run is not offered again; its status names the recovery
-  run (`recovered_by`). A recovery run takes the pipeline locks and obeys blackout like any run.
+  run (`recovered_by`). That name is journaled only after the human's answer (after a decline, or once the approved
+  recovery run stored its approval document): a client that dies during the offer leaves the run to be offered
+  again, and an interrupted recovery run is recovered in turn, its document carrying the declared names, artifacts,
+  ended steps and vars it recovered. A recovery run takes the pipeline locks and obeys blackout like any run.
 - Redacted vars (D92): a var journaled with `redacted: true` is not exported; its slot becomes
   `# ORDO_VAR_<STEP>_<NAME>: value redacted in the journal` and the clearing line, warning `var-unassigned`.
 
