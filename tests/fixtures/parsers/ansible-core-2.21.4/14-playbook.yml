@@ -1,0 +1,10 @@
+- name: ordo fixture play with a failed and an unreachable host
+  hosts: fixture14
+  gather_facts: false
+  tasks:
+    - name: a task that fails on beta
+      ansible.builtin.command: "{{ 'false' if inventory_hostname == 'beta' else 'true' }}"
+      changed_when: false
+    - name: a task after the failure
+      ansible.builtin.command: "true"
+      changed_when: true

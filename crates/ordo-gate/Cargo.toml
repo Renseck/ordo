@@ -11,6 +11,7 @@ publish.workspace = true
 jiff.workspace = true
 ordo-model.workspace = true
 regex.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

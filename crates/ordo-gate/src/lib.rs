@@ -1,9 +1,10 @@
 //! ordo-gate: contract-line parsing, comparators, references and step evaluation (spec section
-//! 10, decision D8). Parsers arrive in P1.
+//! 10, decision D8) and the closed parser set (section 10.7).
 
 pub mod compare;
 pub mod contract;
 pub mod eval;
+pub mod parsers;
 pub mod refs;
 
 use ordo_model::GateSpec;

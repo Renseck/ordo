@@ -1,0 +1,48 @@
+- name: ordo fixture play
+  hosts: fixture
+  gather_facts: false
+  tasks:
+    - name: an ok task
+      ansible.builtin.command: "true"
+      changed_when: false
+    - name: a changed task
+      ansible.builtin.command: "true"
+      changed_when: true
+      notify: a handler
+    - name: a skipped task
+      ansible.builtin.command: "true"
+      when: false
+    - name: a failed task with ignore_errors
+      ansible.builtin.command: "false"
+      ignore_errors: true
+    - name: a block that is rescued
+      block:
+        - name: a failing task in a block
+          ansible.builtin.command: "false"
+      rescue:
+        - name: a rescue task
+          ansible.builtin.command: "true"
+          changed_when: false
+    - name: a loop task
+      ansible.builtin.command: "true"
+      changed_when: true
+      loop:
+        - one
+        - two
+    - name: a delegated task
+      ansible.builtin.command: "true"
+      changed_when: true
+      delegate_to: localhost
+      notify: a delegated handler
+    - name: a file written with diff
+      ansible.builtin.copy:
+        content: "fixture {{ inventory_hostname }}\n"
+        dest: "{{ fixture_out }}/f-{{ inventory_hostname }}.txt"
+        mode: "0644"
+  handlers:
+    - name: a handler
+      ansible.builtin.command: "true"
+      changed_when: true
+    - name: a delegated handler
+      ansible.builtin.command: "true"
+      changed_when: true

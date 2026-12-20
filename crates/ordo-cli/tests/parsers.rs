@@ -1,0 +1,37 @@
+//! Parsers over the fixture streams as ordo stores them: the tty captures go through normaliser
+//! v1 first, as a tty step's merged stream does (spec 9.3, 10.7).
+
+use ordo_gate::parsers::ansible;
+use ordo_model::ParsedValue;
+
+const DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/parsers/ansible-core-2.21.4/"
+);
+
+fn normalised(name: &str) -> Vec<String> {
+    let bytes = std::fs::read(format!("{DIR}{name}")).unwrap_or_else(|e| panic!("{name}: {e}"));
+    ordo_exec::normalise::normalise(&bytes).lines
+}
+
+fn text(v: &ordo_gate::parsers::Values, k: &str) -> String {
+    match v.get(k) {
+        Some(ParsedValue::Text(t)) => t.clone(),
+        other => panic!("{k}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_tty_captures_parse_like_their_pipe_pairs() {
+    for (tty, pipe) in [
+        ("12-ansible-run-tty.txt", "12-ansible-run.txt"),
+        ("13-ansible-rerun-tty.txt", "13-ansible-rerun.txt"),
+    ] {
+        let t = ansible::parse(&normalised(tty), true).unwrap_or_else(|e| panic!("{tty}: {e}"));
+        let p = ansible::parse(&normalised(pipe), true).unwrap_or_else(|e| panic!("{pipe}: {e}"));
+        assert_eq!(t, p, "{tty} against {pipe}");
+    }
+    let run = ansible::parse(&normalised("12-ansible-run-tty.txt"), false)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text(&run, "ansible.total.changed"), "14");
+}

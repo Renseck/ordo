@@ -160,3 +160,24 @@ pub struct Rotation {
     /// A regex every added element must fully match.
     pub added_match: String,
 }
+
+/// A value a parser exposes (D78): text, or a set of exact strings. In the record a set is a
+/// JSON array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ParsedValue {
+    /// A count or other text.
+    Text(String),
+    /// A set of exact strings, compared element by element.
+    Set(std::collections::BTreeSet<String>),
+}
+
+impl ParsedValue {
+    /// The text, when the value is not a set.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            ParsedValue::Text(t) => Some(t),
+            ParsedValue::Set(_) => None,
+        }
+    }
+}

@@ -1019,17 +1019,17 @@ Contract: bytes (or a command's stdout held in memory) in; named values or a par
 - Gate names (D40): `ansible.<host>.<counter>`, where `<host>` is the recap's host token (`[A-Za-z0-9_.-]+`) and
   `<counter>`, the last segment, is one of the seven counters; contract gate names keep the grammar of section 10.1.
   A recap host named `total` is a parser error (it would collide with `ansible.total.*`).
-- `changed_tasks` header forms (D58, (I) until the V9 fixtures confirm or correct it): a `RUNNING HANDLER [<name>]`
+- `changed_tasks` header forms (D58, confirmed by the V9 fixtures): a `RUNNING HANDLER [<name>]`
   header counts like a `TASK [<name>]` header, under its own name; loop lines (`changed: [<host>] => (item=...)`)
   count once per task; `--diff` text between a header and its status lines is skipped.
-- Line forms (D80, (I) until the stdout-only recapture (V9)): the task name is the text between `TASK [` (or
+- Line forms (D80, confirmed by the stdout-only V9 fixtures, the delegated form included): the task name is the text between `TASK [` (or
   `RUNNING HANDLER [`) and the last `]` before the run of `*`, verbatim; a status line counts when it starts with
   `changed: [`, whatever follows the host (`[host -> delegate]`, `=> (item=...)`); an ignored failure (`fatal: ...`
   then `...ignoring`) does not count, so `ansible.total.changed` and the size of `ansible.changed_tasks` can differ.
 - Sets (D78): `ansible.hosts` and `ansible.changed_tasks` are sets of exact strings; the record stores them as JSON
   arrays, each element redacted on its own.
-- The stdout callback is the project's business; the parser reads the default callback's format at the pinned
-  version (I) (V9).
+- The stdout callback is the project's business; the parser reads the default callback's format at ansible-core
+  2.21.4 (V9, settled 2026-12-20), on pipes and on the normalised tty stream alike.
 
 Parser scripts. A parser that needs a command (`terraform-plan`) declares a script (`file =` or `script =`) that
 runs through the step's executor exactly like a run step: the same hand-off, the preamble with `init`, the

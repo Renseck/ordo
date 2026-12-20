@@ -1,0 +1,53 @@
+
+PLAY [ordo fixture play] *******************************************************
+
+TASK [an ok task] **************************************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a changed task] **********************************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a skipped task] **********************************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a failed task with ignore_errors] ****************************************
+skipping: [beta]
+skipping: [alpha]
+
+TASK [a failing task in a block] ***********************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a loop task] *************************************************************
+skipping: [alpha] => (item=one) 
+skipping: [beta] => (item=one) 
+skipping: [beta] => (item=two) 
+skipping: [beta]
+skipping: [alpha] => (item=two) 
+skipping: [alpha]
+
+TASK [a delegated task] ********************************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a file written with diff] ************************************************
+--- before
++++ after: /tmp/fixture/ans/files/f-beta.txt
+@@ -0,0 +1 @@
++fixture beta
+
+changed: [beta]
+--- before
++++ after: /tmp/fixture/ans/files/f-alpha.txt
+@@ -0,0 +1 @@
++fixture alpha
+
+changed: [alpha]
+
+PLAY RECAP *********************************************************************
+alpha                      : ok=1    changed=1    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+beta                       : ok=1    changed=1    unreachable=0    failed=0    skipped=7    rescued=0    ignored=0   
+

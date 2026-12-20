@@ -1,0 +1,32 @@
+
+PLAY [ordo fixture play with a failed and an unreachable host] *****************
+
+TASK [a task that fails on beta] ***********************************************
+[ERROR]: Task failed: Failed to connect to the host via ssh: ssh: connect to host 127.0.0.1 port 9: Connection refused
+Origin: /tmp/fixture/ans/playbook-14.yml:5:7
+
+3   gather_facts: false
+4   tasks:
+5     - name: a task that fails on beta
+        ^ column 7
+
+fatal: [gamma]: UNREACHABLE! => {"changed": false, "msg": "Task failed: Failed to connect to the host via ssh: ssh: connect to host 127.0.0.1 port 9: Connection refused", "unreachable": true}
+ok: [alpha]
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /tmp/fixture/ans/playbook-14.yml:5:7
+
+3   gather_facts: false
+4   tasks:
+5     - name: a task that fails on beta
+        ^ column 7
+
+fatal: [beta]: FAILED! => {"changed": false, "changed_when_result": false, "cmd": ["false"], "delta": "0:00:00.002902", "end": "2026-12-20 08:27:46.280233", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:46.277331", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+
+TASK [a task after the failure] ************************************************
+changed: [alpha]
+
+PLAY RECAP *********************************************************************
+alpha                      : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+beta                       : ok=0    changed=0    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+gamma                      : ok=0    changed=0    unreachable=1    failed=0    skipped=0    rescued=0    ignored=0   
+

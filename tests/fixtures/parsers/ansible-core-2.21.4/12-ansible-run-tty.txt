@@ -1,0 +1,74 @@
+Script started on 2026-12-20 08:27:46+01:00 [COMMAND="~/src/project/.venv/bin/ansible-playbook /tmp/fixture/ans/playbook.yml -e fixture_out=/tmp/fixture/ans/files-tty " <not executed on terminal>]
+
+PLAY [ordo fixture play] *******************************************************
+
+TASK [an ok task] **************************************************************
+[0;32mok: [alpha][0m
+[0;32mok: [beta][0m
+
+TASK [a changed task] **********************************************************
+[0;33mchanged: [alpha][0m
+[0;33mchanged: [beta][0m
+
+TASK [a skipped task] **********************************************************
+[0;36mskipping: [alpha][0m
+[0;36mskipping: [beta][0m
+
+TASK [a failed task with ignore_errors] ****************************************
+[0;31m[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.[0m
+[0;31mOrigin: /tmp/fixture/ans/playbook.yml:15:7[0m
+[0;31m[0m
+[0;31m13       ansible.builtin.command: "true"[0m
+[0;31m14       when: false[0m
+[0;31m15     - name: a failed task with ignore_errors[0m
+[0;31m         ^ column 7[0m
+[0;31m[0m
+[0;31mfatal: [alpha]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003198", "end": "2026-12-20 08:27:47.675754", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:47.672556", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}[0m
+[0;36m...ignoring[0m
+[0;31mfatal: [beta]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003187", "end": "2026-12-20 08:27:47.681685", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:47.678498", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}[0m
+[0;36m...ignoring[0m
+
+TASK [a failing task in a block] ***********************************************
+[0;31m[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.[0m
+[0;31mOrigin: /tmp/fixture/ans/playbook.yml:20:11[0m
+[0;31m[0m
+[0;31m18     - name: a block that is rescued[0m
+[0;31m19       block:[0m
+[0;31m20         - name: a failing task in a block[0m
+[0;31m             ^ column 11[0m
+[0;31m[0m
+[0;31mfatal: [beta]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003331", "end": "2026-12-20 08:27:47.885684", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:47.882353", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}[0m
+[0;31mfatal: [alpha]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003478", "end": "2026-12-20 08:27:47.889459", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:47.885981", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}[0m
+
+TASK [a rescue task] ***********************************************************
+[0;32mok: [alpha][0m
+[0;32mok: [beta][0m
+
+TASK [a loop task] *************************************************************
+[0;33mchanged: [alpha] => (item=one)[0m
+[0;33mchanged: [beta] => (item=one)[0m
+[0;33mchanged: [alpha] => (item=two)[0m
+[0;33mchanged: [beta] => (item=two)[0m
+
+TASK [a delegated task] ********************************************************
+[0;33mchanged: [alpha -> localhost][0m
+[0;33mchanged: [beta -> localhost][0m
+
+TASK [a file written with diff] ************************************************
+[0;33mchanged: [beta][0m
+[0;33mchanged: [alpha][0m
+
+RUNNING HANDLER [a handler] ****************************************************
+[0;33mchanged: [alpha][0m
+[0;33mchanged: [beta][0m
+
+RUNNING HANDLER [a delegated handler] ******************************************
+[0;33mchanged: [beta][0m
+[0;33mchanged: [alpha][0m
+
+PLAY RECAP *********************************************************************
+[0;33malpha[0m                      : [0;32mok=9   [0m [0;33mchanged=7   [0m unreachable=0    failed=0    [0;36mskipped=1   [0m [0;32mrescued=1   [0m [1;35mignored=1   [0m
+[0;33mbeta[0m                       : [0;32mok=9   [0m [0;33mchanged=7   [0m unreachable=0    failed=0    [0;36mskipped=1   [0m [0;32mrescued=1   [0m [1;35mignored=1   [0m
+
+
+Script done on 2026-12-20 08:27:49+01:00 [COMMAND_EXIT_CODE="0"]

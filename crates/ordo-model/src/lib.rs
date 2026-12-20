@@ -12,7 +12,9 @@ pub mod record;
 pub mod submission;
 pub mod user;
 
-pub use gate::{GateSpec, IntBounds, IntOperand, Rotation, SetOperand, SetSpec, TimeBounds};
+pub use gate::{
+    GateSpec, IntBounds, IntOperand, ParsedValue, Rotation, SetOperand, SetSpec, TimeBounds,
+};
 pub use pipeline::{Pipeline, StartRequest, Step};
 pub use project::{Dialect, DirtyMode, Executor, Handoff, Os, ProjectConfig, ReleaseMode, Target};
 pub use record::{RunRecord, RunState, StepOutcome, StepRecord};

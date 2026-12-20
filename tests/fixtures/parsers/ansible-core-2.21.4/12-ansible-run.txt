@@ -1,0 +1,71 @@
+
+PLAY [ordo fixture play] *******************************************************
+
+TASK [an ok task] **************************************************************
+ok: [alpha]
+ok: [beta]
+
+TASK [a changed task] **********************************************************
+changed: [alpha]
+changed: [beta]
+
+TASK [a skipped task] **********************************************************
+skipping: [alpha]
+skipping: [beta]
+
+TASK [a failed task with ignore_errors] ****************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /tmp/fixture/ans/playbook.yml:15:7
+
+13       ansible.builtin.command: "true"
+14       when: false
+15     - name: a failed task with ignore_errors
+         ^ column 7
+
+fatal: [alpha]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.007480", "end": "2026-12-20 08:27:40.516177", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:40.508697", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+...ignoring
+fatal: [beta]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003581", "end": "2026-12-20 08:27:40.525391", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:40.521810", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+...ignoring
+
+TASK [a failing task in a block] ***********************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /tmp/fixture/ans/playbook.yml:20:11
+
+18     - name: a block that is rescued
+19       block:
+20         - name: a failing task in a block
+             ^ column 11
+
+fatal: [beta]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.003483", "end": "2026-12-20 08:27:40.726349", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:40.722866", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+fatal: [alpha]: FAILED! => {"changed": true, "cmd": ["false"], "delta": "0:00:00.002783", "end": "2026-12-20 08:27:40.729829", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2026-12-20 08:27:40.727046", "stderr": "", "stderr_lines": [], "stdout": "", "stdout_lines": []}
+
+TASK [a rescue task] ***********************************************************
+ok: [beta]
+ok: [alpha]
+
+TASK [a loop task] *************************************************************
+changed: [alpha] => (item=one)
+changed: [beta] => (item=one)
+changed: [alpha] => (item=two)
+changed: [beta] => (item=two)
+
+TASK [a delegated task] ********************************************************
+changed: [beta -> localhost]
+changed: [alpha -> localhost]
+
+TASK [a file written with diff] ************************************************
+changed: [beta]
+changed: [alpha]
+
+RUNNING HANDLER [a handler] ****************************************************
+changed: [beta]
+changed: [alpha]
+
+RUNNING HANDLER [a delegated handler] ******************************************
+changed: [alpha]
+changed: [beta]
+
+PLAY RECAP *********************************************************************
+alpha                      : ok=9    changed=7    unreachable=0    failed=0    skipped=1    rescued=1    ignored=1   
+beta                       : ok=9    changed=7    unreachable=0    failed=0    skipped=1    rescued=1    ignored=1   
+
