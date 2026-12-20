@@ -1,0 +1,54 @@
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  [32m+[0m create[0m
+
+Terraform will perform the following actions:
+
+[1m  # terraform_data.deleted[0m will be created
+[0m  [32m+[0m[0m resource "terraform_data" "deleted" {
+      [32m+[0m[0m id     = (known after apply)
+      [32m+[0m[0m input  = "gone-later"
+      [32m+[0m[0m output = (known after apply)
+    }
+
+[1m  # terraform_data.forgotten[0m will be created
+[0m  [32m+[0m[0m resource "terraform_data" "forgotten" {
+      [32m+[0m[0m id     = (known after apply)
+      [32m+[0m[0m input  = "kept-outside-state"
+      [32m+[0m[0m output = (known after apply)
+    }
+
+[1m  # terraform_data.replaced[0m will be created
+[0m  [32m+[0m[0m resource "terraform_data" "replaced" {
+      [32m+[0m[0m id               = (known after apply)
+      [32m+[0m[0m input            = "same"
+      [32m+[0m[0m output           = (known after apply)
+      [32m+[0m[0m triggers_replace = "t1"
+    }
+
+[1m  # terraform_data.sensitive[0m will be created
+[0m  [32m+[0m[0m resource "terraform_data" "sensitive" {
+      [32m+[0m[0m id     = (known after apply)
+      [32m+[0m[0m input  = (sensitive value)
+      [32m+[0m[0m output = (known after apply)
+    }
+
+[1m  # terraform_data.updated[0m will be created
+[0m  [32m+[0m[0m resource "terraform_data" "updated" {
+      [32m+[0m[0m id     = (known after apply)
+      [32m+[0m[0m input  = "v1"
+      [32m+[0m[0m output = (known after apply)
+    }
+
+[1mPlan:[0m [0m5 to add, 0 to change, 0 to destroy.
+
+Changes to Outputs:
+  [32m+[0m[0m o = (known after apply)
+[90m
+─────────────────────────────────────────────────────────────────────────────[0m
+
+Saved the plan to: plan.bin
+
+To perform exactly these actions, run the following command to apply:
+    terraform apply "plan.bin"

@@ -1,0 +1,9 @@
+[0m[1mterraform_data.updated: Refreshing state... [id=aa9c9ef8-d42b-78cc-8c0d-b396984cd314][0m
+[0m[1mterraform_data.imported: Refreshing state... [id=dummy-import-id][0m
+[0m[1mterraform_data.replaced: Refreshing state... [id=e01ab9ac-be54-58fe-fe6b-222f21242f24][0m
+[0m[1mterraform_data.sensitive: Refreshing state... [id=4673e7a2-1634-d183-e3e8-9438521c1bc4][0m
+
+[0m[1m[32mNo changes.[0m[1m Your infrastructure still matches the configuration.[0m
+
+[0mTerraform has checked that the real remote objects still match the result of
+your most recent changes, and found no differences.

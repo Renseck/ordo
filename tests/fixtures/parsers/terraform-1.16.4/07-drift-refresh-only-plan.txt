@@ -1,0 +1,36 @@
+[0m[1mlocal_file.drifted: Refreshing state... [id=7218324797ea94e3d5a1d421e6d85ee3366370dd][0m
+
+[1m[36mNote:[0m[1m Objects have changed outside of Terraform
+[0m
+Terraform detected the following changes made outside of Terraform since the
+last "terraform apply" which may have affected this plan:
+
+[1m  # local_file.drifted[0m has been deleted
+[0m  [31m-[0m[0m resource "local_file" "drifted" {
+      [31m-[0m[0m content              = <<-EOT
+            fixture
+        EOT [90m-> null[0m[0m
+      [31m-[0m[0m content_base64sha256 = "6AtxzRTTy9ZfQXOry/zwGlRdvKMqctV1EItVOmSMyW8=" [90m-> null[0m[0m
+      [31m-[0m[0m content_base64sha512 = "WKztAlzxL5Yo52UWJVdtbP4yRgK0yZdVijSSz8Ckq8F7A4SGQAPqLb31Jj6xkLYF52A9PLXE99JRrgU5B8OIcQ==" [90m-> null[0m[0m
+      [31m-[0m[0m content_md5          = "9ee93d7f7493b1d81cfe187a1b2642dc" [90m-> null[0m[0m
+      [31m-[0m[0m content_sha1         = "7218324797ea94e3d5a1d421e6d85ee3366370dd" [90m-> null[0m[0m
+      [31m-[0m[0m content_sha256       = "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f" [90m-> null[0m[0m
+      [31m-[0m[0m content_sha512       = "58aced025cf12f9628e7651625576d6cfe324602b4c997558a3492cfc0a4abc17b0384864003ea2dbdf5263eb190b605e7603d3cb5c4f7d251ae053907c38871" [90m-> null[0m[0m
+      [31m-[0m[0m directory_permission = "0777" [90m-> null[0m[0m
+      [31m-[0m[0m file_permission      = "0777" [90m-> null[0m[0m
+      [31m-[0m[0m filename             = "./drifted.txt" [90m-> null[0m[0m
+      [31m-[0m[0m id                   = "7218324797ea94e3d5a1d421e6d85ee3366370dd" [90m-> null[0m[0m
+    }
+
+
+This is a refresh-only plan, so Terraform will not take any actions to undo
+these. If you were expecting these changes then you can apply this plan to
+record the updated values in the Terraform state without changing any remote
+objects.
+[90m
+─────────────────────────────────────────────────────────────────────────────[0m
+
+Saved the plan to: drift-ro.bin
+
+To perform exactly these actions, run the following command to apply:
+    terraform apply "drift-ro.bin"

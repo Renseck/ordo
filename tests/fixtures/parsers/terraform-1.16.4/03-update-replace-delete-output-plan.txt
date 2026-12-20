@@ -1,0 +1,48 @@
+[0m[1mterraform_data.sensitive: Refreshing state... [id=4673e7a2-1634-d183-e3e8-9438521c1bc4][0m
+[0m[1mterraform_data.updated: Refreshing state... [id=aa9c9ef8-d42b-78cc-8c0d-b396984cd314][0m
+[0m[1mterraform_data.deleted: Refreshing state... [id=d2499b3d-f892-5705-3dec-78c733fd3a6e][0m
+[0m[1mterraform_data.forgotten: Refreshing state... [id=354d872b-2d78-8502-eca0-aa36264bf3ba][0m
+[0m[1mterraform_data.replaced: Refreshing state... [id=f9da670c-2bc1-f56e-bcff-22d8ec838991][0m
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  [33m~[0m update in-place[0m
+  [31m-[0m destroy[0m
+[31m-[0m/[32m+[0m destroy and then create replacement[0m
+
+Terraform will perform the following actions:
+
+[1m  # terraform_data.deleted[0m will be [1m[31mdestroyed[0m
+  # (because terraform_data.deleted is not in configuration)
+[0m  [31m-[0m[0m resource "terraform_data" "deleted" {
+      [31m-[0m[0m id     = "d2499b3d-f892-5705-3dec-78c733fd3a6e" [90m-> null[0m[0m
+      [31m-[0m[0m input  = "gone-later" [90m-> null[0m[0m
+      [31m-[0m[0m output = "gone-later" [90m-> null[0m[0m
+    }
+
+[1m  # terraform_data.replaced[0m must be [1m[31mreplaced[0m
+[0m[31m-[0m/[32m+[0m[0m resource "terraform_data" "replaced" {
+      [33m~[0m[0m id               = "f9da670c-2bc1-f56e-bcff-22d8ec838991" -> (known after apply)
+      [33m~[0m[0m output           = "same" -> (known after apply)
+      [33m~[0m[0m triggers_replace = "t1" [33m->[0m[0m "t2"
+        [90m# (1 unchanged attribute hidden)[0m[0m
+    }
+
+[1m  # terraform_data.updated[0m will be updated in-place
+[0m  [33m~[0m[0m resource "terraform_data" "updated" {
+        id     = "aa9c9ef8-d42b-78cc-8c0d-b396984cd314"
+      [33m~[0m[0m input  = "v1" [33m->[0m[0m "v2"
+      [33m~[0m[0m output = "v1" -> (known after apply)
+    }
+
+[1mPlan:[0m [0m1 to add, 1 to change, 2 to destroy.
+
+Changes to Outputs:
+  [33m~[0m[0m o = "v1" -> (known after apply)
+[90m
+─────────────────────────────────────────────────────────────────────────────[0m
+
+Saved the plan to: plan.bin
+
+To perform exactly these actions, run the following command to apply:
+    terraform apply "plan.bin"

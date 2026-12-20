@@ -1,0 +1,10 @@
+[0m[1mterraform_data.sensitive: Refreshing state... [id=4673e7a2-1634-d183-e3e8-9438521c1bc4][0m
+[0m[1mterraform_data.updated: Refreshing state... [id=aa9c9ef8-d42b-78cc-8c0d-b396984cd314][0m
+[0m[1mterraform_data.replaced: Refreshing state... [id=f9da670c-2bc1-f56e-bcff-22d8ec838991][0m
+[0m[1mterraform_data.forgotten: Refreshing state... [id=354d872b-2d78-8502-eca0-aa36264bf3ba][0m
+[0m[1mterraform_data.deleted: Refreshing state... [id=d2499b3d-f892-5705-3dec-78c733fd3a6e][0m
+
+[0m[1m[32mNo changes.[0m[1m Your infrastructure matches the configuration.[0m
+
+[0mTerraform has compared your real infrastructure against your configuration
+and found no differences, so no changes are needed.

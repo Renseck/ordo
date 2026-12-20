@@ -3,6 +3,7 @@
 
 pub mod ansible;
 pub mod tfapply;
+pub mod tfplan;
 
 use std::collections::BTreeMap;
 

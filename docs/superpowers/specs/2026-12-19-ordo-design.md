@@ -1071,9 +1071,11 @@ memory only):
 - Sets (D78): `tf.addresses.destroy`, `.replace`, `.change`, `.drift`, sets of exact strings.
 - Absent arrays (D76): an absent `resource_changes`, `output_changes` or `resource_drift` is empty; an absent
   `importing` means not imported. Terraform declares these fields `omitempty`; the 1.16.4 fixtures omit
-  `resource_drift` in every plan and `resource_changes` in the refresh-only plan. A present field must be an array of
-  objects with `address` (and `change.actions` where counted); any other shape is a parser error. The drift fixture
-  (V7) shows `resource_drift` at 1.16.4 in that shape, in the normal and the refresh-only plan.
+  `resource_drift` in every plan without drift and `resource_changes` in the refresh-only plans. A present
+  `resource_changes` or `resource_drift` must be an array of objects with `address` and `change.actions`; a present
+  `output_changes` is, as the JSON format documents it, an object of output name to a change with `actions`; a
+  present `importing` must be an object. Any other shape is a parser error. The drift fixture (V7) shows
+  `resource_drift` at 1.16.4 in that shape, in the normal and the refresh-only plan.
 - The record keeps only these counts and address sets.
 
 `terraform-apply` (input: normalised stdout):
