@@ -104,6 +104,11 @@ fn a_failing_parser_gate_fails_a_block() {
     let id = submit(&f, RECAP_FAILED);
     let mut pty = f.pty(&["approve", &id]);
     let text = pty.expect("approve: type the first 8 hex digits");
+    assert!(text.contains("parser 1 ansible-recap"), "{text}");
+    assert!(
+        text.contains("parser gate: {\"name\":\"ansible.web.failed\""),
+        "{text}"
+    );
     pty.type_line(&document_hash(&text)[..8]);
     assert_ne!(pty.wait(), 0, "{}", pty.text());
     let r = record(&f);

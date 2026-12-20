@@ -262,6 +262,9 @@ pub struct Job<'a> {
     pub parsers: &'a [ParserSpec],
     /// Whether a gate or reference names `ansible.changed_tasks` of this step (spec 10.7).
     pub changed_tasks: bool,
+    /// Per parser, aligned with `parsers`: `None` for a scriptless parser; for a parser
+    /// script its final text, or the error that filling its preamble gave (D82).
+    pub parser_texts: Vec<Option<Result<String, String>>>,
     /// Declared `sets` (pipelines); `None` for a block.
     pub sets: Option<&'a [String]>,
     /// The no-gates reason.
@@ -275,6 +278,16 @@ pub struct Job<'a> {
 }
 
 fn spec_for(job: &Job) -> StepSpec {
+    spec_with(job, job.text.clone(), job.timeout, None)
+}
+
+/// The spec of the step's process, or of its `k`-th parser script (D45).
+fn spec_with(
+    job: &Job,
+    text: String,
+    timeout: Option<std::time::Duration>,
+    parser: Option<u32>,
+) -> StepSpec {
     let lookup = |k: &str| var(k);
     let e = job.executor;
     StepSpec {
@@ -287,14 +300,15 @@ fn spec_for(job: &Job) -> StepSpec {
         file: e.file.clone(),
         run_id: job.run_id.to_owned(),
         step_n: job.n,
+        parser,
         env: child_env(e.env.as_ref(), &lookup),
         cwd: e
             .workdir
             .clone()
             .filter(|_| e.argv_prefix.is_none())
             .map(PathBuf::from),
-        text: job.text.clone(),
-        timeout: job.timeout,
+        text,
+        timeout,
     }
 }
 
@@ -340,15 +354,33 @@ pub fn run_job(
         _ => (Vec::new(), Vec::new()),
     };
     let artifact_failed = !artifact_warnings.is_empty();
-    // Parsers before the contract gates (D42): scriptless ones read the output in memory
-    // whether or not rc matched.
-    let runs: Vec<Result<Values, ParserError>> = job
-        .parsers
-        .iter()
-        .map(|p| parsers::run_scriptless(p.parser, &normalised.lines, job.changed_tasks))
-        .collect();
+    // Parsers in declaration order (D42): scriptless ones read the output in memory whether
+    // or not rc matched; a parser script runs only after rc matched and the artifacts hashed.
+    let mut runs: Vec<ParserDone> = Vec::with_capacity(job.parsers.len());
+    let mut parser_cancelled = false;
+    for (i, p) in job.parsers.iter().enumerate() {
+        let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let text = job.parser_texts.get(i).cloned().flatten();
+        let done = match text {
+            None => ParserDone::ran(parsers::run_scriptless(
+                p.parser,
+                &normalised.lines,
+                job.changed_tasks,
+            )),
+            Some(_) if !rc_ok || artifact_failed || parser_cancelled => ParserDone::not_run(),
+            Some(Err(e)) => ParserDone::ran(Err(ParserError(format!("preamble-failed: {e}")))),
+            Some(Ok(text)) => {
+                let rules = std::mem::replace(streams.rules_mut(), Rules::new(Vec::new()));
+                let (done, rules) = run_parser_script(job, p, k, text, &dir, rules, term)?;
+                *streams.rules_mut() = rules;
+                done
+            }
+        };
+        parser_cancelled |= done.cancelled;
+        runs.push(done);
+    }
     let mut values = Values::new();
-    for v in runs.iter().flatten() {
+    for v in runs.iter().filter_map(|d| d.result.as_ref()?.as_ref().ok()) {
         values.extend(v.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     let scope = WithParsed {
@@ -375,10 +407,11 @@ pub fn run_job(
         ));
     }
     let mut parser_records = Vec::new();
-    for (p, result) in job.parsers.iter().zip(&runs) {
-        let run = match result {
-            Ok(v) => ParserRun::Values(v),
-            Err(e) => ParserRun::Failed(e),
+    for (p, done) in job.parsers.iter().zip(&runs) {
+        let run = match &done.result {
+            Some(Ok(v)) => ParserRun::Values(v),
+            Some(Err(e)) => ParserRun::Failed(e),
+            None => ParserRun::NotRun,
         };
         let outcomes = ordo_gate::eval::evaluate_parser_gates(&p.gates, run, &parsed, &scope);
         let source = format!("parser:{}", p.parser.as_str());
@@ -393,11 +426,19 @@ pub fn run_job(
         }
         parser_records.push(ParserRecord {
             parser: p.parser,
-            outcome: match result {
-                Ok(_) => ParserOutcome::Parsed,
-                Err(_) => ParserOutcome::ParserError,
+            outcome: match &done.result {
+                Some(Ok(_)) => ParserOutcome::Parsed,
+                Some(Err(_)) => ParserOutcome::ParserError,
+                None => ParserOutcome::ParserNotRun,
             },
-            error: result.as_ref().err().map(|e| e.0.clone()),
+            error: done
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .map(|e| e.0.clone()),
+            text: done.text.as_ref().map(|t| streams.rules_mut().value(t)),
+            rc: done.rc,
+            stderr: done.stderr.clone(),
         });
     }
     let parsed_record = values
@@ -421,6 +462,8 @@ pub fn run_job(
         })
         .collect();
     let cause = match run.end {
+        // A cancel confirmed while a parser script ran cancels the step (spec 9.5).
+        End::Exited if parser_cancelled => Cause::Cancelled,
         End::Exited => Cause::Exited,
         End::Timeout => Cause::Timeout,
         End::Cancelled => Cause::Cancelled,
@@ -511,6 +554,82 @@ pub fn run_job(
         actuals,
         parsed: values,
     })
+}
+
+/// How one parser of a step ended.
+struct ParserDone {
+    /// Its values or error; `None` when it did not run (D42).
+    result: Option<Result<Values, ParserError>>,
+    /// A parser script's final text (unredacted, redacted when recorded).
+    text: Option<String>,
+    /// A parser script's rc.
+    rc: Option<i32>,
+    /// A parser script's stored stderr.
+    stderr: Option<ordo_model::record::OutputSummary>,
+    /// Whether the human cancelled while it ran.
+    cancelled: bool,
+}
+
+impl ParserDone {
+    fn ran(result: Result<Values, ParserError>) -> ParserDone {
+        ParserDone {
+            result: Some(result),
+            text: None,
+            rc: None,
+            stderr: None,
+            cancelled: false,
+        }
+    }
+
+    fn not_run() -> ParserDone {
+        ParserDone {
+            result: None,
+            text: None,
+            rc: None,
+            stderr: None,
+            cancelled: false,
+        }
+    }
+}
+
+/// Runs the `k`-th parser script of a step through the step's executor, on pipes, never in a
+/// PTY (spec 10.7, D45): stdout is held in memory only and parsed; stderr is stored, redacted,
+/// in `parser-<k>.err.raw`; a non-zero rc, a timeout, a failed hand-off or spawn is a parser
+/// error. Returns the rules, with this script's redaction counts added.
+fn run_parser_script(
+    job: &Job,
+    p: &ParserSpec,
+    k: u32,
+    text: String,
+    dir: &std::path::Path,
+    rules: Rules,
+    term: &mut Term,
+) -> Result<(ParserDone, Rules), Fail> {
+    let timeout = step_timeout(p.timeout.as_deref())?;
+    let spec = spec_with(job, text.clone(), timeout, Some(k));
+    let mut streams = StepStreams::parser(dir, k, rules).map_err(internal("parser streams"))?;
+    let mut control = StepControl { term, echo: false };
+    let run = run_step(&spec, &mut streams, &mut control);
+    let result = match &run.end {
+        End::Exited if run.rc == Some(0) => parsers::run_script_parser(p.parser, streams.stdout()),
+        End::Exited => Err(ParserError(format!(
+            "the parser script exited with {}",
+            run.rc.map_or("no code".into(), |c| c.to_string())
+        ))),
+        End::Timeout => Err(ParserError("the parser script timed out".into())),
+        End::Cancelled => Err(ParserError("the parser script was cancelled".into())),
+        End::Handoff(m) => Err(ParserError(format!("hand-off: {m}"))),
+        End::Spawn(m) => Err(ParserError(format!("spawn: {m}"))),
+    };
+    let stderr = streams.outputs().err;
+    let done = ParserDone {
+        result: Some(result),
+        text: Some(text),
+        rc: run.rc,
+        stderr: Some(stderr),
+        cancelled: run.end == End::Cancelled,
+    };
+    Ok((done, streams.into_rules()))
 }
 
 /// A gate's record (redacted actual and resolved operand); a failed gate is added to `failed`
@@ -666,6 +785,7 @@ fn block_job<'a>(
         rc_expected: p.block.rc,
         gates: &p.block.gates,
         parsers: &p.block.parsers,
+        parser_texts: vec![None; p.block.parsers.len()],
         changed_tasks: p
             .block
             .parsers

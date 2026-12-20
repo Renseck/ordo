@@ -64,9 +64,10 @@ impl Stored {
 /// The writer of one step's streams.
 pub struct StepStreams {
     dir: PathBuf,
-    out: Stored,
+    /// `None` for a parser script: its stdout is held in memory only (spec 10.7).
+    out: Option<Stored>,
     err: Stored,
-    index: File,
+    index: Option<File>,
     rules: Rules,
     stdout: Vec<u8>,
 }
@@ -77,9 +78,23 @@ impl StepStreams {
         std::fs::create_dir_all(dir)?;
         Ok(StepStreams {
             dir: dir.to_path_buf(),
-            out: Stored::create(&dir.join("out.raw"))?,
+            out: Some(Stored::create(&dir.join("out.raw"))?),
             err: Stored::create(&dir.join("err.raw"))?,
-            index: File::create(dir.join("index.jsonl"))?,
+            index: Some(File::create(dir.join("index.jsonl"))?),
+            rules,
+            stdout: Vec::new(),
+        })
+    }
+
+    /// The streams of the `k`-th parser script of the step in `dir` (D45): stdout is held in
+    /// memory only, never written; stderr goes, redacted, to `parser-<k>.err.raw`.
+    pub fn parser(dir: &Path, k: u32, rules: Rules) -> io::Result<StepStreams> {
+        std::fs::create_dir_all(dir)?;
+        Ok(StepStreams {
+            dir: dir.to_path_buf(),
+            out: None,
+            err: Stored::create(&dir.join(format!("parser-{k}.err.raw")))?,
+            index: None,
             rules,
             stdout: Vec::new(),
         })
@@ -95,7 +110,10 @@ impl StepStreams {
         if stream != Stream::Err {
             self.stdout.extend_from_slice(bytes);
         }
-        let lines = self.target(stream).buffer.push(bytes);
+        let Some(target) = self.target(stream) else {
+            return Ok(());
+        };
+        let lines = target.buffer.push(bytes);
         for line in lines {
             self.store(stream, &line, at)?;
         }
@@ -105,26 +123,35 @@ impl StepStreams {
     /// Flushes the partial last lines at end of stream.
     pub fn finish(&mut self, at: &str) -> io::Result<()> {
         for stream in [Stream::Out, Stream::Err] {
-            if let Some(rest) = self.target(stream).buffer.finish() {
+            let rest = self.target(stream).and_then(|t| t.buffer.finish());
+            if let Some(rest) = rest {
                 self.store(stream, &rest, at)?;
             }
         }
-        self.out.file.sync_all()?;
+        if let Some(out) = &self.out {
+            out.file.sync_all()?;
+        }
         self.err.file.sync_all()?;
-        self.index.sync_all()
+        match &self.index {
+            Some(index) => index.sync_all(),
+            None => Ok(()),
+        }
     }
 
-    fn target(&mut self, stream: Stream) -> &mut Stored {
+    fn target(&mut self, stream: Stream) -> Option<&mut Stored> {
         match stream {
-            Stream::Out | Stream::Pty => &mut self.out,
-            Stream::Err => &mut self.err,
+            Stream::Out | Stream::Pty => self.out.as_mut(),
+            Stream::Err => Some(&mut self.err),
         }
     }
 
     fn store(&mut self, stream: Stream, raw: &[u8], at: &str) -> io::Result<()> {
         let redacted = self.rules.line(raw);
         let target = match stream {
-            Stream::Out | Stream::Pty => &mut self.out,
+            Stream::Out | Stream::Pty => match self.out.as_mut() {
+                Some(out) => out,
+                None => return Ok(()),
+            },
             Stream::Err => &mut self.err,
         };
         let offset = target.bytes;
@@ -138,9 +165,12 @@ impl StepStreams {
             "offset": offset,
             "len": redacted.len(),
         });
+        let Some(index) = self.index.as_mut() else {
+            return Ok(());
+        };
         let mut line = entry.to_string().into_bytes();
         line.push(b'\n');
-        self.index.write_all(&line)
+        index.write_all(&line)
     }
 
     /// The unredacted stdout (or pty stream), for gate evaluation; never written anywhere.
@@ -153,12 +183,17 @@ impl StepStreams {
         &mut self.rules
     }
 
-    /// The stored streams' summaries.
+    /// The stored streams' summaries (an empty `out` for a parser script).
     pub fn outputs(&self) -> Outputs {
         Outputs {
-            out: self.out.summary(),
+            out: self.out.as_ref().map(Stored::summary).unwrap_or_default(),
             err: self.err.summary(),
         }
+    }
+
+    /// The rules, taken back (a parser script's redaction counts join its step's).
+    pub fn into_rules(self) -> Rules {
+        self.rules
     }
 }
 
@@ -191,6 +226,34 @@ mod tests {
         let o = s.outputs();
         assert_eq!((o.out.bytes, o.out.lines, o.err.lines), (22, 1, 1));
         assert_eq!(o.out.sha256.len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_parser_script_keeps_stdout_in_memory_only_d45() {
+        let dir = std::env::temp_dir().join(format!("ordo-pstreams-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = Rules::new(vec![
+            Rule::new("k", "KEY-[0-9]+").unwrap_or_else(|e| panic!("{e}")),
+        ]);
+        let mut s = StepStreams::parser(&dir, 2, rules).unwrap_or_else(|e| panic!("{e}"));
+        s.chunk(Stream::Out, b"{\"secret\": \"KEY-1\"}\n", "t1")
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.chunk(Stream::Err, b"warn KEY-2\n", "t2")
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.finish("t3").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.stdout(), b"{\"secret\": \"KEY-1\"}\n");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(names, ["parser-2.err.raw"]);
+        let err = std::fs::read(dir.join("parser-2.err.raw")).unwrap_or_default();
+        assert_eq!(err, b"warn [REDACTED:k]\n");
+        assert_eq!(s.outputs().out.bytes, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

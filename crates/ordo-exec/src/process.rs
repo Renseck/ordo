@@ -38,6 +38,9 @@ pub struct StepSpec {
     pub run_id: String,
     /// The step number (names the hand-off file).
     pub step_n: u32,
+    /// The parser's 1-based position in the step, when this runs a parser script: its hand-off
+    /// file is `<n>-parser-<k><ext>` (D45).
+    pub parser: Option<u32>,
     /// The child's whole environment.
     pub env: Vec<(String, String)>,
     /// The child's working directory.
@@ -136,7 +139,10 @@ pub(crate) fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, Stri
         .as_ref()
         .ok_or("file hand-off without [executors.<name>.file]")?;
     let dir = Path::new(&file.console_dir).join(&spec.run_id);
-    let name = format!("step-{}{}", spec.step_n, file.ext);
+    let name = match spec.parser {
+        None => format!("step-{}{}", spec.step_n, file.ext),
+        Some(k) => format!("{}-parser-{k}{}", spec.step_n, file.ext),
+    };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let guard = HandoffDir(dir.clone());
     let path = dir.join(&name);

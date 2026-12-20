@@ -249,6 +249,10 @@ fn withhold_step(step: &mut Value, pipeline: bool) {
     {
         if let Some(p) = parser.as_object_mut() {
             p.remove("error");
+            // A parser script's final text carries the step's var values, like its step text.
+            if pipeline {
+                p.remove("text");
+            }
         }
     }
     for gate in s

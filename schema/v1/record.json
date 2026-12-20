@@ -826,6 +826,32 @@
         "parser": {
           "description": "Which parser.",
           "$ref": "#/$defs/ParserKind"
+        },
+        "rc": {
+          "description": "A parser script's rc; absent when it did not exit by itself.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "stderr": {
+          "description": "A parser script's stored stderr, `steps/<n>/parser-<k>.err.raw` (D45); its stdout is\nnever stored.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "description": "A parser script's final text (redacted, D82); absent for a scriptless parser and for one\nthat did not run.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

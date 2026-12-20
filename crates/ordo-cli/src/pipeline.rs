@@ -108,6 +108,11 @@ pub struct RunPrep {
     pub locks: Vec<String>,
     /// Lint findings on the script.
     pub lints: Vec<ApprovalLint>,
+    /// Per parser, aligned with `step.parsers`: a parser script's template (D82); `None` for
+    /// a scriptless parser.
+    pub parsers: Vec<Option<Template>>,
+    /// Per parser: a parser script's static text as approved; `None` for a scriptless parser.
+    pub parser_texts: Vec<Option<String>>,
 }
 
 /// What a prepared step is.
@@ -265,6 +270,46 @@ fn run_prep(
     )
     .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))?;
     let text = template.static_text();
+    let mut parsers = Vec::with_capacity(step.parsers.len());
+    for (i, p) in step.parsers.iter().enumerate() {
+        if ordo_gate::parsers::is_scriptless(p.parser) {
+            parsers.push(None);
+            continue;
+        }
+        // D82: the step's static assignments plus the artifact the parser names; the step's
+        // var slots; no nonce.
+        let mut with_own = named.clone();
+        let own = p
+            .artifact
+            .as_ref()
+            .and_then(|a| c.produced.get(a))
+            .filter(|a| !named.iter().any(|n| n.name == a.name));
+        with_own.extend(own.map(|a| crate::artifacts::Named {
+            name: a.name.clone(),
+            path: a.path.clone(),
+        }));
+        let (artifacts, artifact_paths) =
+            crate::artifacts::preamble_values(executor, c.run_id, &with_own);
+        let pvalues = ordo_exec::preamble::Values {
+            artifacts,
+            artifact_paths,
+            ..values.clone()
+        };
+        let script = ordo_config::pipeline::parser_script_text(p, &c.project.defs.scripts);
+        let t = Template::parser(
+            executor.dialect,
+            &pvalues,
+            slots,
+            executor.init.as_deref(),
+            script,
+        )
+        .map_err(|e| Refused::invalid(format!("step {} parser {}: {e}", step.id, i + 1)))?;
+        parsers.push(Some(t));
+    }
+    let parser_texts = parsers
+        .iter()
+        .map(|t| t.as_ref().map(Template::static_text))
+        .collect();
     let allowed = allowed_locks(&c.project.config);
     let locks = lock_names(&step.locks, c.inputs, c.run_id, allowed)
         .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))?;
@@ -281,6 +326,8 @@ fn run_prep(
         text,
         locks,
         lints,
+        parsers,
+        parser_texts,
     })
 }
 
@@ -483,7 +530,7 @@ fn step_json(s: &PStep) -> Value {
                                     "show": a.show }),
         Kind::Run(r) => json!({ "n": s.n, "stage": s.stage, "id": s.id, "type": "run",
                                 "finally": s.finally, "step": r.step, "step_text": r.text,
-                                "locks": r.locks }),
+                                "parser_texts": r.parser_texts, "locks": r.locks }),
     }
 }
 
@@ -607,6 +654,28 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
     }
     println!("step text:\n{rule}");
     print!("{}", r.text);
+    for (i, (p, text)) in st.parsers.iter().zip(&r.parser_texts).enumerate() {
+        let artifact = p
+            .artifact
+            .as_deref()
+            .map(|a| format!(" on artifact {a}"))
+            .unwrap_or_default();
+        println!(
+            "{rule}\nparser {} {}{artifact}; timeout {}",
+            i + 1,
+            p.parser.as_str(),
+            p.timeout.as_deref().unwrap_or("none")
+        );
+        for g in &p.gates {
+            let spec = serde_json::to_string(g).unwrap_or_default();
+            let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
+            println!("parser gate: {spec}{waivable}");
+        }
+        if let Some(text) = text {
+            println!("parser script text:\n{rule}");
+            print!("{text}");
+        }
+    }
 }
 
 /// The approve-step document (D29): canonical JSON of the run id, the step id, the run's

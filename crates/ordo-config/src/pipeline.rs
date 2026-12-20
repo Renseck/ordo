@@ -37,6 +37,18 @@ pub fn script_text<'a>(step: &'a RunStep, scripts: &'a BTreeMap<String, String>)
     }
 }
 
+/// A parser script's text: inline, or the file's from the definitions (empty when neither).
+pub fn parser_script_text<'a>(
+    parser: &'a ordo_model::pipeline::ParserSpec,
+    scripts: &'a BTreeMap<String, String>,
+) -> &'a str {
+    match (&parser.script, &parser.file) {
+        (Some(s), _) => s,
+        (None, Some(f)) => scripts.get(f).map_or("", String::as_str),
+        (None, None) => "",
+    }
+}
+
 /// Every main step in order with its stage id.
 pub fn main_steps(p: &Pipeline) -> impl Iterator<Item = (&str, &Step)> {
     p.stages
@@ -120,11 +132,6 @@ fn not_yet(what: &str, feature: &str, errors: &mut Vec<String>) {
 }
 
 fn p1b_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
-    for p in &r.parsers {
-        if !ordo_gate::parsers::is_scriptless(p.parser) {
-            not_yet(what, "parser scripts", errors);
-        }
-    }
     if r.opens.is_some() || r.closes.is_some() {
         not_yet(what, "obligations", errors);
     }
@@ -226,12 +233,13 @@ fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
         }
         gate_reference_errors(what, g, scope, errors);
     }
-    for p in &r.parsers {
-        if ordo_gate::parsers::is_scriptless(p.parser)
-            && (p.artifact.is_some()
-                || p.file.is_some()
-                || p.script.is_some()
-                || p.timeout.is_some())
+    for (i, p) in r.parsers.iter().enumerate() {
+        if !ordo_gate::parsers::is_scriptless(p.parser) {
+            parser_script_errors(&format!("{what}: parser {}", i + 1), p, ctx.scripts, errors);
+        } else if p.artifact.is_some()
+            || p.file.is_some()
+            || p.script.is_some()
+            || p.timeout.is_some()
         {
             errors.push(format!(
                 "{what}: {} reads the step's output: no artifact, file, script or timeout",
@@ -270,6 +278,27 @@ fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
             errors.push(format!("{what}: {at} and {other} both become {var} (D38)"));
         }
     }
+}
+
+/// A parser script (spec 10.7, D45): exactly one of `file` and `script`, not empty, no NUL;
+/// a `timeout` that parses.
+fn parser_script_errors(
+    what: &str,
+    p: &ordo_model::pipeline::ParserSpec,
+    scripts: &BTreeMap<String, String>,
+    errors: &mut Vec<String>,
+) {
+    if p.file.is_some() == p.script.is_some() {
+        errors.push(format!("{what}: exactly one of file and script"));
+    }
+    let text = parser_script_text(p, scripts);
+    if text.trim().is_empty() {
+        errors.push(format!("{what}: the script is empty"));
+    }
+    if text.contains('\0') {
+        errors.push(format!("{what}: the script contains NUL"));
+    }
+    duration(what, "timeout", p.timeout.as_deref(), errors);
 }
 
 /// A gate's references (D39) and where it uses a parser set (D78: only as a whole `set` operand).
@@ -577,6 +606,11 @@ pub fn check_pipeline(
         for hit in forbid_hits(config, script_text(r, scripts)) {
             hits.push(format!("step {}: {hit}", r.id));
         }
+        for (i, p) in r.parsers.iter().enumerate() {
+            for hit in forbid_hits(config, parser_script_text(p, scripts)) {
+                hits.push(format!("step {} parser {}: {hit}", r.id, i + 1));
+            }
+        }
     }
     (ctx.errors, hits)
 }
@@ -633,6 +667,21 @@ fn artifact_errors(config: &ProjectConfig, pipe: &Pipeline, errors: &mut Vec<Str
                 executor: &r.executor,
             };
             produced.insert(&p.name, entry);
+        }
+        // A parser names an artifact of its own step or an earlier one, on its executor (D83).
+        for (i, p) in r.parsers.iter().enumerate() {
+            let Some(name) = &p.artifact else { continue };
+            let what = format!("{what}: parser {}", i + 1);
+            match produced.get(name.as_str()) {
+                None => errors.push(format!(
+                    "{what}: artifact {name} is not produced by this or an earlier step"
+                )),
+                Some(o) if o.executor != r.executor => errors.push(format!(
+                    "{what}: artifact {name} lives on executor {} (D83)",
+                    o.executor
+                )),
+                Some(_) => {}
+            }
         }
     }
 }
@@ -802,7 +851,22 @@ no_gates = "cleanup"
             "  script = \"true\"\n  gates",
             "  script = \"true\"\n  parsers = [{ parser = \"terraform-plan\", script = \"x\" }]\n  gates",
         );
-        assert!(errors(&script).contains("parser scripts arrive in P1b"));
+        assert_eq!(errors(&script), "");
+        let both = script.replace(
+            "script = \"x\" }",
+            "script = \"x\", file = \".ordo/p.sh\" }",
+        );
+        assert!(errors(&both).contains("parser 1: exactly one of file and script"));
+        let empty = script.replace("script = \"x\" }", "script = \" \", timeout = \"soon\" }");
+        let e = errors(&empty);
+        assert!(
+            e.contains("the script is empty") && e.contains("timeout"),
+            "{e}"
+        );
+        let art = script.replace("script = \"x\" }", "script = \"x\", artifact = \"nope\" }");
+        assert!(errors(&art).contains("artifact nope is not produced"));
+        let forbidden = script.replace("script = \"x\" }", "script = \"sops -d s\" }");
+        assert!(check(&forbidden).1.iter().any(|h| h.contains("parser 1")));
         let extra = BASE.replace(
             "  script = \"true\"\n  gates",
             "  script = \"true\"\n  parsers = [{ parser = \"ansible-recap\", timeout = \"1m\" }]\n  gates",

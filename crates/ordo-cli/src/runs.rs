@@ -26,6 +26,15 @@ pub fn raw_mismatches(record: &RunRecord, run_dir: &std::path::Path) -> Vec<Stri
     let mut bad = Vec::new();
     for s in record.steps.iter().chain(&record.finally) {
         let dir = run_dir.join("steps").join(s.n.to_string());
+        // D45, D54: a parser script's stored stderr is re-hashed like the step's streams.
+        for (i, p) in s.parsers.iter().enumerate() {
+            let Some(summary) = &p.stderr else { continue };
+            let k = i + 1;
+            let bytes = std::fs::read(dir.join(format!("parser-{k}.err.raw"))).unwrap_or_default();
+            if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
+                bad.push(format!("step {} parser {k} stderr", s.n));
+            }
+        }
         let Some(output) = &s.output else {
             continue;
         };

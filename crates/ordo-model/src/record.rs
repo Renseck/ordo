@@ -349,6 +349,17 @@ pub struct ParserRecord {
     /// The parser error, when it failed (never quotes the parsed input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A parser script's final text (redacted, D82); absent for a scriptless parser and for one
+    /// that did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A parser script's rc; absent when it did not exit by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc: Option<i32>,
+    /// A parser script's stored stderr, `steps/<n>/parser-<k>.err.raw` (D45); its stdout is
+    /// never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<OutputSummary>,
 }
 
 /// One stored stream's summary.

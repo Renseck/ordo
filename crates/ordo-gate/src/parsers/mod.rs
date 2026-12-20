@@ -58,3 +58,13 @@ pub fn run_scriptless(
         }
     }
 }
+
+/// Runs a parser that reads its script's stdout, held in memory only (spec 10.7).
+pub fn run_script_parser(parser: ParserKind, stdout: &[u8]) -> Result<Values, ParserError> {
+    match parser {
+        ParserKind::TerraformPlan => tfplan::parse(stdout),
+        ParserKind::AnsibleRecap | ParserKind::TerraformApply => {
+            err("this parser reads the step's output, not a script's")
+        }
+    }
+}

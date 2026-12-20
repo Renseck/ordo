@@ -92,6 +92,28 @@ impl Template {
         init: Option<&str>,
         script: &str,
     ) -> Result<Template, PreambleError> {
+        Template::build(dialect, values, slots, init, script, true)
+    }
+
+    /// The template of a parser script (D82): as a step's, without the `ORDO_NONCE` slot.
+    pub fn parser(
+        dialect: Dialect,
+        values: &Values,
+        slots: &[(String, String)],
+        init: Option<&str>,
+        script: &str,
+    ) -> Result<Template, PreambleError> {
+        Template::build(dialect, values, slots, init, script, false)
+    }
+
+    fn build(
+        dialect: Dialect,
+        values: &Values,
+        slots: &[(String, String)],
+        init: Option<&str>,
+        script: &str,
+        nonce: bool,
+    ) -> Result<Template, PreambleError> {
         let mut entries: Vec<(String, String, Option<String>)> = vec![
             (
                 "run id".into(),
@@ -103,8 +125,10 @@ impl Template {
                 "ORDO_STEP_ID".into(),
                 Some(values.step_id.clone()),
             ),
-            ("nonce".into(), "ORDO_NONCE".into(), None),
         ];
+        if nonce {
+            entries.push(("nonce".into(), "ORDO_NONCE".into(), None));
+        }
         if let Some(a) = &values.artifacts {
             entries.push(("artifacts".into(), "ORDO_ARTIFACTS".into(), Some(a.clone())));
         }
@@ -290,6 +314,25 @@ mod tests {
             let block = render(dialect, &v, Some("init x")).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(filled, step_text(&block, "echo hi"), "{dialect:?}");
         }
+    }
+
+    #[test]
+    fn a_parser_template_has_the_step_slots_but_no_nonce_d82() {
+        let t = Template::parser(
+            Dialect::Sh,
+            &values(),
+            &slots(),
+            None,
+            "terraform show -json x",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!t.slots().contains(&&Slot::Nonce));
+        assert_eq!(t.slots().len(), 2);
+        let (text, _) = t
+            .fill("unused", &|_, _| Fill::Value("v".into()))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!text.contains("ORDO_NONCE="), "{text}");
+        assert!(text.contains("export ORDO_INPUT_STACK='net'"), "{text}");
     }
 
     #[test]

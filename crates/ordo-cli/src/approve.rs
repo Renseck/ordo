@@ -653,6 +653,16 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
             if g.is_waivable() { "  (waivable)" } else { "" }
         );
     }
+    for (i, parser) in b.parsers.iter().enumerate() {
+        println!("parser {} {}", i + 1, parser.parser.as_str());
+        for g in &parser.gates {
+            let spec = serde_json::to_string(g).unwrap_or_default();
+            println!(
+                "parser gate: {spec}{}",
+                if g.is_waivable() { "  (waivable)" } else { "" }
+            );
+        }
+    }
     if let Some(n) = &b.no_gates {
         println!("no gates: {n}");
     }

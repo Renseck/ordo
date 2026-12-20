@@ -365,6 +365,7 @@ mod tests {
             }),
             run_id: "r-pty".into(),
             step_n: 1,
+            parser: None,
             env: child_env(None, &lookup),
             cwd: None,
             text: text.into(),

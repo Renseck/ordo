@@ -327,6 +327,18 @@ impl<'a> Driver<'a> {
         };
         // A fill error fails this step before anything is spawned; it never aborts the run (D28).
         let filled = r.template.fill(&nonce, &fill);
+        // D82: a parser script's slots get the step's values or comments; it has no nonce.
+        let parser_texts = r
+            .parsers
+            .iter()
+            .map(|t| {
+                t.as_ref().map(|t| {
+                    t.fill("", &fill)
+                        .map(|(text, _)| text)
+                        .map_err(|e| e.to_string())
+                })
+            })
+            .collect();
         let (text, unassigned, fill_error) = match filled {
             Ok((text, unassigned)) => (text, unassigned, None),
             Err(e) => (r.text.clone(), Vec::new(), Some(e.to_string())),
@@ -374,6 +386,7 @@ impl<'a> Driver<'a> {
             rc_expected: r.step.rc,
             gates: &r.step.gates,
             parsers: &r.step.parsers,
+            parser_texts,
             changed_tasks: ordo_config::pipeline::wants_changed_tasks(&self.p.pipeline, &s.id),
             sets: Some(&r.step.sets),
             no_gates: r.step.no_gates.clone(),
