@@ -1,7 +1,8 @@
 # Decisions
 
 Each decision: what was decided, why, and the options rejected with a one-line reason. A change is a new D that
-supersedes the old one; old entries are never edited except to add "superseded by D<n>". Sources: `docs/brainstorm.md`
+supersedes or amends the old one; an old entry is edited only to add "superseded by D<n>" or "amended by D<n>", or to
+fill in a placeholder the entry itself marked pending (D96). Sources: `docs/brainstorm.md`
 (cited as B<section>) and the design spec `docs/superpowers/specs/2026-12-19-ordo-design.md` (cited as S<section>).
 
 ## D1 Priorities
@@ -136,7 +137,7 @@ Rejected:
 
 ## D9 Dependencies
 
-One line each; no other dependency without a new line here.
+One line each; no other dependency without a new line here. (amended by D96)
 
 - clap: CLI parsing, derive; `after_help` carries the agent mode.
 - serde, serde_json: the type model and JSON I/O.
@@ -146,14 +147,13 @@ One line each; no other dependency without a new line here.
   catastrophically.
 - sha2: approval hashes, hand-off and output hashes.
 - getrandom: the per-step nonce and random suffixes from the OS RNG.
-- jiff: RFC 3339 timestamps, durations, IANA time zones (blackout, P1).
+- jiff: RFC 3339 timestamps, durations, IANA time zones (blackout, P1). (amended by D97)
 - portable-pty: ConPTY on Windows and Unix PTYs for `tty = true` steps.
 - thiserror: error types with stable codes in library crates.
 - windows-sys: job objects and console mode where hand-declared FFI is not enough.
 - libc: process groups where hand-declared FFI is not enough.
-- globset: `dirty_ignore`, `choices.glob` and `pipelines` globs (`*`, `**`, `?`, `[...]`; `/` separator; in the working
-  tree case-insensitive on Windows, case-sensitive on Linux; at the policy ref, `pipelines` and `choices.glob` match git
-  tree paths case-sensitively on every OS, D32).
+- globset: `dirty_ignore`, `choices.glob` and `pipelines` globs (`*`, `**`, `?`, `[...]`; `/` separator; case-insensitive
+  on Windows, case-sensitive on Linux). (amended by D32)
 - semver: `min_ordo`, semver 2.0 precedence.
 - crossterm: raw mode and alternate screen for passthrough in line mode (P0); ratatui uses it in P2.
 - ratatui (P2): the console TUI.
@@ -534,7 +534,7 @@ Rejected:
 
 - Letting clean working-tree definitions pass: a clean tree is not a reviewed commit.
 
-## D34 Executor `check` (O14)
+## D34 Executor `check` (O14) (amended by D87)
 
 Decision: the check runs once per operator-client start (`approve` or `start`), through `argv_prefix`, and passes on
 rc 0; rc and output, redacted before they reach disk, go into the executor snapshot. `check_timeout` is required when
@@ -564,7 +564,7 @@ Rejected:
 - Letting the human edit agent-given inputs: the request the agent made would no longer be the one approved.
 - Defaults: implicit values.
 
-## D36 Running `choices.command`
+## D36 Running `choices.command` (amended by D98)
 
 Decision: the input form shows the executor and the script and asks `run choices command for <input>? [y/N]`; the
 answer is recorded as approval `choices:<input>`. Preamble: helpers, `init`, `ORDO_RUN_ID`; no inputs and no gates.
@@ -580,7 +580,7 @@ Rejected:
 
 - Running it without a prompt: execution without a human action (hard rule 3).
 
-## D37 Canonical multi value
+## D37 Canonical multi value (amended by D89)
 
 Decision: multi values are sorted by byte order; duplicates are refused; the empty set is allowed (empty string).
 `{{ }}` and `${inputs.<n>}` use the same form. (S7.5)
@@ -659,7 +659,7 @@ Rejected:
 
 - Skipping everything after an rc failure: loses gate values the output already holds.
 
-## D43 Artifact details
+## D43 Artifact details (amended by D84, D85, D99)
 
 Decision: ordo creates `<console_root>/<run-id>/` after approval. `hash_command` stdout must start with 64 hex digits
 followed by whitespace or end of line; anything else is an error. Paths follow D32's grammar. A produced path must be
@@ -673,7 +673,7 @@ Rejected:
 
 - Deleting every artifact at run end: removes evidence the record refers to; deletion is an operator action (D11).
 
-## D44 `tf.no_changes` with imports
+## D44 `tf.no_changes` with imports (amended by D77)
 
 Decision: `tf.no_changes` also requires `tf.import` = 0. V7 settles whether `deferred` entries need the same
 treatment. (S10.7)
@@ -683,7 +683,7 @@ state.
 
 Rejected: none considered.
 
-## D45 Parser scripts
+## D45 Parser scripts (amended by D82)
 
 Decision: a parser script's hand-off file is `<n>-parser-<k><ext>`; it always runs on pipes, never tty; an optional
 `timeout` has no default, as for steps; its stderr is stored, redacted, in `steps/<n>/parser-<k>.err.raw` with its
@@ -707,7 +707,7 @@ Rejected:
 
 - Stopping at the first failed finally step: clean-up steps after it would not run.
 
-## D47 Finally steps after a crash
+## D47 Finally steps after a crash (amended by D85, D91, D92)
 
 Decision: at approval the approval document is stored as history in `runs/<id>/approval.json`. Recovery creates a new
 run with `definition.source = "recovery"` and `recovers: <run>`. Its document is the finally steps from the stored
@@ -736,7 +736,7 @@ Rejected:
 
 - Releasing and re-taking pipeline locks around steps: another run could take them in between.
 
-## D49 Blackout details
+## D49 Blackout details (amended by D88, D94)
 
 Decision: `weekdays` and `days` combine with AND. For a window that crosses midnight the conditions are evaluated on
 the start day. `from == to` is a load error. Local times resolve with jiff's `Disambiguation::Compatible`. An override
@@ -750,7 +750,7 @@ Rejected:
 
 - The OS tz database: a Debian without tzdata or a musl build would behave differently.
 
-## D50 Obligations
+## D50 Obligations (amended by D90)
 
 Decision: `closes` with none open is a warning (`obligation-not-open`) and the step still passes. `opens` when
 already open rewrites the file, keeps the earlier opener in `previous`, and warns `obligation-reopened`. New
@@ -841,7 +841,7 @@ Rejected:
 - One plan: too large to review and execute in one piece.
 - Two phases: the spec amendment covers both halves.
 
-## D58 What counts toward `changed_tasks`
+## D58 What counts toward `changed_tasks` (amended by D80)
 
 Decision: handlers count under their own name; loop lines count once per task; diff text is skipped. (I) until the
 V9 fixtures confirm or correct it. (S10.7)
@@ -850,7 +850,7 @@ Rationale: spec 10.7 did not cover `RUNNING HANDLER` headers, loop lines or `--d
 
 Rejected: none considered before the fixtures.
 
-## D59 Deleting a symlinked artifact (V4)
+## D59 Deleting a symlinked artifact (V4) (amended by D84)
 
 Decision: every path component under `<root>/<run-id>/` is checked with `symlink_metadata`, not only the last one,
 both at hash time and at delete time. A symlinked component anywhere fails hashing (`artifact-missing`) and is never
@@ -947,7 +947,7 @@ Rejected:
 
 - Exit 10: a forbid match is a valid definition refused by policy, not an invalid one.
 
-## D66 Cancel during the finally phase
+## D66 Cancel during the finally phase (amended by D95)
 
 Decision: a cancel while a finally step runs kills it (outcome `cancelled` or `unknown_on_target`); each remaining
 finally step is then offered `y/N`, `always` steps highlighted, as in crash recovery. A second cancel or end of input
@@ -988,7 +988,7 @@ Rationale: the record must show what was not pinned.
 
 Rejected: none considered.
 
-## D69 Lock names checked at prepare
+## D69 Lock names checked at prepare (amended by D90)
 
 Decision: every lock name (pipeline and step) is rendered and checked when the run is prepared, before approval. An
 invalid name ends the run `rejected`, reason `invalid`, exit 10. A step therefore never fails at run time for an
@@ -1010,7 +1010,7 @@ Rejected:
 
 - `none`: hides that the run waits for the human.
 
-## D71 Withholding pipeline values before release
+## D71 Withholding pipeline values before release (amended by D93)
 
 Decision: before release, the agent view of a pipeline run also drops each step's `text` and each gate's `resolved`;
 finally steps are withheld like main steps. Block records are unchanged. A gate's resolved operand goes through the
@@ -1066,3 +1066,383 @@ Rationale: the human declined before approval; the request is answered and recor
 Rejected:
 
 - Leaving the request queued: a declined request would be offered again.
+
+## D76 Arrays absent from `terraform show -json`
+
+Decision: in the `terraform-plan` parser an absent `resource_changes`, `output_changes` or `resource_drift` means an
+empty array, and an absent `importing` means the resource is not imported. A present field must have the documented
+shape: `resource_changes` and `resource_drift` an array of objects with `address` and, where actions are counted,
+`change.actions` (an array of strings), `resource_drift` using the same object structure as `resource_changes`;
+`output_changes` an object of output name to a change with `actions` (an absent one is empty). Any other shape is a
+parser error. The present
+form of `resource_drift` at 1.16.4 is settled by the drift fixture (V7, 2026-12-20): entries with `address`, `mode`,
+`type`, `name`, `provider_name` and `change.actions` (`["delete"]` for a file removed outside Terraform), in the
+normal and in the refresh-only plan. (S10.7)
+
+Sources: https://developer.hashicorp.com/terraform/internals/v1.2.x/json-format ("resource_drift" uses the same
+object structure as "resource_changes"); Terraform's `internal/command/jsonplan/plan.go` at v1.5.7 declares
+`ResourceDrift ... json:"resource_drift,omitempty"` and `ResourceChanges ... omitempty` (seen through
+third-party-mirror.googlesource.com/terraform/+/56211c3533159ce6f2744b2cb7c0b52d44afcd27/v1.5.7/internal/command/jsonplan/plan.go,
+retrieved 2026-12-20 by the reviewer). Both are older than the pin; the 1.16.4 fixtures agree: `resource_drift` is
+absent in every plan without drift, `resource_changes` in both refresh-only plans.
+
+Rationale: spec 10.7 made an absent field a parser error until fixtures settled it; at 1.16.4 every plan without
+drift would fail.
+
+Rejected:
+
+- Keeping absent fields a parser error: every plan without drift fails.
+- Accepting a present `resource_drift` of any shape: a changed format would count silently.
+
+## D77 Partial plans
+
+Decision: the `terraform-plan` parser accepts `format_version` major 1 with minor 2 or higher. At that format
+`errored` and `complete` are required booleans. `errored: true`, `complete: false` or a non-empty `deferred_changes`
+is a parser error. `applyable` is not read: it is false for every plan without changes. Settles D44's open point on
+deferred entries. (S10.7)
+
+Rationale: an errored or incomplete plan lists only part of its changes and could read `tf.no_changes = true`.
+
+Rejected:
+
+- Exposing `tf.errored` and `tf.complete` as values: every pipeline author would have to remember the gate.
+- Ignoring them: a partial plan reads as "no changes".
+
+## D78 Parser sets
+
+Decision: parser values are typed, a string or a set of strings. `ansible.hosts`, `ansible.changed_tasks` and
+`tf.addresses.*` are sets. A set comparator over a parser set uses its exact elements; operands use the list form. A
+parser set may be referenced only as a `set` operand in a gate; a reference anywhere else (a preamble var, a display
+string, a string, int or time operand) is a load error. The record stores a set's `actual` as a JSON array, each
+element redacted on its own before the record is written. (S10.3, S10.4, S10.7)
+
+Rationale: task names contain spaces in every Ansible fixture and resource addresses can (`x["a b"]`); split on
+ASCII whitespace, the set would be wrong.
+
+Rejected:
+
+- Newline-joined parser sets with a second splitting rule in `set`: one comparator with two rules.
+- A parser error for an element with whitespace: `changed_tasks` would be unusable.
+
+## D79 Bounds of the recap block
+
+Decision: the `PLAY RECAP` block is the lines after its header up to the first empty line (after normalisation) or
+the end of the output. Trailing ASCII whitespace on a host line is ignored. Each of the seven counters appears
+exactly once, in the order `ok`, `changed`, `unreachable`, `failed`, `skipped`, `rescued`, `ignored`. Lines after the
+empty line are not part of the block. (S10.7)
+
+Rationale: the spec did not say where the block ends; every recap fixture ends its host lines with three spaces and
+the block with an empty line.
+
+Rejected:
+
+- The block running to the end of the output: callbacks that print a timing summary after the recap would be parser
+  errors.
+
+## D80 `changed_tasks` line forms
+
+Decision: a task name is the text between `TASK [` (or `RUNNING HANDLER [`) and the last `]` before the run of `*`,
+taken verbatim (a role prefix `role : name` stays part of it). A status line counts when it starts with `changed: [`,
+whatever follows the host (`[host -> delegate]`, `=> (item=...)`, `=> {...}`). An ignored failure (`fatal: ...` then
+`...ignoring`) does not count, so `ansible.total.changed` and the size of `ansible.changed_tasks` can differ; the docs
+say so. D58's rules (handlers under their own name, loop lines once per task, diff text skipped) hold on the
+2026-12-19 fixtures; they and this decision stay (I) until the stdout-only recapture shows the same forms, and the
+delegated form until its fixture exists (V9). (S10.7)
+
+Rationale: the fixtures showed forms D58 did not cover: role prefixes and `]` in names, delegated hosts, ignored
+failures that the recap counts as changed.
+
+Rejected:
+
+- Counting `fatal: ... "changed": true` followed by `...ignoring`: it parses JSON out of Ansible's display output.
+
+## D81 Counts absent from the apply line
+
+Decision: `tf_apply.imported` is `0` when the matched form has no `imported` part: absent from the matched 1.16.4
+form means 0 (fixtures 01-03 against 05). `tf_apply.forgotten` has no form at 1.16.4; a gate on it fails with reason
+`missing`, not waivable. A line with a `forgotten` part stays a parser error until a fixture shows it (V8). The no-op
+apply uses the add/change/destroy form; there is no separate "no changes" form at 1.16.4. (S10.7)
+
+Rationale: the spec's own example gate `tf_apply.imported` against `tf.import` would otherwise fail on every apply
+without imports.
+
+Rejected:
+
+- `missing` for an absent `imported` as well: fails the common case.
+
+## D82 The preamble of a parser script
+
+Decision: a parser script's preamble holds its step's static assignments (run id, step id, inputs, `ORDO_ARTIFACTS`,
+the `ORDO_ARTIFACT_<NAME>` of every artifact the step produces or consumes and of the artifact the parser names), the
+var slots the step itself received, filled with the same values or the same comments as in the step (D28, D67), the
+helpers and `init`. It has no `ORDO_NONCE` slot: its stdout is never read for contract lines. Its static text is in
+the run's approval document with its own placeholders; its final text is in the record per parser. (S10.7, S8.1)
+
+Rationale: spec 10.7 says the parser script runs "exactly like a run step" without saying what its preamble holds.
+
+Rejected:
+
+- A minimal preamble without inputs and vars: "exactly like a run step" would be false, and a script needing a
+  workspace name would have no way to get it.
+
+## D83 Artifacts across executors
+
+Decision: a step that consumes an artifact, and a parser that names one, use the producing step's executor; anything
+else is a load error. `[executors.<name>.artifacts]` on an executor with `target = "remote"` is a load error.
+(S6.3, S6.8, S8.1, S11.8)
+
+Rationale: an artifact lives under its producer's `root`; a consumer on another executor would need a path in a
+namespace the config never states, and a remote executor has no `console_root` ordo can reach.
+
+Rejected:
+
+- Allowing another executor whose `console_root` equals the producer's: two config strings naming one directory is
+  inference ordo otherwise avoids.
+
+## D84 The run's artifact directory
+
+Decision: ordo creates `<console_root>/<run-id>/` with `create_dir`, not `create_dir_all`, after approval and before
+the first step. `console_root` must exist and must not be a symlink; if `<run-id>` already exists, the run fails
+before its first step with reason `artifact-dir-exists`. The `<run-id>` component is part of every per-component
+`symlink_metadata` check (D59) at hash time, at delete time and when `ordo prune` removes `<console_root>/<run-id>/`;
+a symlinked `<run-id>` is never deleted through. The race between a check and the action that follows it is
+accepted: agent and operator are the same user and ordo is not a sandbox (S14.1). (S11.8, S12.5)
+
+Rationale: run ids are guessable; a pre-created or swapped `<run-id>` symlink would point hashing and deletion
+elsewhere, and the spec checked only the components below it.
+
+Rejected:
+
+- Checking only below `<run-id>`: the directory itself can be the link.
+
+## D85 Deleted, already absent, and leftover sensitive artifacts
+
+Decision: a sensitive file already absent at deletion is `deleted: true` with detail `already-absent`. Every
+operator-client start retries every `deleted: false` file first, before anything else, and journals an
+`artifact-deleted` event for each attempt in that run's journal, which stays append-only after `ended`. The target
+is the run's stored root, read from `approval.json` only after its sha256 matches the `approved` event, and the path
+from the record, re-validated against the D32 grammar, with the D59 per-component check including `<run-id>` (D84).
+It is never `-r` and never through a shell. A failed retry stays `deleted: false` with a warning. When
+`approval.json` is missing or its sha256 does not match, nothing is deleted: a warning, and `status` and `doctor`
+list the file. `record.json` is never rewritten; `status`, `doctor` and `show` combine the record with the
+`artifact-deleted` events.
+
+Crash recovery (S11.6) takes every target from `approval.json` the same way, hand-off directories included, never
+from the current project config. `approval.json` is stored at approval for every run kind, blocks included (D47
+stored it for pipelines only). A run without one (made before it was stored) gets a warning and is listed by
+`status` and `doctor`; nothing of it is deleted through the current config. (S11.6, S11.8, S12.1)
+
+Rationale: a finally clean-up (the spec's own example) removes the file before ordo does; nothing retried a
+leftover; and the release hash covers `record.json`, so a later deletion cannot be written into it.
+
+Rejected:
+
+- Retrying only through `ordo prune`: a sensitive leftover would sit until a prune.
+- No retries: leftovers stay until the human removes them by hand.
+- Taking the root from the current project config: the config may have changed since the run (another ref, a
+  removed executor).
+
+## D86 Artifacts in finally steps
+
+Decision: finally steps may declare `consumes` but not `produces`. An artifact that was never produced, failed its
+hash, or was deleted fails the consuming finally step with reason `artifact-missing` before anything is spawned; the
+other finally steps still run (D46). (S7.1, S11.4, S11.8)
+
+Rationale: the spec allowed `consumes` on run steps without saying whether finally steps count, nor what happens
+when the producer never ran.
+
+Rejected:
+
+- No artifacts in finally steps at all: a clean-up step that needs the plan file's path would have to guess it.
+
+## D87 Freshness of the executor check
+
+Decision: a check result is keyed by the sha256 of the executor snapshot it ran for. When a run is taken and its
+snapshot has no result for that key (the definitions moved since the operator client started), the check runs then,
+before the approval view. `verified` is true only for `check: "passed"`; an executor without `check` is
+`check: "none"`, `verified: false`, and shown as unverified. The check tries the executor's `locks` and does not wait
+for them; a busy lock records `check: "failed"` with the lock named. (S6.3, S12.3)
+
+Rationale: the definitions are read again at take; a result from the client's start could belong to a different
+`check` argv than the run's snapshot carries. "verified" for an executor without a check was undefined.
+
+Rejected:
+
+- One result per executor name for the client's lifetime: a run could show a result for an argv it does not carry.
+
+## D88 Where blackout windows apply
+
+Decision: blackout is checked before every run step, finally steps and blocks included. A `choices.command` is
+checked against its executor's locks: inside a window the input form stops and offers an override with a note,
+recorded as approval `override:choices:<input>`. The executor check is exempt. `days = "a-b"` requires
+1 <= a <= b <= 31 (a load error otherwise, no wrap-around); a day the month lacks never matches. While a run is
+blocked by a blackout, `wait` reports `next: "none"` and `note: "blocked by blackout until <RFC 3339 UTC>"`.
+(S6.4, S7.5, S11.2, S13.4)
+
+Rationale: the spec named only pipeline run steps; a block and a choices command also execute on an executor with
+locks, and ordo cannot verify that a script is read-only (D10).
+
+Rejected:
+
+- Exempting `choices.command` as a listing: read-only cannot be verified.
+
+## D89 The empty multi set
+
+Decision: in the operator's input form a line holding only `-` is the empty set; an empty line still declines (D75).
+On the command line `--input k=` given once, with no other `k=`, is the empty set; in a start request it is `[]`. `-`
+is refused as a choice value (a glob match or a command output line), so the marker cannot collide with a choice.
+(S7.4, S7.5)
+
+Rationale: D37 allows the empty set and D75 makes an empty answer a decline; the form needed another way to say
+"none".
+
+Rejected:
+
+- The empty set only from an agent request: the human could not choose it.
+
+## D90 Obligation names at prepare; `ordo dismiss` outcomes
+
+Decision: `opens` and `closes` names are rendered and checked when the run is prepared, like lock names (D69): an
+invalid name ends the run `rejected`, reason `invalid`, exit 10, before approval. `ordo dismiss <name>` exits 12
+when the obligation is not open. An empty note, Ctrl-C or end of input dismisses nothing and exits 5. (S11.7, S13.3)
+
+Rationale: spec 11.7 still failed the step at run time although D69 moved lock names to prepare; `dismiss` had no
+outcomes for "not open" and "no note".
+
+Rejected:
+
+- Keeping the run-time failure for obligation names: inconsistent with D69.
+
+## D91 The scope of a recovery run
+
+Decision: every step's `step-ended` event is journaled when the step ends, with its exported vars (D92). A failed
+write is a recorded warning, never dropped silently, and leaves the step counted as in flight. A recovery document
+lists finally steps with a `step-ended` event as "already ran: <outcome>" and leaves them out; a finally step in
+flight (started without `step-ended`) is included and highlighted. The recovery run exists from the offer; declining
+it ends it `rejected`, reason `declined`, and the interrupted run is not offered again; its status links the recovery
+run (`recovered_by`). A recovery run takes the pipeline locks and obeys blackout like any run (D48, D49). (S11.6,
+S12.1)
+
+Rationale: a crash during the finally phase would otherwise offer clean-up that already ran; the journal wrote
+`step-ended` only at run end, so after a crash it did not say which steps had finished.
+
+Rejected:
+
+- Offering every finally step: a clean-up that succeeded could run twice.
+- Offering a declined recovery at every start: the human already answered.
+
+## D92 Recovered vars that were redacted
+
+Decision: the journal records each exported var with `redacted: true` when redaction changed its value. A recovery
+run does not export such a var: its slot becomes `# ORDO_VAR_<STEP>_<NAME>: value redacted in the journal` followed
+by the clearing line, with the step warning `var-unassigned` (D67's form). (S8.1, S9.4, S11.6)
+
+Rationale: the journal holds vars redacted (redaction before disk); exporting `[REDACTED...]` text would hand a
+finally step a wrong value as if it were the real one.
+
+Rejected:
+
+- Exporting the redacted text: a wrong value presented as the value.
+- Journaling unredacted values: breaks redaction before disk (hard rule 8).
+
+## D93 Withholding the new outputs before release
+
+Decision: before release the agent view also drops the `choices.command` output (its values stay: they are inputs
+in the approval document) and the executor check's output (`check` status stays), and `log` exits 8 for parser
+stderr like any stream. (S12.4)
+
+Rationale: P1b adds three outputs spec 12.4 did not name.
+
+Rejected:
+
+- Withholding the choice values too: the agent could not see which inputs ran.
+
+## D94 The tz database version in the record
+
+Decision: the record states the IANA version of the bundled tz database as `jiff_tzdb::VERSION` (e.g. `2026f`),
+together with the jiff-tzdb crate version. A test asserts that the version is present and that Cargo.lock holds
+exactly one jiff-tzdb version. (S11.2, S12.3; V35)
+
+Rationale: V35: jiff 0.2.46 does not expose the version; jiff-tzdb 0.1.10, the crate jiff bundles under
+`tzdb-bundle-always`, exposes it as `pub static VERSION: Option<&str>` (`Some("2026f")`).
+
+Rejected:
+
+- Recording only the crate version from a constant: the IANA version is available.
+
+## D95 A cancel during the finally phase of a succeeded run (amends D66)
+
+Decision: a cancel during the finally phase of a run whose main phase succeeded ends the run `cancelled`, reason
+`finally-cancelled`, exit 3, or exit 4 when the killed finally step is `unknown_on_target`. A failed main phase, or a
+finally step that failed before the cancel, keeps the run `failed` (D66). The offers after the cancel do not change
+the state. D66's rejection of "letting the cancel turn the run `cancelled`" applies to the failed case only.
+(S11.4, S13.3)
+
+Rationale: the run ended `succeeded` with exit 0 although a clean-up step was killed; an agent would read success.
+
+Rejected:
+
+- Keeping `succeeded`: exit 0 after a killed clean-up.
+- Counting the cancelled finally step as failed (`finally-failed`, exit 1): turns a human action into a step failure.
+
+## D96 Editing old entries in this file
+
+Decision: an old entry may be edited only to add "superseded by D<n>" or "amended by D<n>", or to fill in a
+placeholder the entry itself marked pending. Anything else is a new D. The header states this rule. D11's sources
+(filled in P1-T20) were such a placeholder and stay; D9's globset line returns to its text before P1-T20 plus
+"(amended by D32)". A dependency line in a later D that amends D9 counts as a D9 line: for D9's own rule, for D17
+("crates.io for dependencies with a D9 line") and for hard rule 10. D9's intro line is marked "(amended by D96)".
+
+Rationale: P1-T20 edited D9 and D11 in place although the header allowed only "superseded by"; the D11 edit filled
+the placeholder D11 announced, the D9 edit restated D32.
+
+Rejected:
+
+- Ratifying both edits under the old header: a header the file itself breaks.
+- Reverting both and restating them as new entries: noise for a citation D11 announced as pending.
+
+## D97 jiff with its tz database bundled on every OS
+
+Decision: jiff is built with the feature `tzdb-bundle-always`, which brings in the jiff-tzdb crate (the IANA tz
+database compiled in). jiff-tzdb is also a direct dependency, for its `VERSION` (D94). The Cargo change lands with
+the blackout task (P1-T35). (S11.2; D9, D49)
+
+Rationale: D49 and spec 11.2 already state that ordo builds with `tzdb-bundle-always`; the workspace manifest had
+`jiff = "0.2"` without it, so Linux builds would read the system zoneinfo.
+
+Rejected:
+
+- The system tz database on Linux: a musl build or a distro without tzdata behaves differently (D49).
+
+## D98 A choices command is gated like a run on its executor
+
+Decision: before the `run choices command for <input>? [y/N]` prompt, the executor's check result (D87; the check runs
+then if this session has none for the snapshot) must be `passed` or `none`; `failed` refuses the form: the run ends
+`rejected`, reason `policy-executor-check`, exit 11. The executor's tree gets the D30/D31 checks before the prompt:
+HEAD equal to the definitions commit (`policy-head`) and the dirty policy (`policy-<kind>`), each `rejected`, exit 11.
+After the executor's locks are taken, right before the spawn, the tree is checked again as for a run step; a change
+ends the form and the run `failed`, reason `tree-changed`, exit 1. (S7.5; D30, D31, D34, D36, D87)
+
+Rationale: D36 ran the command on an executor whose check had failed and in a tree nobody had checked; a choices
+command executes before any hash approval, so it needs at least the gates a run step has.
+
+Rejected:
+
+- Gating only on the check: the tree the command runs in would be the one unchecked input of the form.
+- Leaving it to the run's approval: the command has already run by then.
+
+## D99 Timeouts for `hash_command` and `rm` through the prefix
+
+Decision: `[executors.<n>.artifacts] timeout` (`<int>(s|m|h)`) is required when the executor has `hash_command` or
+`argv_prefix`; without it the config does not load (like `check_timeout`, D34). Every `hash_command` run and every
+`rm -f --` through `argv_prefix` runs as a fixed argv with that timeout, the whole process tree killed when it
+expires. A timeout fails hashing (`artifact-missing`, detail `hash_command timed out`) or leaves the file `deleted:
+false` with a warning. (S6.3, S11.8; D34, D43, D59)
+
+Rationale: both commands ran without a bound; a hanging `wsl.exe` would hang the run and, at deletion, the exit
+path that hard rule 8 requires to finish.
+
+Rejected:
+
+- A built-in default timeout: an implicit default (priorities).
+- Reusing `check_timeout`: a different command with a different cost.
