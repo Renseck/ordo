@@ -407,7 +407,18 @@ mod tests {
             return;
         };
         let dir = temp("typed");
-        let text = "printf 'password: '\nIFS= read -rs pw\necho\necho \"len=${#pw}\"\n";
+        // Echo goes off before the prompt: the line discipline echoes keys typed before `read -s`
+        // starts. What a program echoes is its own business (hard rule 7); this proves only that
+        // ordo writes no keystroke itself. Git for Windows' `stty` needs `/usr/bin` on PATH.
+        let text = concat!(
+            "PATH=/usr/bin:/bin:$PATH\n",
+            "stty -echo || exit 9\n",
+            "printf 'password: '\n",
+            "IFS= read -r pw\n",
+            "stty echo\n",
+            "echo\n",
+            "echo \"len=${#pw}\"\n",
+        );
         let mut s = spec(&sh, &dir, text);
         s.args = vec!["--noprofile".into(), "--norc".into(), "{script}".into()];
         let mut typist = Typist {
