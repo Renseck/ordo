@@ -703,10 +703,11 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         }
     }
     let leftovers = runs::all_leftovers(store);
+    let unverified = crate::recovery::unverified(store);
     if as_json {
         println!(
             "{}",
-            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>() })
+            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>(), "unverified_recovery": unverified_json(&unverified) })
         );
         return Ok(Exit::Ok);
     }
@@ -728,7 +729,19 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         );
     }
     print_leftovers(&leftovers);
+    for (run, why) in &unverified {
+        let run = run.as_deref().unwrap_or("(runs directory)");
+        println!("run {run}: sensitive artifacts and hand-off files not deleted: {why}");
+    }
     Ok(Exit::Ok)
+}
+
+/// Runs whose recovery deleted nothing because `approval.json` was missing or did not match
+/// (D85).
+fn unverified_json(list: &[(Option<String>, String)]) -> Value {
+    list.iter()
+        .map(|(run, why)| json!({ "run": run, "reason": why }))
+        .collect()
 }
 
 /// Lists sensitive artifacts not known to be deleted (spec 11.8).
@@ -812,6 +825,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
             .iter()
             .map(runs::Unreadable::to_json)
             .collect();
+        checks["unverified_recovery"] = unverified_json(&crate::recovery::unverified(&store));
     }
     if as_json {
         println!("{checks}");

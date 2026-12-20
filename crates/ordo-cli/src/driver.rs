@@ -68,6 +68,8 @@ pub struct Prepared {
     pub release_required: bool,
     /// The approval document's sha256.
     pub doc_sha256: String,
+    /// The approval document's bytes, stored as `approval.json` at approval (D85).
+    pub doc: String,
 }
 
 /// The `created` event's fields for a taken block.
@@ -158,7 +160,8 @@ pub fn prepare(
         "trees": trees,
         "release_required": release_required,
     });
-    let doc_sha256 = sha256_hex(doc.to_string().as_bytes());
+    let doc = doc.to_string();
+    let doc_sha256 = sha256_hex(doc.as_bytes());
     Ok(Prepared {
         block,
         name,
@@ -174,6 +177,7 @@ pub fn prepare(
         submission_sha256,
         release_required,
         doc_sha256,
+        doc,
     })
 }
 
@@ -894,6 +898,10 @@ pub fn execute(
     let journal =
         |ev: &str, fields: Value| store.append_event(&p.run_id, &event(ev, start, fields));
     journal("created", created_fields(&p, sub)).map_err(internal("journal"))?;
+    // D85: the approved document is history for crash recovery, for every run kind.
+    store
+        .write_approval(&p.run_id, p.doc.as_bytes())
+        .map_err(internal("approval.json"))?;
     let by = term::operator();
     journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
         .map_err(internal("journal"))?;
@@ -1014,10 +1022,17 @@ pub fn execute(
                 }
             }
         }
-        let _ = journal(
+        // D91: a failed write is a recorded warning, never dropped; the step counts as in flight.
+        let ended = journal(
             "step-ended",
-            json!({ "n": 1, "outcome": outcome.map(StepOutcome::as_str), "rc": r.record.rc, "reason": r.record.reason }),
+            json!({ "n": 1, "id": STEP_ID, "outcome": outcome.map(StepOutcome::as_str), "rc": r.record.rc, "reason": r.record.reason, "vars": [] }),
         );
+        if let Err(e) = ended {
+            r.record.warnings.push(Warning {
+                code: "journal-failed".into(),
+                detail: format!("step-ended: {e}"),
+            });
+        }
         steps.push(r.record);
     }
     let record = RunRecord {

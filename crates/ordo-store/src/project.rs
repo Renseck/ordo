@@ -273,6 +273,22 @@ impl ProjectStore {
         write_atomic(&self.tmp(), &path, &bytes)
     }
 
+    /// Writes the run's approval document as history, `approval.json` (D47, D85): the exact
+    /// bytes whose sha256 the human approved.
+    pub fn write_approval(&self, run: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.run_dir(run).join("approval.json");
+        write_atomic(&self.tmp(), &path, bytes)
+    }
+
+    /// Reads `approval.json`; `Ok(None)` when the run has none.
+    pub fn read_approval(&self, run: &str) -> io::Result<Option<Vec<u8>>> {
+        match std::fs::read(self.run_dir(run).join("approval.json")) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Reads `record.json`; `Ok(None)` when the run has none yet.
     pub fn read_record(&self, run: &str) -> io::Result<Option<RunRecord>> {
         let path = self.run_dir(run).join("record.json");

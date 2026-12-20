@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use crate::artifacts::StepArtifacts;
 use crate::ctx::{Project, Source};
 use crate::driver::{
-    Job, Ran, ask_waivers, engine_fail, internal, print_gates, run_job, step_timeout, unspawned,
-    wait_for_locks,
+    Job, Ran, ask_waivers, engine_fail, internal, print_gates, redact_rules, run_job, step_timeout,
+    unspawned, wait_for_locks,
 };
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{
@@ -230,9 +230,47 @@ struct Driver<'a> {
     want: Want,
     started_at: Option<String>,
     start: Instant,
+    /// Per step: whether its `step-ended` event was written or tried (D91).
+    journaled: Vec<bool>,
+    /// Per step: why its `step-ended` write failed; the step then counts as in flight (D91).
+    journal_failed: Vec<Option<String>>,
 }
 
 impl<'a> Driver<'a> {
+    /// Journals `step-ended` for every step the engine has given an outcome since the last
+    /// call (D91), with its exported vars, redacted, each marked when redaction changed it
+    /// (D92). A failed write is kept for the record as a warning, never dropped.
+    fn journal_ended_steps(&mut self) -> Result<(), Fail> {
+        let mut rules = redact_rules(&self.project.config)?;
+        for i in 0..self.p.steps.len() {
+            if self.journaled[i] {
+                continue;
+            }
+            let Some(outcome) = self.engine.outcome(i) else {
+                continue;
+            };
+            self.journaled[i] = true;
+            let ran = self.done.ran[i].as_ref();
+            let vars: Vec<Value> = ran
+                .map(|r| r.exported.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|(name, value)| {
+                    let stored = rules.value(value);
+                    json!({ "name": name, "value": stored, "redacted": &stored != value })
+                })
+                .collect();
+            let s = &self.p.steps[i];
+            let fields = json!({ "n": s.n, "id": s.id, "outcome": outcome.as_str(),
+                                 "rc": ran.and_then(|r| r.record.rc),
+                                 "reason": self.engine.reason(i), "vars": vars });
+            if let Err(e) = self.journal("step-ended", fields) {
+                self.journal_failed[i] = Some(e.to_string());
+            }
+        }
+        Ok(())
+    }
+
     fn journal(&self, ev: &str, fields: Value) -> std::io::Result<()> {
         self.store
             .append_event(&self.p.run_id, &event(ev, self.start, fields))
@@ -632,9 +670,23 @@ pub fn execute(
         want: Want::Run,
         started_at: None,
         start,
+        journaled: vec![false; p.steps.len()],
+        journal_failed: vec![None; p.steps.len()],
     };
     d.journal("created", created_fields(p))
         .map_err(internal("journal"))?;
+    // D47, D85: the approved document is history for crash recovery; the bytes stored are the
+    // bytes whose sha256 the human typed.
+    let doc = crate::pipeline::document(p, project).to_string();
+    if ordo_exec::process::sha256_hex(doc.as_bytes()) != p.doc_sha256 {
+        return Err(Fail::new(
+            Exit::Internal,
+            "the approval document changed since it was shown",
+        ));
+    }
+    store
+        .write_approval(&p.run_id, doc.as_bytes())
+        .map_err(internal("approval.json"))?;
     d.journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
         .map_err(internal("journal"))?;
     if let Origin::Request { sub, .. } = &p.origin {
@@ -681,9 +733,10 @@ fn drive(
         let input = d.act(action, actions, ended, term)?;
         if let Some(input) = input {
             actions.extend(d.engine.input(input).map_err(engine_fail)?);
+            d.journal_ended_steps()?;
         }
     }
-    Ok(())
+    d.journal_ended_steps()
 }
 
 /// Deletes the run's sensitive artifacts (spec 11.8) in the step records.
@@ -718,12 +771,13 @@ fn step_records(d: &Driver) -> (Vec<StepRecord>, Vec<StepRecord>) {
             (None, None) if d.engine.outcome(i).is_some() => bare_step(s),
             (None, None) => continue,
         };
-        let record = with_outcome(record, &d.engine, i);
-        let _ = d.journal(
-            "step-ended",
-            json!({ "n": record.n, "id": record.id, "outcome": record.outcome.map(StepOutcome::as_str),
-                    "rc": record.rc, "reason": record.reason }),
-        );
+        let mut record = with_outcome(record, &d.engine, i);
+        if let Some(e) = &d.journal_failed[i] {
+            record.warnings.push(Warning {
+                code: "journal-failed".into(),
+                detail: format!("step-ended: {e}"),
+            });
+        }
         if i < d.p.main {
             main.push(record);
         } else {

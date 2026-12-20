@@ -47,6 +47,16 @@ fn the_human_approves_by_hash_and_the_block_runs() {
     assert_eq!(r["approvals"][0]["sha256"], hash.as_str());
     assert_eq!(r["steps"][0]["gates"][0]["result"], "pass");
     assert_eq!(r["steps"][0]["gates"][0]["actual"], "7");
+    // D85: the approved document is stored for every run kind, byte for byte.
+    let run = r["run"].as_str().unwrap_or_default();
+    let stored = std::fs::read(
+        f.project_state()
+            .join("runs")
+            .join(run)
+            .join("approval.json"),
+    )
+    .unwrap_or_default();
+    assert_eq!(ordo_exec::process::sha256_hex(&stored), hash);
     assert!(
         f.project_state()
             .join("queue")

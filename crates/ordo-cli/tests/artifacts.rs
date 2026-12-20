@@ -89,6 +89,32 @@ fn a_produced_artifact_is_hashed_and_its_consumer_reads_it() {
             .join("plan.bin")
             .is_file()
     );
+    let runs = f.project_state().join("runs").join(run);
+    let stored = std::fs::read(runs.join("approval.json")).unwrap_or_default();
+    assert_eq!(
+        ordo_exec::process::sha256_hex(&stored),
+        r["approvals"][0]["sha256"].as_str().unwrap_or_default()
+    );
+    // D91: each step's `step-ended` is journaled when it ends, in order, before `ended`.
+    let journal = std::fs::read_to_string(runs.join("events.jsonl")).unwrap_or_default();
+    let kinds: Vec<String> = journal
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .map(|v| v["ev"].as_str().unwrap_or_default().to_owned())
+        .filter(|k| k.starts_with("step-") || k == "ended")
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "step-started",
+            "step-ended",
+            "step-started",
+            "step-ended",
+            "step-started",
+            "step-ended",
+            "ended"
+        ]
+    );
 }
 
 #[test]

@@ -263,6 +263,22 @@ pub fn ended(events: &[Event]) -> Option<&Event> {
     events.iter().rev().find(|e| e.ev == "ended")
 }
 
+/// The steps started without a `step-ended` event (D91), by number.
+pub fn in_flight(events: &[Event]) -> Vec<u64> {
+    let n_of = |e: &Event| e.fields.get("n").and_then(Value::as_u64);
+    let ended: Vec<u64> = events
+        .iter()
+        .filter(|e| e.ev == "step-ended")
+        .filter_map(n_of)
+        .collect();
+    events
+        .iter()
+        .filter(|e| e.ev == "step-started")
+        .filter_map(n_of)
+        .filter(|n| !ended.contains(n))
+        .collect()
+}
+
 /// A record for a run that never reached its own end (crash recovery, refusals before the
 /// step): built from the `created` event.
 pub fn bare_record(
@@ -315,14 +331,15 @@ pub fn bare_record(
     }
 }
 
-/// Crash recovery (spec 11.6) at operator-client start: every run without an `ended` event has
-/// its hand-off directories removed first, then is marked `interrupted`. Nothing runs. Returns
-/// one line per action for the operator.
+/// Crash recovery (spec 11.6, D85) at operator-client start: first every leftover sensitive
+/// file is retried; then every run without an `ended` event has its sensitive artifacts and
+/// hand-off directories deleted, with targets from its `approval.json`, and is marked
+/// `interrupted`. Nothing runs. Returns one line per action for the operator.
 pub fn recover(
     store: &ProjectStore,
     project: &ordo_model::ProjectConfig,
 ) -> std::io::Result<Vec<String>> {
-    let mut report = Vec::new();
+    let mut report = crate::recovery::retry_leftovers(store)?;
     for run in store.runs()? {
         let Ok(events) = store.events(&run) else {
             report.push(format!("{run}: journal unreadable; left as is"));
@@ -332,25 +349,8 @@ pub fn recover(
             continue;
         }
         let start = Instant::now();
-        for (name, e) in &project.executors {
-            let Some(file) = &e.file else { continue };
-            let dir = std::path::Path::new(&file.console_dir).join(&run);
-            if !dir.exists() {
-                continue;
-            }
-            let removed = std::fs::remove_dir_all(&dir).is_ok();
-            let ev = event(
-                "handoff-deleted",
-                start,
-                serde_json::json!({ "executor": name, "removed": removed }),
-            );
-            store.append_event(&run, &ev)?;
-            report.push(format!(
-                "{run}: hand-off files of {name} removed: {removed}"
-            ));
-        }
-        let in_flight = events.iter().any(|e| e.ev == "step-started")
-            && !events.iter().any(|e| e.ev == "step-ended");
+        report.extend(crate::recovery::clean(store, &run, &events, start)?);
+        let in_flight = !in_flight(&events).is_empty();
         let outcome = in_flight.then_some("interrupted");
         store.append_event(
             &run,
@@ -435,8 +435,38 @@ mod tests {
         assert_eq!(left[0].detail.as_deref(), Some("NotFound"));
     }
 
+    /// A crashed run `run` with a step in flight, approved with `doc` (stored when `store_doc`).
+    fn crashed(store: &ProjectStore, run: &str, doc: &Value, store_doc: bool) {
+        let start = Instant::now();
+        let bytes = doc.to_string();
+        store.create_run(run).unwrap_or_else(|e| panic!("{e}"));
+        let sha = ordo_exec::process::sha256_hex(bytes.as_bytes());
+        for e in [
+            event(
+                "created",
+                start,
+                serde_json::json!({ "title": "t", "release_required": true }),
+            ),
+            event(
+                "approved",
+                start,
+                serde_json::json!({ "sha256": sha, "by": "me" }),
+            ),
+            event("step-started", start, serde_json::json!({ "n": 1 })),
+        ] {
+            store
+                .append_event(run, &e)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        if store_doc {
+            store
+                .write_approval(run, bytes.as_bytes())
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
     #[test]
-    fn recovery_removes_handoff_files_first_and_marks_the_run_interrupted() {
+    fn recovery_takes_its_targets_from_approval_json_and_marks_the_run_interrupted_d85() {
         let dir = std::env::temp_dir().join(format!("ordo-recover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ProjectStore::new(dir.join("state"));
@@ -446,40 +476,49 @@ mod tests {
             handoff.display()
         );
         let config = ordo_config::project_from_toml(&text).unwrap_or_else(|e| panic!("{e}"));
-        let start = Instant::now();
-        store.create_run("r-1").unwrap_or_else(|e| panic!("{e}"));
-        let created = event(
-            "created",
-            start,
-            serde_json::json!({ "title": "t", "release_required": true }),
-        );
-        store
-            .append_event("r-1", &created)
-            .unwrap_or_else(|e| panic!("{e}"));
-        store
-            .append_event(
-                "r-1",
-                &event("step-started", start, serde_json::json!({ "n": 1 })),
-            )
-            .unwrap_or_else(|e| panic!("{e}"));
-        std::fs::create_dir_all(handoff.join("r-1")).unwrap_or_else(|e| panic!("{e}"));
-        std::fs::write(handoff.join("r-1").join("step-1.sh"), "x")
-            .unwrap_or_else(|e| panic!("{e}"));
-        let report = recover(&store, &config).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(report.len(), 2, "{report:?}");
+        let table = serde_json::to_value(&config.executors["box"]).unwrap_or_default();
+        let doc =
+            serde_json::json!({ "kind": "block", "executor": { "name": "box", "table": table } });
+        crashed(&store, "r-1", &doc, true);
+        crashed(&store, "r-2", &doc, false);
+        for run in ["r-1", "r-2"] {
+            std::fs::create_dir_all(handoff.join(run)).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(handoff.join(run).join("step-1.sh"), "x")
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        // The current config pointing elsewhere changes nothing: targets come from history.
+        let mut moved = config.clone();
+        if let Some(f) = moved.executors.get_mut("box").and_then(|e| e.file.as_mut()) {
+            f.console_dir = dir.join("elsewhere").to_string_lossy().into_owned();
+        }
+        let report = recover(&store, &moved).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(report.len(), 4, "{report:?}");
         assert!(!handoff.join("r-1").exists());
-        let events = store.events("r-1").unwrap_or_default();
-        let kinds: Vec<&str> = events.iter().map(|e| e.ev.as_str()).collect();
+        assert!(
+            handoff.join("r-2").exists(),
+            "no approval.json: nothing deleted"
+        );
+        let kinds = |run: &str| -> Vec<String> {
+            store
+                .events(run)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.ev)
+                .collect()
+        };
         assert_eq!(
-            kinds,
+            kinds("r-1"),
             [
                 "created",
+                "approved",
                 "step-started",
                 "handoff-deleted",
                 "interrupted",
                 "ended"
             ]
         );
+        assert!(kinds("r-2").contains(&crate::recovery::UNVERIFIED.to_owned()));
+        assert_eq!(crate::recovery::unverified(&store).len(), 1);
         let record = store
             .read_record("r-1")
             .ok()
@@ -487,6 +526,84 @@ mod tests {
             .unwrap_or_else(|| panic!("no record"));
         assert_eq!(record.state, RunState::Interrupted);
         assert!(recover(&store, &config).unwrap_or_default().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovery_deletes_sensitive_artifacts_first_d85() {
+        let dir = std::env::temp_dir().join(format!("ordo-recover-art-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.join("state"));
+        let root = dir.join("art");
+        std::fs::create_dir_all(root.join("r-1")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("r-1").join("s.bin"), "secret").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("r-1").join("k.bin"), "kept").unwrap_or_else(|e| panic!("{e}"));
+        let r = root.to_string_lossy().replace('\\', "/");
+        let table = serde_json::json!({ "program": "sh", "handoff": "stdin", "dialect": "sh",
+            "os": "linux", "target": "local", "artifacts": { "root": r, "console_root": r } });
+        let pipe = ordo_config::pipeline_from_toml(
+            "x.toml",
+            "schema = 1\nid = \"x\"\nkind = \"pipeline\"\ntitle = \"t\"\n[[stages]]\nid = \"s\"\n[[stages.steps]]\nid = \"a\"\ntype = \"run\"\nexecutor = \"loc\"\nscript = \"true\"\nno_gates = \"x\"\nproduces = [{ name = \"s\", path = \"s.bin\", sensitive = true }, { name = \"k\", path = \"k.bin\" }]\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let step = serde_json::to_value(pipe.stages[0].steps[0].as_run()).unwrap_or_default();
+        let doc = serde_json::json!({ "kind": "pipeline", "executors": { "loc": { "table": table } },
+            "steps": [ { "n": 1, "type": "run", "step": step } ] });
+        crashed(&store, "r-1", &doc, true);
+        let text = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors]\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n";
+        let config = ordo_config::project_from_toml(text).unwrap_or_else(|e| panic!("{e}"));
+        let report = recover(&store, &config).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!root.join("r-1").join("s.bin").exists(), "{report:?}");
+        assert!(root.join("r-1").join("k.bin").exists());
+        let events = store.events("r-1").unwrap_or_default();
+        let deleted = events
+            .iter()
+            .position(|e| e.ev == "artifact-deleted")
+            .unwrap_or(usize::MAX);
+        let ended = events.iter().position(|e| e.ev == "ended").unwrap_or(0);
+        assert!(deleted < ended, "sensitive artifacts first");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_journal_or_record_is_reported_by_recovery_never_skipped() {
+        let dir = std::env::temp_dir().join(format!("ordo-recover-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.join("state"));
+        let runs = dir.join("state").join("runs");
+        std::fs::create_dir_all(runs.join("r-j").join("events.jsonl"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(runs.join("r-r").join("record.json"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(runs.join("r-r").join("events.jsonl"), "").unwrap_or_else(|e| panic!("{e}"));
+        let report = crate::recovery::retry_leftovers(&store).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            report
+                .iter()
+                .any(|l| l.starts_with("r-j: journal unreadable")),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .iter()
+                .any(|l| l.starts_with("r-r: record unreadable")),
+            "{report:?}"
+        );
+        let unverified = crate::recovery::unverified(&store);
+        assert!(
+            unverified.iter().any(
+                |(r, why)| r.as_deref() == Some("r-j") && why.starts_with("journal unreadable")
+            ),
+            "{unverified:?}"
+        );
+        std::fs::remove_dir_all(&runs).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&runs, "not a directory").unwrap_or_else(|e| panic!("{e}"));
+        let unverified = crate::recovery::unverified(&store);
+        assert!(
+            matches!(unverified.as_slice(), [(None, why)] if why.starts_with("runs unreadable")),
+            "{unverified:?}"
+        );
+        assert!(crate::recovery::retry_leftovers(&store).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

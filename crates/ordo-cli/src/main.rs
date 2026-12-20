@@ -10,6 +10,7 @@ mod exit;
 mod pipeline;
 mod prun;
 mod read;
+mod recovery;
 mod runs;
 mod term;
 mod trees;
