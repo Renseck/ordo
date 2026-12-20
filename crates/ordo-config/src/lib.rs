@@ -5,6 +5,7 @@
 //! table, so a version mismatch is reported before any unknown-field error. Pass 2 deserializes
 //! into the typed model, which denies unknown fields.
 
+pub mod blackout;
 pub mod check;
 pub mod defs;
 pub mod display;

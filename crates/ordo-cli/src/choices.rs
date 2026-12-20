@@ -132,8 +132,12 @@ impl PreRun {
 pub fn from_events(events: &[Event]) -> (Vec<Approval>, Vec<ChoicesRecord>) {
     let approvals = events
         .iter()
-        .filter(|e| e.ev == APPROVED)
-        .filter_map(|e| serde_json::from_value(e.fields.get("approval")?.clone()).ok())
+        .filter_map(|e| match e.ev.as_str() {
+            APPROVED => e.fields.get("approval"),
+            crate::blackout::CLEARED => e.fields.get("override"),
+            _ => None,
+        })
+        .filter_map(|v| serde_json::from_value(v.clone()).ok())
         .collect();
     let records = events
         .iter()
@@ -219,6 +223,22 @@ pub fn run(
         return Err(FormEnd::Declined);
     }
     approve(store, pre, name, &doc).map_err(|f| invalid(f.message))?;
+    // D88: the command is checked against its executor's locks like a run step.
+    let by = term::operator();
+    match crate::blackout::for_choices(&project.config, name, &executor.locks, &by, term) {
+        None => {}
+        Some(Err(())) => return Err(FormEnd::Declined),
+        Some(Ok(approval)) => {
+            let fields = json!({ "override": approval });
+            store
+                .append_event(
+                    &pre.run_id,
+                    &event(crate::blackout::CLEARED, pre.start, fields),
+                )
+                .map_err(|e| invalid(e.kind().to_string()))?;
+            pre.approvals.push(approval);
+        }
+    }
     let held = match acquire_all(store.dir(), &executor.locks) {
         Ok(h) => h,
         Err(LockError::Busy(lock)) => return Err(invalid(format!("lock {lock} is busy"))),
@@ -257,6 +277,7 @@ fn approve(store: &ProjectStore, pre: &mut PreRun, name: &str, doc: &str) -> Res
         at: now(),
         sha256: sha256.clone(),
         lints: Vec::new(),
+        note: None,
     };
     let fields = json!({ "input": name, "sha256": sha256, "approval": approval });
     store

@@ -53,6 +53,8 @@ enum Sub {
     RunLocks,
     /// The step's own locks are being acquired.
     StepLocks,
+    /// The blackout windows are being checked, or the step waits for one to end.
+    Blackout,
     /// The trees are being re-checked.
     Trees,
     /// The step's process runs.
@@ -202,8 +204,14 @@ impl Run {
             self.sub = Sub::StepLocks;
             return vec![Action::AcquireStepLocks];
         }
-        self.sub = Sub::Trees;
-        vec![Action::CheckTrees]
+        self.check_blackout()
+    }
+
+    /// A run step's resources are checked against the blackout windows before its trees
+    /// (spec 11.2, D88); approve steps never get here.
+    fn check_blackout(&mut self) -> Vec<Action> {
+        self.sub = Sub::Blackout;
+        vec![Action::CheckBlackout]
     }
 
     /// The main phase ended with `result`: the finally phase follows.
@@ -365,7 +373,8 @@ impl Run {
                 self.result = Some((RunState::Cancelled, "cancelled"));
                 self.finish()
             }
-            (RunState::Blocked, Sub::StepLocks) if finally => self.skip_rest(),
+            (RunState::Blocked, Sub::StepLocks | Sub::Blackout) if finally => self.skip_rest(),
+            (RunState::Blocked, Sub::Blackout) => self.stop_main(RunState::Cancelled, "cancelled"),
             (RunState::Blocked, Sub::StepLocks) => self.stop_main(RunState::Cancelled, "cancelled"),
             (RunState::Running, Sub::Process) if !self.cancelling => {
                 self.cancelling = true;
@@ -391,8 +400,7 @@ impl Run {
             return self.begin(0);
         }
         self.step_locked = true;
-        self.sub = Sub::Trees;
-        vec![Action::CheckTrees]
+        self.check_blackout()
     }
 
     /// Takes one input; returns the actions to perform in order.
@@ -415,6 +423,17 @@ impl Run {
             }
             (S::AwaitingStart | S::Blocked | S::Running, Input::LocksAcquired) if locking => {
                 self.locks_acquired()
+            }
+            (S::Running | S::Blocked, Input::BlackoutClear) if self.sub == Sub::Blackout => {
+                self.state = S::Running;
+                self.sub = Sub::Trees;
+                vec![Action::CheckTrees]
+            }
+            (S::Running, Input::BlackoutBlocked { until }) if self.sub == Sub::Blackout => {
+                self.state = S::Blocked;
+                vec![Action::WaitForBlackout {
+                    until: until.clone(),
+                }]
             }
             (S::Running, Input::TreesChecked { changed }) if self.sub == Sub::Trees => {
                 self.trees_checked(*changed)
@@ -475,7 +494,7 @@ impl Run {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::FailedGate;
     use RunState as S;
@@ -506,12 +525,61 @@ mod tests {
         })
     }
 
-    fn feed(r: &mut Run, inputs: Vec<Input>) -> Vec<Action> {
+    /// Feeds `inputs`; a blackout check is answered "clear" and left out of the actions
+    /// (the blackout test feeds it itself).
+    pub(crate) fn feed(r: &mut Run, inputs: Vec<Input>) -> Vec<Action> {
         let mut all = Vec::new();
         for i in inputs {
-            all.extend(r.input(i).unwrap_or_else(|e| panic!("{e}")));
+            let mut actions = r.input(i).unwrap_or_else(|e| panic!("{e}"));
+            while actions.last() == Some(&Action::CheckBlackout) {
+                actions.pop();
+                all.extend(actions);
+                actions = r
+                    .input(Input::BlackoutClear)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            all.extend(actions);
         }
         all
+    }
+
+    #[test]
+    fn a_run_step_in_a_blackout_waits_blocked_and_continues_when_clear_d49_d88() {
+        let mut r = Run::new(plan(&[Planned::Approve, RUN], &[(true, false)]));
+        let a = r.input(Input::Approved).unwrap_or_default();
+        assert_eq!(a, [Action::AcquireLocks]);
+        let a = r.input(Input::LocksAcquired).unwrap_or_default();
+        assert_eq!(a, [Action::AskApproval], "approve steps are exempt");
+        let a = r.input(Input::StepApproved).unwrap_or_default();
+        assert_eq!(a, [Action::CheckBlackout]);
+        let until = "2026-12-20T14:00:00Z".to_owned();
+        let a = r
+            .input(Input::BlackoutBlocked {
+                until: until.clone(),
+            })
+            .unwrap_or_default();
+        assert_eq!(a, [Action::WaitForBlackout { until }]);
+        assert_eq!(r.state(), RunState::Blocked);
+        let a = r.input(Input::BlackoutClear).unwrap_or_default();
+        assert_eq!(a, [Action::CheckTrees]);
+        assert_eq!(r.state(), RunState::Running);
+        // A cancel while blocked by a blackout ends the main phase cancelled; the finally step
+        // is checked against the windows like any run step.
+        let mut r = Run::new(plan(&[RUN], &[(true, false)]));
+        let a = feed(&mut r, vec![Input::Approved]);
+        assert_eq!(a, [Action::AcquireLocks]);
+        let _ = r.input(Input::LocksAcquired);
+        let _ = r.input(Input::BlackoutBlocked { until: "x".into() });
+        let a = r.input(Input::Cancel).unwrap_or_default();
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: RunState::Cancelled,
+                reason: Some("cancelled")
+            }),
+            "nothing was spawned: the finally step is skipped (D46)"
+        );
+        assert_eq!(r.outcome(1), Some(StepOutcome::Skipped));
     }
 
     fn plan(main: &[Planned], finally: &[(bool, bool)]) -> Plan {

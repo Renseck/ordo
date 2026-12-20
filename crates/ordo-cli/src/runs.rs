@@ -336,6 +336,7 @@ pub fn bare_record(
         executors: Default::default(),
         steps: Vec::new(),
         finally: Vec::new(),
+        tzdb: None,
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         release: None,

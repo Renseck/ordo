@@ -139,6 +139,17 @@
       "items": {
         "$ref": "#/$defs/TreeRecord"
       }
+    },
+    "tzdb": {
+      "description": "The bundled tz database blackout windows were evaluated with (D94).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TzdbRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -181,12 +192,19 @@
             "$ref": "#/$defs/ApprovalLint"
           }
         },
+        "note": {
+          "description": "The human's note: a blackout override's (`override:<step>`, D49).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sha256": {
           "description": "The approval document's sha256.",
           "type": "string"
         },
         "what": {
-          "description": "`run`, `step:<id>` or `waiver:<step>/<gate>`.",
+          "description": "`run`, `step:<id>`, `waiver:<step>/<gate>`, `finally:<id>`, `override:<step>`,\n`choices:<input>` or `override:choices:<input>`.",
           "type": "string"
         }
       },
@@ -1682,6 +1700,27 @@
         "filters_ran",
         "filters_undefined",
         "global_config"
+      ]
+    },
+    "TzdbRecord": {
+      "description": "The tz database version (D94).",
+      "type": "object",
+      "properties": {
+        "crate_version": {
+          "description": "The jiff-tzdb crate version.",
+          "type": "string"
+        },
+        "iana": {
+          "description": "The IANA version, e.g. `2026f`; absent when the bundle does not state it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "crate_version"
       ]
     },
     "Waiver": {

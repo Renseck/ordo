@@ -235,6 +235,8 @@ struct Driver<'a> {
     journaled: Vec<bool>,
     /// Per step: why its `step-ended` write failed; the step then counts as in flight (D91).
     journal_failed: Vec<Option<String>>,
+    /// The blackout window the current step waits for (D49).
+    blackout: Option<ordo_config::blackout::Hit>,
 }
 
 impl<'a> Driver<'a> {
@@ -521,6 +523,7 @@ impl<'a> Driver<'a> {
                 at: now(),
                 sha256: sha.clone(),
                 lints: Vec::new(),
+                note: None,
             });
             let _ = self.journal("step-approved", json!({ "id": s.id, "sha256": sha }));
         } else {
@@ -567,9 +570,59 @@ impl<'a> Driver<'a> {
             at: now(),
             sha256: String::new(),
             lints: Vec::new(),
+            note: None,
         });
         let _ = self.journal("finally-accepted", json!({ "id": s.id }));
         Ok(Input::FinallyAccepted)
+    }
+
+    /// Every resource of the current step: the run's locks, the step's and its executor's
+    /// (spec 11.2), with its expected duration.
+    fn step_resources(&self) -> Result<(Vec<String>, Option<&'a str>), Fail> {
+        let s = self.step()?;
+        let mut locks = self.p.run_locks.clone();
+        locks.extend(step_own_locks(self.p, s));
+        let expected = s.run().and_then(|r| r.step.expected_duration.as_deref());
+        Ok((locks, expected))
+    }
+
+    /// D49, D88: the blackout check before a run step.
+    fn check_blackout(&mut self) -> Result<Input, Fail> {
+        let (locks, expected) = self.step_resources()?;
+        let hit = crate::blackout::check(&self.project.config, &locks, expected);
+        let Some(hit) = hit else {
+            return Ok(Input::BlackoutClear);
+        };
+        let until = hit.until.to_string();
+        self.blackout = Some(hit);
+        Ok(Input::BlackoutBlocked { until })
+    }
+
+    fn wait_blackout(&mut self, term: &mut Term) -> Result<Input, Fail> {
+        let (locks, expected) = self.step_resources()?;
+        let id = self.step()?.id.clone();
+        let Some(hit) = self.blackout.take() else {
+            return Ok(Input::BlackoutClear);
+        };
+        let store = self.store;
+        let run_id = self.p.run_id.clone();
+        let start = self.start;
+        let journal =
+            |ev: &str, fields: Value| store.append_event(&run_id, &event(ev, start, fields));
+        let w = crate::blackout::Waiting {
+            what: format!("override:{id}"),
+            locks: &locks,
+            expected,
+            by: &self.by,
+        };
+        Ok(crate::blackout::wait(
+            &self.project.config,
+            &w,
+            hit,
+            &mut self.approvals,
+            &journal,
+            term,
+        ))
     }
 
     fn waivers(&mut self, gates: &[String], term: &mut Term) -> Result<Vec<Input>, Fail> {
@@ -604,6 +657,8 @@ impl<'a> Driver<'a> {
             Action::AcquireLocks => self.acquire(Want::Run)?,
             Action::AcquireStepLocks => self.acquire(Want::Step)?,
             Action::WaitForLocks { holder } => Some(self.wait(&holder, term)?),
+            Action::CheckBlackout => Some(self.check_blackout()?),
+            Action::WaitForBlackout { .. } => Some(self.wait_blackout(term)?),
             Action::CheckTrees => Some(self.check_trees()),
             Action::StartStep => Some(self.start_step(term)?),
             Action::KillStep => None,
@@ -676,6 +731,7 @@ pub fn execute(
                 at: now(),
                 sha256: p.doc_sha256.clone(),
                 lints: p.lints.clone(),
+                note: None,
             }))
             .collect(),
         by: by.clone(),
@@ -687,6 +743,7 @@ pub fn execute(
         start,
         journaled: vec![false; p.steps.len()],
         journal_failed: vec![None; p.steps.len()],
+        blackout: None,
     };
     if p.pre.is_none() {
         d.journal("created", created_fields(p))
@@ -885,6 +942,7 @@ fn finish(
             .collect(),
         steps,
         finally,
+        tzdb: Some(crate::blackout::tzdb()),
         choices: p
             .pre
             .as_ref()

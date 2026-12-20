@@ -1,0 +1,154 @@
+//! Blackout windows in the operator client (spec 11.2; D49, D88, D94): the check before a run
+//! step or a choices command, the wait as `blocked`, and the override with a note.
+
+use jiff::{SignedDuration, Timestamp};
+use ordo_config::blackout::{Hit, TZDB_CRATE, blocked, tzdb_version};
+use ordo_engine::Input;
+use ordo_model::ProjectConfig;
+use ordo_model::record::{Approval, TzdbRecord};
+use serde_json::{Value, json};
+
+use crate::runs::now;
+use crate::term::{Line, Term};
+
+/// The journal event that ends a blackout wait (the window ended, or an override).
+pub const CLEARED: &str = "blackout-cleared";
+
+/// The tz database the record states (D94).
+pub fn tzdb() -> TzdbRecord {
+    TzdbRecord {
+        iana: tzdb_version().map(str::to_owned),
+        crate_version: TZDB_CRATE.to_owned(),
+    }
+}
+
+/// The window that applies now to a step holding `locks` that is expected to take `expected`
+/// (`<int>(s|m|h)`; zero when undeclared). An unparseable `expected_duration` never reaches
+/// here: it is a load error of the pipeline (ordo-config `pipeline.rs`, `duration`).
+pub fn check(config: &ProjectConfig, locks: &[String], expected: Option<&str>) -> Option<Hit> {
+    let windows = config.resources.as_ref()?.blackout.as_slice();
+    let expected = expected
+        .and_then(|e| ordo_config::check::parse_duration(e).ok())
+        .and_then(|d| SignedDuration::try_from(d).ok())
+        .unwrap_or(SignedDuration::ZERO);
+    blocked(windows, locks, Timestamp::now(), expected)
+}
+
+/// What the wait needs to record.
+pub struct Waiting<'a> {
+    /// The approval `what` of an override: `override:<step>` or `override:choices:<input>`.
+    pub what: String,
+    /// The step's locks.
+    pub locks: &'a [String],
+    /// The step's expected duration.
+    pub expected: Option<&'a str>,
+    /// The operator.
+    pub by: &'a str,
+}
+
+/// Waits as `blocked` until no window applies (the window ended) or the human overrides with a
+/// note (recorded as an approval) or cancels (D49, D88). Ctrl-C asks which.
+pub fn wait(
+    config: &ProjectConfig,
+    w: &Waiting,
+    mut hit: Hit,
+    approvals: &mut Vec<Approval>,
+    journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
+    term: &mut Term,
+) -> Input {
+    loop {
+        let until = hit.until.to_string();
+        let _ = journal(
+            "blocked",
+            json!({ "reason": "blackout", "lock": hit.lock, "resource": hit.resource, "until": until }),
+        );
+        println!(
+            "blocked: blackout on {} (window {}) until {until}; waiting (Ctrl-C to cancel or override)",
+            hit.lock, hit.resource
+        );
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if term.interrupted() {
+                match ask(term) {
+                    Answer::Cancel => return Input::Cancel,
+                    Answer::Override(note) => {
+                        let approval = Approval {
+                            what: w.what.clone(),
+                            by: w.by.to_owned(),
+                            at: now(),
+                            sha256: String::new(),
+                            lints: Vec::new(),
+                            note: Some(note),
+                        };
+                        let _ = journal(CLEARED, json!({ "override": approval }));
+                        approvals.push(approval);
+                        return Input::BlackoutClear;
+                    }
+                    Answer::Wait => {}
+                }
+            }
+            if Timestamp::now() >= hit.until {
+                break;
+            }
+        }
+        match check(config, w.locks, w.expected) {
+            Some(next) => hit = next,
+            None => {
+                let _ = journal(CLEARED, json!({ "ended": until }));
+                return Input::BlackoutClear;
+            }
+        }
+    }
+}
+
+enum Answer {
+    Cancel,
+    Override(String),
+    Wait,
+}
+
+fn ask(term: &mut Term) -> Answer {
+    let prompt =
+        "\r\nblackout: c to cancel the run, o to override with a note, Enter to keep waiting: ";
+    let Line::Text(t) = term.ask(prompt) else {
+        return Answer::Cancel;
+    };
+    match t.trim() {
+        "c" => Answer::Cancel,
+        "o" => match term.ask("override note (empty: keep waiting): ") {
+            Line::Text(n) if !n.trim().is_empty() => Answer::Override(n.trim().to_owned()),
+            Line::Text(_) => Answer::Wait,
+            _ => Answer::Cancel,
+        },
+        _ => Answer::Wait,
+    }
+}
+
+/// The choices command's check (D88): inside a window the form stops and offers an override
+/// with a note; `None` when it may run, else the human's answer: `Some(Ok(approval))` for an
+/// override, `Some(Err(()))` when the form ends.
+pub fn for_choices(
+    config: &ProjectConfig,
+    input: &str,
+    locks: &[String],
+    by: &str,
+    term: &mut Term,
+) -> Option<Result<Approval, ()>> {
+    let hit = check(config, locks, None)?;
+    println!(
+        "blackout on {} (window {}) until {}: the choices command for {input} does not run",
+        hit.lock, hit.resource, hit.until
+    );
+    let note = match term.ask("override note (empty: stop the form): ") {
+        Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),
+        _ => return Some(Err(())),
+    };
+    Some(Ok(Approval {
+        what: format!("override:choices:{input}"),
+        by: by.to_owned(),
+        at: now(),
+        sha256: String::new(),
+        lints: Vec::new(),
+        note: Some(note),
+    }))
+}

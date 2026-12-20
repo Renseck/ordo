@@ -919,6 +919,7 @@ pub fn execute(
         at: now(),
         sha256: p.doc_sha256.clone(),
         lints: p.lints.clone(),
+        note: None,
     }];
     let mut locks: Vec<String> = p.block.locks.clone();
     locks.extend(p.executor.locks.iter().cloned());
@@ -928,6 +929,7 @@ pub fn execute(
     let mut held: Option<HeldLocks> = None;
     let mut ran: Option<Ran> = None;
     let mut started_at = None;
+    let mut blackout = None;
     let mut actions: VecDeque<Action> = engine.input(Input::Approved).map_err(engine_fail)?.into();
     let mut ended: Option<(RunState, Option<&'static str>)> = None;
     // D84: the run directory is created after approval, before the step; without it the run
@@ -956,6 +958,35 @@ pub fn execute(
                     "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
                 );
                 Some(wait_for_locks(store, &locks, &mut held, term))
+            }
+            Action::CheckBlackout => {
+                // D88: blocks are checked like any run step.
+                let hit = crate::blackout::check(config, &locks, None);
+                let until = hit.as_ref().map(|h| h.until.to_string());
+                blackout = hit;
+                Some(match until {
+                    Some(until) => Input::BlackoutBlocked { until },
+                    None => Input::BlackoutClear,
+                })
+            }
+            Action::WaitForBlackout { .. } => {
+                let w = crate::blackout::Waiting {
+                    what: format!("override:{STEP_ID}"),
+                    locks: &locks,
+                    expected: None,
+                    by: &by,
+                };
+                match blackout.take() {
+                    Some(hit) => Some(crate::blackout::wait(
+                        config,
+                        &w,
+                        hit,
+                        &mut approvals,
+                        &journal,
+                        term,
+                    )),
+                    None => Some(Input::BlackoutClear),
+                }
             }
             Action::CheckTrees => {
                 started_at = Some(now());
@@ -1063,6 +1094,7 @@ pub fn execute(
         executors: BTreeMap::from([(p.name.clone(), p.check.record(&p.snapshot_sha256))]),
         steps,
         finally: Vec::new(),
+        tzdb: Some(crate::blackout::tzdb()),
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         release: None,
@@ -1181,6 +1213,7 @@ pub fn ask_waivers(
             at,
             sha256: String::new(),
             lints: Vec::new(),
+            note: None,
         });
         let _ = journal("waived", json!({ "step": step, "gate": gate }));
         answers.push(Input::Waived { gate: gate.clone() });

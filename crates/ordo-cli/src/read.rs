@@ -75,6 +75,8 @@ struct Seen {
     /// What the run waits for from the human (`approve <step>`, `waiver <step>`, `finally
     /// <step>`), from the last journal event when it is `waiting`.
     next: Option<String>,
+    /// While blocked by a blackout window: when it ends (D88).
+    blackout_until: Option<String>,
 }
 
 fn str_of(e: &Event, k: &str) -> Option<String> {
@@ -116,10 +118,13 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             title,
             raw_mismatch: Vec::new(),
             next: None,
+            blackout_until: None,
         });
     }
     let last_block = events.iter().rposition(|e| e.ev == "blocked");
-    let last_acquired = events.iter().rposition(|e| e.ev == "lock-acquired");
+    let last_acquired = events
+        .iter()
+        .rposition(|e| e.ev == "lock-acquired" || e.ev == crate::blackout::CLEARED);
     let next = events
         .last()
         .filter(|e| e.ev == "waiting")
@@ -130,6 +135,9 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         _ if events.iter().any(|e| e.ev == "approved") => RunState::Running,
         _ => RunState::AwaitingStart,
     };
+    let blackout_until = last_block
+        .filter(|_| state == RunState::Blocked)
+        .and_then(|b| str_of(&events[b], "until"));
     Ok(Seen {
         state,
         reason: None,
@@ -142,6 +150,7 @@ fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         title,
         raw_mismatch: Vec::new(),
         next,
+        blackout_until,
     })
 }
 
@@ -589,7 +598,12 @@ fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fa
                 _ if s.ended && s.withheld() => "release".into(),
                 _ => "none".into(),
             };
-            let declined = declined_note(s.record.as_ref());
+            // D88: a run blocked by a blackout says until when.
+            let declined = declined_note(s.record.as_ref()).or_else(|| {
+                s.blackout_until
+                    .as_ref()
+                    .map(|u| format!("blocked by blackout until {u}"))
+            });
             let mut note: Option<&str> = declined.as_deref();
             let mut exit = None;
             // --until released: once released, the run's own outcome code, as without it.
@@ -721,7 +735,10 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         if let Ok(s) = seen(store, &run)
             && !s.ended
         {
-            active.push(json!({ "run": run, "state": state_name(s.state), "title": s.title }));
+            active.push(
+                json!({ "run": run, "state": state_name(s.state), "title": s.title,
+                                "blackout_until": s.blackout_until }),
+            );
         }
     }
     let leftovers = runs::all_leftovers(store);
@@ -749,6 +766,9 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
             a["state"].as_str().unwrap_or(""),
             a["title"].as_str().unwrap_or("")
         );
+        if let Some(u) = a["blackout_until"].as_str() {
+            println!("  !!! BLOCKED BY BLACKOUT until {u}");
+        }
     }
     print_leftovers(&leftovers);
     for (run, why) in &unverified {

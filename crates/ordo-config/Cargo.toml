@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 globset.workspace = true
+jiff.workspace = true
+jiff-tzdb.workspace = true
 ordo-gate.workspace = true
 ordo-model.workspace = true
 ordo-store.workspace = true

@@ -224,7 +224,8 @@ pub struct ApprovalLint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
-    /// `run`, `step:<id>` or `waiver:<step>/<gate>`.
+    /// `run`, `step:<id>`, `waiver:<step>/<gate>`, `finally:<id>`, `override:<step>`,
+    /// `choices:<input>` or `override:choices:<input>`.
     pub what: String,
     /// The OS user and the client.
     pub by: String,
@@ -234,6 +235,9 @@ pub struct Approval {
     pub sha256: String,
     /// Lints shown.
     pub lints: Vec<ApprovalLint>,
+    /// The human's note: a blackout override's (`override:<step>`, D49).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// An executor as snapshotted at approval.
@@ -408,6 +412,17 @@ pub struct ParserRecord {
     /// never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stderr: Option<OutputSummary>,
+}
+
+/// The tz database version (D94).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TzdbRecord {
+    /// The IANA version, e.g. `2026f`; absent when the bundle does not state it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iana: Option<String>,
+    /// The jiff-tzdb crate version.
+    pub crate_version: String,
 }
 
 /// One `choices.command` run (D36).
@@ -622,6 +637,9 @@ pub struct RunRecord {
     pub steps: Vec<StepRecord>,
     /// Finally steps (P1).
     pub finally: Vec<StepRecord>,
+    /// The bundled tz database blackout windows were evaluated with (D94).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tzdb: Option<TzdbRecord>,
     /// The `choices.command` runs of the input form, in the order they ran (D36).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ChoicesRecord>,

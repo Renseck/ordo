@@ -1095,6 +1095,27 @@ no_gates = "cleanup"
     }
 
     #[test]
+    fn an_unparseable_expected_duration_is_a_load_error_not_a_zero_window() {
+        let step = "  script = \"true\"\n  gates";
+        let ok = BASE.replace(
+            step,
+            "  script = \"true\"\n  expected_duration = \"10m\"\n  gates",
+        );
+        assert_eq!(errors(&ok), "");
+        for bad in ["soon", "0m", "10", "-5m", "1d"] {
+            let text = BASE.replace(
+                step,
+                &format!("  script = \"true\"\n  expected_duration = \"{bad}\"\n  gates"),
+            );
+            assert!(
+                errors(&text).contains("expected_duration"),
+                "{bad}: {}",
+                errors(&text)
+            );
+        }
+    }
+
+    #[test]
     fn a_forbidden_script_is_a_policy_hit_not_an_error() {
         let bad = BASE.replace(
             "script = \"true\"\n  gates",

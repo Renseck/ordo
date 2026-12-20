@@ -51,6 +51,14 @@ pub enum Input {
     FinallyAccepted,
     /// The human did not accept an offered finally step: it is skipped.
     FinallyDeclined,
+    /// No blackout window applies to the step now, or the human overrode it with a note
+    /// (D49, D88).
+    BlackoutClear,
+    /// A blackout window applies to the step: it waits as `blocked`, reason `blackout`.
+    BlackoutBlocked {
+        /// When the window ends (RFC 3339 UTC).
+        until: String,
+    },
 }
 
 /// How a step ended, as the executor and the gate evaluation report it.
@@ -108,6 +116,14 @@ pub enum Action {
     WaitForLocks {
         /// The holder.
         holder: String,
+    },
+    /// Check the blackout windows for the step's resources (spec 11.2, D88).
+    CheckBlackout,
+    /// Wait as `blocked` until the window ends, then check again; the human may override with
+    /// a note or cancel.
+    WaitForBlackout {
+        /// When the window ends (RFC 3339 UTC).
+        until: String,
     },
     /// Re-check HEAD and dirty status of every execution tree.
     CheckTrees,
@@ -197,10 +213,7 @@ mod tests {
 
     fn run(inputs: Vec<Input>) -> (BlockRun, Vec<Action>) {
         let mut r = BlockRun::new();
-        let mut all = Vec::new();
-        for i in inputs {
-            all.extend(r.input(i).unwrap_or_else(|e| panic!("{e}")));
-        }
+        let all = crate::run::tests::feed(&mut r.0, inputs);
         (r, all)
     }
 

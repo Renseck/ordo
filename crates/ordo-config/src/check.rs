@@ -48,7 +48,8 @@ fn ident(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn valid_pattern(pattern: &str) -> bool {
+/// Whether `pattern` is a lock-name pattern (`*` for one segment of name characters).
+pub fn valid_pattern(pattern: &str) -> bool {
     !pattern.is_empty()
         && pattern
             .bytes()
@@ -170,6 +171,10 @@ pub fn check_project(p: &ProjectConfig) -> Vec<String> {
     }
     for (name, e) in &p.executors {
         executor_errors(name, e, &allowed, &mut errors);
+    }
+    let windows = p.resources.as_ref().map(|r| r.blackout.as_slice());
+    for (i, b) in windows.unwrap_or_default().iter().enumerate() {
+        errors.extend(crate::blackout::errors(i, b));
     }
     for clone in &p.clones {
         if !std::path::Path::new(&clone.path).is_absolute() {
