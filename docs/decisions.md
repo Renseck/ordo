@@ -844,7 +844,8 @@ Rejected:
 ## D58 What counts toward `changed_tasks` (amended by D80)
 
 Decision: handlers count under their own name; loop lines count once per task; diff text is skipped. (I) until the
-V9 fixtures confirm or correct it. (S10.7)
+V9 fixtures confirm or correct it. Confirmed by the V9 fixtures (2026-12-20, ansible-core 2.21.4); no longer (I).
+(S10.7)
 
 Rationale: spec 10.7 did not cover `RUNNING HANDLER` headers, loop lines or `--diff` blocks.
 
@@ -1147,7 +1148,8 @@ whatever follows the host (`[host -> delegate]`, `=> (item=...)`, `=> {...}`). A
 `...ignoring`) does not count, so `ansible.total.changed` and the size of `ansible.changed_tasks` can differ; the docs
 say so. D58's rules (handlers under their own name, loop lines once per task, diff text skipped) hold on the
 2026-12-19 fixtures; they and this decision stay (I) until the stdout-only recapture shows the same forms, and the
-delegated form until its fixture exists (V9). (S10.7)
+delegated form until its fixture exists (V9). Confirmed by the V9 recapture (2026-12-20, ansible-core 2.21.4), the
+delegated form included; no longer (I). (S10.7)
 
 Rationale: the fixtures showed forms D58 did not cover: role prefixes and `]` in names, delegated hosts, ignored
 failures that the recap counts as changed.
