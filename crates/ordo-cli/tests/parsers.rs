@@ -35,3 +35,17 @@ fn the_tty_captures_parse_like_their_pipe_pairs() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(text(&run, "ansible.total.changed"), "14");
 }
+
+#[test]
+fn the_apply_fixtures_parse_after_normalisation() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/parsers/terraform-1.16.4/"
+    );
+    for (name, added) in [("01-create-apply.txt", "5"), ("05-import-apply.txt", "0")] {
+        let bytes = std::fs::read(format!("{dir}{name}")).unwrap_or_else(|e| panic!("{e}"));
+        let lines = ordo_exec::normalise::normalise(&bytes).lines;
+        let v = ordo_gate::parsers::tfapply::parse(&lines).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(text(&v, "tf_apply.added"), added, "{name}");
+    }
+}

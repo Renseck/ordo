@@ -2,6 +2,7 @@
 //! parser error out; no other I/O. Each parser is a pure function over what the step produced.
 
 pub mod ansible;
+pub mod tfapply;
 
 use std::collections::BTreeMap;
 
