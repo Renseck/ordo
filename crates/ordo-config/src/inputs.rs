@@ -31,9 +31,97 @@ pub fn discover(p: &Pipeline, tree: &dyn Tree) -> Result<BTreeMap<String, Vec<St
             continue;
         };
         let values = glob_choices(glob, tree).map_err(|e| format!("inputs.{name}: {e}"))?;
-        found.insert(name.clone(), values);
+        found.insert(name.clone(), checked_choices(name, spec, values)?);
     }
     Ok(found)
+}
+
+/// The empty-set marker of the input form, refused as a choice value (D89).
+pub const EMPTY_SET: &str = "-";
+
+/// Discovered choice values as they may be offered (D89, spec 7.5): `-` is refused as a value,
+/// and a multi choice's value containing whitespace is refused, naming it.
+pub fn checked_choices(
+    name: &str,
+    spec: &InputSpec,
+    values: Vec<String>,
+) -> Result<Vec<String>, String> {
+    if values.iter().any(|v| v == EMPTY_SET) {
+        return Err(format!(
+            "inputs.{name}: {EMPTY_SET:?} is not allowed as a choice value (D89)"
+        ));
+    }
+    let spaced = values.iter().find(|v| v.chars().any(char::is_whitespace));
+    if let (true, Some(v)) = (spec.multi, spaced) {
+        return Err(format!(
+            "inputs.{name}: the multi choice value {v:?} contains whitespace"
+        ));
+    }
+    Ok(values)
+}
+
+/// The values given on the command line (`--input k=v`, repeated): a multi choice collects
+/// every `k=` into a set, and `k=` given once alone is the empty set (D89); any other input
+/// given twice is an error.
+pub fn collect_pairs(
+    p: &Pipeline,
+    pairs: &[String],
+) -> Result<BTreeMap<String, InputValue>, String> {
+    let mut out: BTreeMap<String, InputValue> = BTreeMap::new();
+    let mut empty = Vec::new();
+    for pair in pairs {
+        let (k, v) = parse_pair(pair)?;
+        let multi = p.inputs.get(&k).is_some_and(|s| s.multi);
+        if !multi {
+            if out.insert(k.clone(), InputValue::Text(v)).is_some() {
+                return Err(format!("--input {k} is given twice"));
+            }
+            continue;
+        }
+        if v.is_empty() {
+            empty.push(k.clone());
+        }
+        let entry = out.entry(k).or_insert_with(|| InputValue::List(Vec::new()));
+        if let InputValue::List(items) = entry
+            && !v.is_empty()
+        {
+            items.push(v);
+        }
+    }
+    for k in empty {
+        let alone = pairs
+            .iter()
+            .filter(|p| p.split_once('=').map(|x| x.0) == Some(&k))
+            .count()
+            == 1;
+        if !alone {
+            return Err(format!(
+                "--input {k}= is the empty set: give it once, with no other {k}= (D89)"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The canonical form of a multi value (D37): sorted by byte order, space-separated; the empty
+/// set is the empty string. A duplicate is an error.
+fn multi_value(what: &str, items: &[String], choices: &[String]) -> Result<String, String> {
+    let mut sorted: Vec<&String> = items.iter().collect();
+    sorted.sort();
+    if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
+        return Err(format!("{what}: {:?} is given twice (D37)", w[0]));
+    }
+    if let Some(bad) = sorted.iter().find(|v| !choices.contains(v)) {
+        return Err(format!(
+            "{what}: {bad:?} is not one of: {}",
+            choices.join(", ")
+        ));
+    }
+    Ok(sorted
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// Splits a command-line `k=v` at the first `=`.
@@ -65,6 +153,12 @@ pub fn validate(
     choices: Option<&[String]>,
 ) -> Result<String, String> {
     let what = format!("inputs.{name}");
+    if spec.multi {
+        let InputValue::List(items) = value else {
+            return Err(format!("{what}: a multi choice takes a list"));
+        };
+        return multi_value(&what, items, choices.unwrap_or_default());
+    }
     let Some(rendered) = text(value) else {
         return Err(format!("{what}: a list is only for multi choices"));
     };
@@ -175,6 +269,69 @@ mod tests {
 
     fn pipe() -> Pipeline {
         crate::pipeline_from_toml("x.toml", PIPE).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn multi_pipe() -> Pipeline {
+        let text = PIPE.replace(
+            "choices.glob = \"stacks/*/\"\n",
+            "choices.glob = \"stacks/*/\"\nmulti = true\n",
+        );
+        crate::pipeline_from_toml("x.toml", &text).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn multi_values_are_sorted_without_duplicates_and_may_be_empty_d37_d89() {
+        let p = multi_pipe();
+        let spec = &p.inputs["stack"];
+        let known = strings(&["app", "net"]);
+        let v = |items: &[&str]| {
+            validate(
+                "stack",
+                spec,
+                &InputValue::List(strings(items)),
+                Some(&known),
+            )
+        };
+        assert_eq!(v(&["net", "app"]), Ok("app net".to_owned()));
+        assert_eq!(v(&[]), Ok(String::new()));
+        assert!(v(&["app", "app"]).is_err_and(|e| e.contains("given twice")));
+        assert!(v(&["web"]).is_err_and(|e| e.contains("not one of")));
+        assert!(validate("stack", spec, &InputValue::Text("app".into()), Some(&known)).is_err());
+    }
+
+    #[test]
+    fn repeated_command_line_inputs_build_a_set_and_k_equals_alone_is_empty_d89() {
+        let p = multi_pipe();
+        let pairs = |v: &[&str]| collect_pairs(&p, &strings(v));
+        assert_eq!(
+            pairs(&["stack=net", "stack=app", "tag=x"]),
+            Ok(given(&[
+                ("stack", InputValue::List(strings(&["net", "app"]))),
+                ("tag", InputValue::Text("x".into()))
+            ]))
+        );
+        assert_eq!(
+            pairs(&["stack="]),
+            Ok(given(&[("stack", InputValue::List(Vec::new()))]))
+        );
+        assert!(pairs(&["stack=", "stack=app"]).is_err());
+        assert!(pairs(&["tag=a", "tag=b"]).is_err_and(|e| e.contains("given twice")));
+    }
+
+    #[test]
+    fn a_dash_or_a_spaced_multi_value_is_refused_as_a_choice_d89() {
+        let p = multi_pipe();
+        let spec = &p.inputs["stack"];
+        assert!(checked_choices("stack", spec, strings(&["-", "a"])).is_err());
+        assert!(
+            checked_choices("stack", spec, strings(&["a b"]))
+                .is_err_and(|e| e.contains("whitespace"))
+        );
+        assert!(checked_choices("tag", &pipe().inputs["stack"], strings(&["a b"])).is_ok());
     }
 
     fn given(pairs: &[(&str, InputValue)]) -> BTreeMap<String, InputValue> {

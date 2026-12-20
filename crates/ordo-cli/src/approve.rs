@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ordo_config::inputs::{check_given, discover, parse_pair, validate};
+use ordo_config::inputs::{EMPTY_SET, check_given, collect_pairs, discover, validate};
 use ordo_model::pipeline::{InputType, InputValue, Pipeline};
 
 use crate::ctx::{self, Project, Source};
@@ -142,13 +142,7 @@ pub fn start(flag: Option<&std::path::Path>, id: &str, pairs: &[String]) -> CmdR
         .pipelines
         .get(id)
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("pipeline {id} is not defined")))?;
-    let mut given = BTreeMap::new();
-    for pair in pairs {
-        let (k, v) = parse_pair(pair).map_err(invalid)?;
-        if given.insert(k.clone(), InputValue::Text(v)).is_some() {
-            return Err(invalid(format!("--input {k} is given twice")));
-        }
-    }
+    let given = collect_pairs(&loaded.pipeline, pairs).map_err(invalid)?;
     let tree = ctx::definitions_tree(&s.project)?;
     let choices = discover(&loaded.pipeline, tree.as_ref()).map_err(invalid)?;
     let given =
@@ -330,6 +324,9 @@ fn ask_input(
         println!("{:>3}  {c}", i + 1);
     }
     let hint = match spec.input_type {
+        InputType::Choice if spec.multi => {
+            format!("numbers or values, space-separated; {EMPTY_SET} for none")
+        }
         InputType::Choice => "number".to_owned(),
         InputType::Bool => "true or false".to_owned(),
         InputType::Int => "an integer".to_owned(),
@@ -343,7 +340,7 @@ fn ask_input(
         if t.is_empty() {
             return None;
         }
-        let picked = match (spec.input_type, known) {
+        let pick = |t: &str| match (spec.input_type, known) {
             (InputType::Choice, Some(k)) => t
                 .parse::<usize>()
                 .ok()
@@ -352,7 +349,14 @@ fn ask_input(
                 .unwrap_or_else(|| t.to_owned()),
             _ => t.to_owned(),
         };
-        match validate(name, spec, &InputValue::Text(picked), known) {
+        // D89: a multi answer is a space-separated list; a line holding only `-` is the empty
+        // set.
+        let value = match (spec.multi, t) {
+            (true, EMPTY_SET) => InputValue::List(Vec::new()),
+            (true, _) => InputValue::List(t.split_whitespace().map(pick).collect()),
+            (false, _) => InputValue::Text(pick(t)),
+        };
+        match validate(name, spec, &value, known) {
             Ok(v) => return Some(v),
             Err(e) => println!("{e}"),
         }

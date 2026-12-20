@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
-use ordo_config::inputs::{check_given, discover, parse_pair};
+use ordo_config::inputs::{check_given, collect_pairs, discover};
 use ordo_model::pipeline::{InputValue, Pipeline, StartKind, StartRequest};
 
 use ordo_config::check::{BlockError, check_block, lints};
@@ -226,16 +226,13 @@ pub fn submit_pipeline(
     as_json: bool,
 ) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let mut inputs = BTreeMap::new();
-    for pair in pairs {
-        let (k, v) = parse_pair(pair).map_err(|e| Fail::new(Exit::Invalid, e))?;
-        if inputs.insert(k.clone(), InputValue::Text(v)).is_some() {
-            return Err(Fail::new(
-                Exit::Invalid,
-                format!("--input {k} is given twice"),
-            ));
-        }
-    }
+    let pipeline = project
+        .defs
+        .pipelines
+        .get(id)
+        .ok_or_else(|| Fail::new(Exit::Invalid, format!("pipeline {id} is not defined")))?;
+    let inputs =
+        collect_pairs(&pipeline.pipeline, pairs).map_err(|e| Fail::new(Exit::Invalid, e))?;
     checked_start(&project, id, &inputs)?;
     let request = StartRequest {
         schema: 1,

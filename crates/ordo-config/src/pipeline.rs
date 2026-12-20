@@ -2,8 +2,7 @@
 //! Any error refuses the whole config (D51): exit 10; a forbid match in a pipeline's script is a
 //! policy refusal, exit 11.
 //!
-//! Pipelines run without artifacts, parser scripts, obligations, multi choices and choices
-//! commands until their P1b tasks land; a pipeline using one of them is refused at load, naming
+//! Pipelines run without obligations and choices commands until their P1b tasks land; a pipeline using one of them is refused at load, naming
 //! the feature.
 
 use std::cell::RefCell;
@@ -429,8 +428,6 @@ fn input_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
         }
         if spec.multi && !choice {
             errors.push(format!("{what}: multi is only for choices"));
-        } else if spec.multi {
-            not_yet(&what, "multi choices", errors);
         }
         let string = spec.input_type == InputType::String;
         if string != spec.pattern.is_some() {
@@ -955,7 +952,7 @@ no_gates = "cleanup"
             "type = \"string\"\npattern = '^[a-z]+$'",
             "type = \"choice\"\nchoices.glob = \"x/*/\"\nmulti = true",
         );
-        assert!(errors(&multi).contains("multi choices arrive in P1b"));
+        assert!(!errors(&multi).contains("multi"), "{}", errors(&multi));
     }
 
     fn check_with_root(text: &str) -> String {

@@ -831,3 +831,71 @@ fn before_release_a_pipeline_record_withholds_values_in_every_step() {
     let o = f.run(&["show", &run, "--output"], "");
     assert!(common::out(&o).contains("cleanup"), "{}", common::out(&o));
 }
+
+const MULTI: &str = r#"schema = 1
+id = "multi"
+kind = "pipeline"
+title = "prune {{ inputs.prune }}"
+[inputs.prune]
+type = "choice"
+multi = true
+choices.glob = ".ordo/targets/*"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "a"
+  type = "run"
+  executor = "sh"
+  script = "echo prune=[$ORDO_INPUT_PRUNE]"
+  no_gates = "demo"
+"#;
+
+fn run_multi(f: &Fixture, args: &[&str], answer: Option<&str>) -> String {
+    let mut pty = f.pty(args);
+    if let Some(a) = answer {
+        pty.expect("input prune (numbers or values, space-separated; - for none");
+        pty.type_line(a);
+    }
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    pty.text()
+}
+
+#[test]
+fn a_multi_choice_is_one_canonical_set_from_the_command_line_and_the_form_d37_d89() {
+    let f = Fixture::new("pmulti");
+    with_pipelines(&f);
+    f.put(".ordo/pipelines/multi.toml", MULTI);
+    let text = run_multi(
+        &f,
+        &[
+            "start",
+            "multi",
+            "--input",
+            "prune=beta",
+            "--input",
+            "prune=alpha",
+        ],
+        None,
+    );
+    assert!(text.contains("prune=[alpha beta]"), "{text}");
+    assert!(text.contains("multi: prune alpha beta"), "{text}");
+    let text = run_multi(&f, &["start", "multi"], Some("2 1"));
+    assert!(text.contains("prune=[alpha beta]"), "{text}");
+    let text = run_multi(&f, &["start", "multi"], Some("-"));
+    assert!(text.contains("prune=[]"), "{text}");
+    let o = f.run(
+        &[
+            "submit",
+            "pipeline",
+            "multi",
+            "--input",
+            "prune=alpha",
+            "--input",
+            "prune=alpha",
+        ],
+        "",
+    );
+    assert_eq!(code(&o), 10, "{}", common::err(&o));
+}
