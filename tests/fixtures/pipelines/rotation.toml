@@ -1,0 +1,52 @@
+# A generic credential rotation over a set of hosts (a multi choice): issue a new key on each,
+# confirm, retire the old one. Issuing opens an obligation that only retiring closes, so a
+# rotation stopped half-way stays visible in `ordo status` until it is finished or dismissed.
+schema = 1
+id = "rotation"
+kind = "pipeline"
+title = "rotate the credential"
+
+[inputs.hosts]
+type = "choice"
+multi = true
+choices.glob = ".ordo/targets/*"
+
+[[stages]]
+id = "issue"
+  [[stages.steps]]
+  id = "issue"
+  type = "run"
+  executor = "here"
+  opens = "rotation:old-key-live"
+  script = '''
+n=0
+for h in $ORDO_INPUT_HOSTS; do echo "new key issued on $h"; n=$((n + 1)); done
+ordo_gate issued "$n"
+'''
+  gates = [{ name = "issued", int = { ge = 1 } }]
+  [[stages.steps]]
+  id = "confirm"
+  type = "approve"
+  show = ["issue.output"]
+
+[[stages]]
+id = "retire"
+  [[stages.steps]]
+  id = "retire"
+  type = "run"
+  executor = "here"
+  closes = "rotation:old-key-live"
+  script = '''
+n=0
+for h in $ORDO_INPUT_HOSTS; do echo "old key retired on $h"; n=$((n + 1)); done
+ordo_gate retired "$n"
+'''
+  gates = [{ name = "retired", int = { eq = "${steps.issue.gates.issued}" } }]
+
+[[finally]]
+id = "report"
+type = "run"
+when = "offer"
+executor = "here"
+script = "echo rotation report for $ORDO_INPUT_HOSTS"
+no_gates = "a report only"

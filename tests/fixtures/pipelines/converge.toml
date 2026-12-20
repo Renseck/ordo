@@ -1,0 +1,68 @@
+# A generic check / approve / real / post-check pipeline with the ansible-recap parser. The
+# scripts stand in for ansible-playbook: they replay captured ansible-core 2.21.4 output
+# (tests/fixtures/parsers/ansible-core-2.21.4: 11 check mode, 12 the run, 13 the rerun).
+schema = 1
+id = "converge"
+kind = "pipeline"
+title = "converge {{ inputs.target }}"
+locks = ["host:{{ inputs.target }}"]
+
+[inputs.target]
+type = "choice"
+choices.glob = ".ordo/targets/*"
+
+[[stages]]
+id = "check"
+  [[stages.steps]]
+  id = "check"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/ansible-check.sh"
+    [[stages.steps.parsers]]
+    parser = "ansible-recap"
+    gates = [
+      { name = "ansible.total.failed", int = { eq = 0 } },
+      { name = "ansible.total.unreachable", int = { eq = 0 } },
+      { name = "ansible.total.changed", int = { le = 5 } },
+    ]
+  [[stages.steps]]
+  id = "review"
+  type = "approve"
+  show = ["check.gates", "check.output"]
+
+[[stages]]
+id = "real"
+  [[stages.steps]]
+  id = "real"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/ansible-run.sh"
+    [[stages.steps.parsers]]
+    parser = "ansible-recap"
+    gates = [
+      { name = "ansible.total.failed", int = { eq = 0 } },
+      { name = "ansible.total.unreachable", int = { eq = 0 } },
+      { name = "ansible.alpha.changed", int = { ge = "${steps.check.parsed.ansible.alpha.changed}" } },
+    ]
+
+[[stages]]
+id = "verify"
+  [[stages.steps]]
+  id = "post-check"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/ansible-rerun.sh"
+    [[stages.steps.parsers]]
+    parser = "ansible-recap"
+    gates = [
+      { name = "ansible.total.failed", int = { eq = 0 } },
+      { name = "ansible.total.changed", int = { le = "${steps.real.parsed.ansible.total.changed}" } },
+    ]
+
+[[finally]]
+id = "report"
+type = "run"
+when = "always"
+executor = "here"
+script = "echo converged $ORDO_INPUT_TARGET"
+no_gates = "a report only"

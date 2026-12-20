@@ -1,0 +1,64 @@
+# A generic plan / approve / apply pipeline. The scripts stand in for terraform: they replay
+# captured terraform 1.16.4 output (tests/fixtures/parsers/terraform-1.16.4, case 01-create),
+# so the parsers read real plan JSON and a real apply summary. The plan is a sensitive artifact.
+schema = 1
+id = "plan-apply"
+kind = "pipeline"
+title = "plan and apply {{ inputs.target }}"
+locks = ["host:{{ inputs.target }}"]
+
+[inputs.target]
+type = "choice"
+choices.glob = ".ordo/targets/*"
+
+[[stages]]
+id = "plan"
+  [[stages.steps]]
+  id = "plan"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/tf-plan.sh"
+  produces = [{ name = "plan", path = "plan.json", sensitive = true }]
+  gates = [{ name = "plan_written", eq = "1" }]
+    [[stages.steps.parsers]]
+    parser = "terraform-plan"
+    artifact = "plan"
+    file = ".ordo/scripts/tf-show.sh"
+    timeout = "1m"
+    gates = [
+      { name = "tf.destroy", int = { eq = 0 } },
+      { name = "tf.replace", int = { eq = 0 }, waivable = true },
+      { name = "tf.add", int = { le = 10 } },
+    ]
+
+[[stages]]
+id = "approve"
+  [[stages.steps]]
+  id = "approve"
+  type = "approve"
+  show = ["plan.gates", "plan.output"]
+
+[[stages]]
+id = "apply"
+  [[stages.steps]]
+  id = "apply"
+  type = "run"
+  executor = "here"
+  file = ".ordo/scripts/tf-apply.sh"
+  consumes = ["plan"]
+  gates = [{ name = "plan_read", eq = "1" }]
+    [[stages.steps.parsers]]
+    parser = "terraform-apply"
+    gates = [
+      { name = "tf_apply.added", int = { eq = "${steps.plan.parsed.tf.add}" } },
+      { name = "tf_apply.changed", int = { eq = "${steps.plan.parsed.tf.change}" } },
+      { name = "tf_apply.destroyed", int = { eq = "${steps.plan.parsed.tf.destroy}" } },
+    ]
+
+[[finally]]
+id = "cleanup"
+when = "always"
+type = "run"
+executor = "here"
+script = "echo cleanup for $ORDO_INPUT_TARGET"
+no_gates = "cleanup; its rc is recorded"
