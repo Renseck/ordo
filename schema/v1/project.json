@@ -119,6 +119,13 @@
         "root": {
           "description": "The root in the executor's namespace.",
           "type": "string"
+        },
+        "timeout": {
+          "description": "The time limit of `hash_command` and of `rm` through `argv_prefix` (`<int>(s|m|h)`);\nrequired when the executor has either (D99).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

@@ -181,6 +181,10 @@ pub struct Artifacts {
     /// A fixed argv that hashes `{path}`, run through `argv_prefix`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash_command: Option<Vec<String>>,
+    /// The time limit of `hash_command` and of `rm` through `argv_prefix` (`<int>(s|m|h)`);
+    /// required when the executor has either (D99).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
 }
 
 /// Environment additions to the OS minimum.

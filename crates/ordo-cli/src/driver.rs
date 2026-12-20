@@ -118,11 +118,14 @@ pub fn prepare(
     let suffix = ordo_store::files::random_hex(2).map_err(internal("random"))?;
     let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
     let nonce = ordo_store::files::random_hex(16).map_err(internal("random"))?;
+    crate::artifacts::check_roots(std::iter::once(&executor))
+        .map_err(|e| Fail::new(Exit::Invalid, format!("executors.{name}: {e}")))?;
+    let (artifacts, _) = crate::artifacts::preamble_values(&executor, &run_id, &[]);
     let values = ordo_exec::preamble::Values {
         run_id: run_id.clone(),
         step_id: STEP_ID.into(),
         nonce: nonce.clone(),
-        artifacts: None,
+        artifacts,
         artifact_paths: Vec::new(),
         inputs: Vec::new(),
         vars: Vec::new(),
@@ -267,6 +270,8 @@ pub struct Job<'a> {
     pub refs: &'a dyn Resolve,
     /// The locks it holds.
     pub locks: Vec<String>,
+    /// Its artifacts, when its executor has `[artifacts]` (spec 11.8).
+    pub artifacts: Option<crate::artifacts::StepArtifacts>,
 }
 
 fn spec_for(job: &Job) -> StepSpec {
@@ -327,6 +332,14 @@ pub fn run_job(
     let ended = now();
     let normalised = ordo_exec::normalise::normalise(streams.stdout());
     let parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
+    // D42: produced artifacts are hashed only when the process exited with the expected rc,
+    // before the parsers.
+    let rc_ok = matches!(run.end, End::Exited) && run.rc == Some(job.rc_expected);
+    let (produced, artifact_warnings) = match &job.artifacts {
+        Some(a) if rc_ok => a.hash_produced(),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let artifact_failed = !artifact_warnings.is_empty();
     // Parsers before the contract gates (D42): scriptless ones read the output in memory
     // whether or not rc matched.
     let runs: Vec<Result<Values, ParserError>> = job
@@ -435,6 +448,7 @@ pub fn run_job(
             detail: format!("::set {name}"),
         });
     }
+    warnings.extend(artifact_warnings);
     let text = streams.rules_mut().value(&job.text);
     let exported = eval.exported.clone();
     let actuals = eval
@@ -475,7 +489,7 @@ pub fn run_job(
         warnings,
         redactions: streams.rules_mut().counts().clone(),
         lossy_chars: Some(normalised.lossy),
-        artifacts: Vec::new(),
+        artifacts: produced,
         output: Some(streams.outputs()),
     };
     let end = StepEnd {
@@ -483,11 +497,12 @@ pub fn run_job(
         remote: job.executor.target == Target::Remote,
         rc_ok: eval.rc_ok,
         failed,
-        bad_value: eval
+        failure: eval
             .bad_value
             .as_ref()
             .or(eval.set_failure.as_ref())
-            .map(|(code, _)| *code),
+            .map(|(code, _)| *code)
+            .or(artifact_failed.then_some(crate::artifacts::MISSING)),
     };
     Ok(Ran {
         record,
@@ -614,7 +629,7 @@ pub fn unspawned(
             remote: job.executor.target == Target::Remote,
             rc_ok: false,
             failed: Vec::new(),
-            bad_value: None,
+            failure: None,
         },
         exported: Vec::new(),
         actuals: BTreeMap::new(),
@@ -662,6 +677,7 @@ fn block_job<'a>(
         no_gates: p.block.no_gates.clone(),
         refs,
         locks,
+        artifacts: None,
     })
 }
 
@@ -693,6 +709,7 @@ fn cause_code(c: Cause) -> &'static str {
         Cause::Spawn => "spawn",
         Cause::Preamble => "preamble-failed",
         Cause::Journal => "journal-failed",
+        Cause::Artifact => "artifact-missing",
         _ => "step",
     }
 }
@@ -778,6 +795,15 @@ pub fn execute(
     let mut started_at = None;
     let mut actions: VecDeque<Action> = engine.input(Input::Approved).map_err(engine_fail)?.into();
     let mut ended: Option<(RunState, Option<&'static str>)> = None;
+    // D84: the run directory is created after approval, before the step; without it the run
+    // fails and nothing runs.
+    if let Err((reason, message)) =
+        crate::artifacts::create_dirs(std::iter::once(&p.executor), &p.run_id)
+    {
+        eprintln!("ordo: {message}");
+        actions.clear();
+        ended = Some((RunState::Failed, Some(reason)));
+    }
     while let Some(action) = actions.pop_front() {
         let input = match action {
             Action::AcquireLocks => match acquire_all(store.dir(), &locks) {

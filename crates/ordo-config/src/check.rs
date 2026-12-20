@@ -95,6 +95,12 @@ fn executor_errors(name: &str, e: &Executor, allowed: &[String], errors: &mut Ve
     if e.workdir.is_some() != e.git.is_some() {
         errors.push(format!("{what}: workdir and git go together"));
     }
+    if e.target == Target::Remote && e.artifacts.is_some() {
+        errors.push(format!(
+            "{what}: a remote executor has no [artifacts] (D83)"
+        ));
+    }
+    artifact_errors(&what, e, errors);
     let remote_only_local = e.argv_prefix.is_some() || e.workdir.is_some() || e.check.is_some();
     if e.target == Target::Remote && remote_only_local {
         errors.push(format!(
@@ -105,6 +111,24 @@ fn executor_errors(name: &str, e: &Executor, allowed: &[String], errors: &mut Ve
         errors.push(format!("{what}: program is empty"));
     }
     lock_errors(&what, &e.locks, allowed, errors);
+}
+
+/// D99: `[artifacts] timeout` is required with `hash_command` or `argv_prefix`, and must parse.
+fn artifact_errors(what: &str, e: &Executor, errors: &mut Vec<String>) {
+    let Some(a) = &e.artifacts else {
+        return;
+    };
+    match &a.timeout {
+        Some(t) => {
+            if let Err(m) = parse_duration(t) {
+                errors.push(format!("{what}.artifacts.timeout: {m}"));
+            }
+        }
+        None if a.hash_command.is_some() || e.argv_prefix.is_some() => errors.push(format!(
+            "{what}.artifacts: timeout is required with hash_command or argv_prefix (D99)"
+        )),
+        None => {}
+    }
 }
 
 fn regex_errors(what: &str, pattern: &str, errors: &mut Vec<String>) {
@@ -399,6 +423,79 @@ default = "required"
         let errors = check_project(&p);
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors.iter().all(|e| e.starts_with("executors.box")));
+    }
+
+    #[test]
+    fn a_remote_executor_has_no_artifacts_d83() {
+        let mut p = project();
+        let Some(e) = p.executors.values_mut().find(|e| e.argv_prefix.is_none()) else {
+            panic!("the example project has an executor without argv_prefix");
+        };
+        e.target = Target::Remote;
+        e.workdir = None;
+        e.git = None;
+        e.check = None;
+        e.artifacts = Some(ordo_model::project::Artifacts {
+            root: "/r".into(),
+            console_root: "/r".into(),
+            hash_command: None,
+            timeout: None,
+        });
+        let errors = check_project(&p);
+        assert!(errors.iter().any(|e| e.contains("(D83)")), "{errors:?}");
+    }
+
+    #[test]
+    fn artifacts_need_a_timeout_with_hash_command_or_argv_prefix_d99() {
+        let mut p = project();
+        let Some(e) = p.executors.values_mut().find(|e| e.argv_prefix.is_none()) else {
+            panic!("the example project has an executor without argv_prefix");
+        };
+        e.artifacts = Some(ordo_model::project::Artifacts {
+            root: "/r".into(),
+            console_root: "/r".into(),
+            hash_command: None,
+            timeout: None,
+        });
+        assert!(check_project(&p).is_empty(), "no hash_command, no prefix");
+        let set = |p: &mut ProjectConfig, hash: Option<Vec<String>>, t: Option<&str>| {
+            let a = p
+                .executors
+                .values_mut()
+                .find_map(|e| e.artifacts.as_mut())
+                .unwrap_or_else(|| panic!("artifacts"));
+            a.hash_command = hash;
+            a.timeout = t.map(str::to_owned);
+        };
+        set(
+            &mut p,
+            Some(vec!["sha256sum".into(), "{path}".into()]),
+            None,
+        );
+        let errors = check_project(&p);
+        assert!(errors.iter().any(|e| e.contains("(D99)")), "{errors:?}");
+        set(
+            &mut p,
+            Some(vec!["sha256sum".into(), "{path}".into()]),
+            Some("1x"),
+        );
+        let errors = check_project(&p);
+        assert!(
+            errors.iter().any(|e| e.contains("artifacts.timeout")),
+            "{errors:?}"
+        );
+        set(
+            &mut p,
+            Some(vec!["sha256sum".into(), "{path}".into()]),
+            Some("30s"),
+        );
+        assert!(check_project(&p).is_empty());
+        set(&mut p, None, None);
+        if let Some(e) = p.executors.values_mut().find(|e| e.artifacts.is_some()) {
+            e.argv_prefix = Some(vec!["env".into()]);
+        }
+        let errors = check_project(&p);
+        assert!(errors.iter().any(|e| e.contains("(D99)")), "{errors:?}");
     }
 
     #[test]

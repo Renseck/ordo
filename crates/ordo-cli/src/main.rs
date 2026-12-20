@@ -3,6 +3,7 @@
 
 mod agent;
 mod approve;
+mod artifacts;
 mod ctx;
 mod driver;
 mod exit;

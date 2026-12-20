@@ -1,0 +1,404 @@
+//! Artifacts on disk (spec 11.8, D43, D59, D83, D84): the run's directory, the per-component
+//! symlink check, hashing through `console_root` or `hash_command`. Nothing here deletes;
+//! deletion is its own module.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use crate::fixed::{Fixed, FixedEnd, run_fixed};
+
+/// Why the run's artifact directory could not be created (D84).
+#[derive(Debug, thiserror::Error)]
+pub enum DirError {
+    /// The run id is not a single plain path component.
+    #[error("run id {0:?} is not a plain directory name")]
+    RunId(String),
+    /// `console_root` does not exist or is not a directory.
+    #[error("console_root {0} does not exist or is not a directory")]
+    RootMissing(String),
+    /// `console_root` is a symlink.
+    #[error("console_root {0} is a symlink")]
+    RootSymlink(String),
+    /// `<console_root>/<run-id>` already exists (reason `artifact-dir-exists`).
+    #[error("{0} already exists")]
+    Exists(String),
+    /// Any other I/O error.
+    #[error("{0}: {1}")]
+    Io(String, io::Error),
+}
+
+/// Why an artifact could not be hashed: the step fails with reason `artifact-missing` (D42).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct HashError(pub String);
+
+/// Whether `id` is a plain directory name: ASCII letters, digits, `-` and `_` only (D84).
+pub fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Checks that `console_root` is an existing directory and not a symlink (D84).
+fn check_root(console_root: &str) -> Result<PathBuf, DirError> {
+    let root = PathBuf::from(console_root);
+    let meta =
+        fs::symlink_metadata(&root).map_err(|_| DirError::RootMissing(console_root.to_owned()))?;
+    if meta.file_type().is_symlink() {
+        return Err(DirError::RootSymlink(console_root.to_owned()));
+    }
+    if !meta.is_dir() {
+        return Err(DirError::RootMissing(console_root.to_owned()));
+    }
+    Ok(root)
+}
+
+/// Creates `<console_root>/<run-id>/` with `create_dir`, never `create_dir_all` (D84).
+pub fn create_run_dir(console_root: &str, run_id: &str) -> Result<PathBuf, DirError> {
+    if !valid_run_id(run_id) {
+        return Err(DirError::RunId(run_id.to_owned()));
+    }
+    let dir = check_root(console_root)?.join(run_id);
+    match fs::create_dir(&dir) {
+        Ok(()) => Ok(dir),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(DirError::Exists(dir.display().to_string()))
+        }
+        Err(e) => Err(DirError::Io(dir.display().to_string(), e)),
+    }
+}
+
+/// What the per-component check found at the final component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Last {
+    /// A regular file.
+    File,
+    /// A symlink (never followed).
+    Symlink,
+    /// Nothing.
+    Absent,
+}
+
+/// Walks `<console_root>/<run-id>/<rel>` with `symlink_metadata` per component, `<run-id>`
+/// included (D59, D84). Every component before the last must be a real directory; the result
+/// says what the last one is. A symlinked or missing parent, or a last component that is a
+/// directory or another non-file, is an error.
+pub fn walk(console_root: &str, run_id: &str, rel: &str) -> Result<(PathBuf, Last), HashError> {
+    if !valid_run_id(run_id) {
+        return Err(HashError(format!(
+            "run id {run_id:?} is not a plain directory name"
+        )));
+    }
+    ordo_config::defs::check_path(rel, false).map_err(HashError)?;
+    if rel.ends_with('/') {
+        return Err(HashError(format!("{rel:?} names a directory")));
+    }
+    let root = check_root(console_root).map_err(|e| HashError(e.to_string()))?;
+    let mut parts: Vec<&str> = vec![run_id];
+    parts.extend(rel.split('/'));
+    let mut path = root;
+    let last = parts.len() - 1;
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            // Every earlier component was a real directory, so nothing was followed: a
+            // missing `<run-id>` or subdirectory means the file is absent.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok((path, Last::Absent));
+            }
+            Err(e) => return Err(HashError(format!("{part}: {}", e.kind()))),
+        };
+        if meta.file_type().is_symlink() {
+            if i == last {
+                return Ok((path, Last::Symlink));
+            }
+            return Err(HashError(format!("{part} is a symlink")));
+        }
+        if i < last && !meta.is_dir() {
+            return Err(HashError(format!("{part} is not a directory")));
+        }
+        if i == last && !meta.is_file() {
+            return Err(HashError(format!("{rel} is not a regular file")));
+        }
+    }
+    Ok((path, Last::File))
+}
+
+/// The sha256 of a file, read in chunks.
+pub fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Parses `hash_command` output (D43): 64 hex digits, then whitespace or the end of the
+/// output. The digest is returned in lower case.
+pub fn parse_hash_output(out: &[u8]) -> Result<String, HashError> {
+    let bad = || HashError("hash_command output does not start with a sha256".into());
+    let head = out.get(..64).ok_or_else(bad)?;
+    if !head.iter().all(u8::is_ascii_hexdigit) {
+        return Err(bad());
+    }
+    if out.get(64).is_some_and(|b| !b.is_ascii_whitespace()) {
+        return Err(bad());
+    }
+    Ok(String::from_utf8_lossy(head).to_ascii_lowercase())
+}
+
+/// The artifact's path in the executor's namespace: `<root>/<run-id>/<rel>` (spec 8.1).
+pub fn executor_path(root: &str, run_id: &str, rel: &str) -> String {
+    let root = root.trim_end_matches(['/', '\\']);
+    format!("{root}/{run_id}/{rel}")
+}
+
+/// The run directory in the executor's namespace: `<root>/<run-id>` (`ORDO_ARTIFACTS`).
+pub fn executor_dir(root: &str, run_id: &str) -> String {
+    let root = root.trim_end_matches(['/', '\\']);
+    format!("{root}/{run_id}")
+}
+
+/// How a `hash_command` runs: its fixed argv after `argv_prefix` (spec 6.3), with a minimal
+/// environment, no shell, no stdin.
+pub struct HashCommand<'a> {
+    /// The resolved program of the first argv element.
+    pub program: PathBuf,
+    /// The remaining argv: the rest of `argv_prefix` (with `{workdir}`) and `hash_command`
+    /// (with `{path}`).
+    pub args: Vec<String>,
+    /// The child's environment.
+    pub env: &'a [(String, String)],
+    /// `[artifacts] timeout` (D99): the whole tree is killed when it expires.
+    pub timeout: Duration,
+}
+
+/// Builds the argv of a `hash_command` for one artifact: `argv_prefix`, then `hash_command`,
+/// each element substituted on its own (spec 6.3): `{workdir}` when the executor has one, and
+/// `{path}`. Returns the full argv; the caller resolves its first element.
+pub fn hash_argv(
+    prefix: Option<&[String]>,
+    workdir: Option<&str>,
+    command: &[String],
+    path: &str,
+) -> Vec<String> {
+    let fill = |a: &String| {
+        let a = a.replace("{path}", path);
+        match workdir {
+            Some(w) => a.replace("{workdir}", w),
+            None => a,
+        }
+    };
+    prefix
+        .unwrap_or_default()
+        .iter()
+        .chain(command)
+        .map(fill)
+        .collect()
+}
+
+/// Runs a `hash_command` and parses its output (D43). A non-zero exit is an error.
+/// It runs as a fixed argv within its timeout (D99); a timeout is an error.
+pub fn run_hash_command(cmd: &HashCommand) -> Result<String, HashError> {
+    let run = run_fixed(&Fixed {
+        program: cmd.program.clone(),
+        args: cmd.args.clone(),
+        env: cmd.env.to_vec(),
+        timeout: cmd.timeout,
+    });
+    match run.end {
+        FixedEnd::Exited(Some(0)) => parse_hash_output(&run.stdout),
+        FixedEnd::Exited(code) => Err(HashError(format!(
+            "hash_command exited with {}",
+            code.map_or("a signal".into(), |c| c.to_string())
+        ))),
+        FixedEnd::Timeout => Err(HashError("hash_command timed out".into())),
+        FixedEnd::Spawn(e) => Err(HashError(format!("hash_command: {e}"))),
+    }
+}
+
+/// Hashes a produced or consumed artifact (D42, D43, D59): the per-component check through
+/// `console_root` first, then either the file's own bytes or the `hash_command`.
+pub fn hash(
+    console_root: &str,
+    run_id: &str,
+    rel: &str,
+    command: Option<&HashCommand>,
+) -> Result<String, HashError> {
+    let (path, last) = walk(console_root, run_id, rel)?;
+    match last {
+        Last::File => {}
+        Last::Symlink => return Err(HashError(format!("{rel} is a symlink"))),
+        Last::Absent => return Err(HashError(format!("{rel} does not exist"))),
+    }
+    match command {
+        Some(c) => run_hash_command(c),
+        None => hash_file(&path).map_err(|e| HashError(format!("{rel}: {}", e.kind()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ordo-artifacts-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        dir
+    }
+
+    #[test]
+    fn the_run_dir_is_created_once_d84() {
+        let root = temp("dir");
+        let r = root.to_string_lossy().to_string();
+        assert!(create_run_dir(&r, "run-1").is_ok());
+        assert!(matches!(
+            create_run_dir(&r, "run-1"),
+            Err(DirError::Exists(_))
+        ));
+        assert!(matches!(
+            create_run_dir(&r, "../x"),
+            Err(DirError::RunId(_))
+        ));
+        let missing = root.join("nope").to_string_lossy().to_string();
+        assert!(matches!(
+            create_run_dir(&missing, "run-2"),
+            Err(DirError::RootMissing(_))
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hashing_reads_a_regular_file_and_refuses_the_rest() {
+        let root = temp("hash");
+        let r = root.to_string_lossy().to_string();
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        fs::create_dir(dir.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(dir.join("sub/a.bin"), b"abc").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            hash(&r, "run", "sub/a.bin", None),
+            Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())
+        );
+        assert!(hash(&r, "run", "sub/b.bin", None).is_err());
+        assert!(hash(&r, "run", "sub", None).is_err());
+        assert!(hash(&r, "run", "../run/sub/a.bin", None).is_err());
+        assert!(hash(&r, "other", "sub/a.bin", None).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_directory_on_the_path_is_absent_and_fails_hashing() {
+        let root = temp("absent");
+        let r = root.to_string_lossy().to_string();
+        assert_eq!(walk(&r, "run", "sub/a.bin").map(|w| w.1), Ok(Last::Absent));
+        create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(walk(&r, "run", "sub/a.bin").map(|w| w.1), Ok(Last::Absent));
+        assert_eq!(walk(&r, "run", "a.bin").map(|w| w.1), Ok(Last::Absent));
+        assert!(hash(&r, "run", "sub/a.bin", None).is_err());
+        assert!(hash(&r, "nope", "a.bin", None).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn sh_hash(script: &str, timeout: Duration) -> Option<Result<String, HashError>> {
+        let program = crate::shells::for_test(crate::shells::Shell::Sh)?;
+        // The OS minimum, never PATH alone: a Git for Windows process started without TEMP and
+        // TMP sets the shared /tmp of every live MSYS process to a folder the user cannot write.
+        let lookup = |k: &str| std::env::var(k).ok();
+        let env = crate::env::child_env(None, &lookup);
+        Some(run_hash_command(&HashCommand {
+            program,
+            args: vec!["-c".into(), script.into()],
+            env: &env,
+            timeout,
+        }))
+    }
+
+    #[test]
+    fn a_hash_command_is_bounded_by_its_timeout_d99() {
+        let h = "a".repeat(64);
+        let Some(ok) = sh_hash(&format!("echo {h}"), Duration::from_secs(30)) else {
+            return;
+        };
+        assert_eq!(ok, Ok(h));
+        let Some(slow) = sh_hash("while :; do :; done", Duration::from_secs(1)) else {
+            return;
+        };
+        assert_eq!(slow, Err(HashError("hash_command timed out".into())));
+        let Some(failed) = sh_hash("exit 4", Duration::from_secs(30)) else {
+            return;
+        };
+        assert_eq!(failed, Err(HashError("hash_command exited with 4".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_component_fails_hashing_d59_d84() {
+        let root = temp("link");
+        let r = root.to_string_lossy().to_string();
+        let outside = temp("outside");
+        fs::write(outside.join("a.bin"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&outside, root.join("run")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            hash(&r, "run", "a.bin", None).is_err(),
+            "a symlinked <run-id>"
+        );
+        fs::remove_file(root.join("run")).unwrap_or_else(|e| panic!("{e}"));
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            hash(&r, "run", "sub/a.bin", None).is_err(),
+            "a symlinked parent"
+        );
+        std::os::unix::fs::symlink(outside.join("a.bin"), dir.join("f"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(walk(&r, "run", "f").map(|w| w.1), Ok(Last::Symlink));
+        assert!(hash(&r, "run", "f", None).is_err(), "a final symlink");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn hash_command_output_is_parsed_strictly_d43() {
+        let h = "A".repeat(64);
+        assert_eq!(parse_hash_output(h.as_bytes()), Ok("a".repeat(64)));
+        assert!(parse_hash_output(format!("{h}  /x/y\n").as_bytes()).is_ok());
+        assert!(parse_hash_output(format!("{h}x").as_bytes()).is_err());
+        assert!(parse_hash_output("g".repeat(64).as_bytes()).is_err());
+        assert!(parse_hash_output(b"abc").is_err());
+        assert!(parse_hash_output(format!(" {h}").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn the_hash_argv_fills_workdir_and_path_only() {
+        let prefix = vec![
+            "wsl.exe".into(),
+            "--cd".into(),
+            "{workdir}".into(),
+            "-e".into(),
+        ];
+        let cmd = vec!["sha256sum".into(), "{path}".into(), "{workdir}".into()];
+        assert_eq!(
+            hash_argv(Some(&prefix), Some("/w"), &cmd, "/r/x"),
+            ["wsl.exe", "--cd", "/w", "-e", "sha256sum", "/r/x", "/w"]
+        );
+        assert_eq!(hash_argv(None, None, &cmd[..2], "/p"), ["sha256sum", "/p"]);
+    }
+}

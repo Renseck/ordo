@@ -19,6 +19,7 @@ use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
 use serde_json::{Value, json};
 
+use crate::artifacts::StepArtifacts;
 use crate::ctx::{Project, Source};
 use crate::driver::{
     Job, Ran, ask_waivers, engine_fail, internal, print_gates, run_job, step_timeout, unspawned,
@@ -107,6 +108,17 @@ impl Done {
             out.push(with_outcome(record, engine, i));
         }
         out
+    }
+
+    /// The sha256 each produced artifact was recorded with, by name (spec 11.8).
+    fn produced(&self) -> BTreeMap<String, String> {
+        self.ran
+            .iter()
+            .flatten()
+            .flat_map(|r| &r.record.artifacts)
+            .filter(|a| a.role == "produced")
+            .map(|a| (a.name.clone(), a.sha256.clone()))
+            .collect()
     }
 
     /// What finished steps expose to references (spec 10.4): passed or waived gates, exported
@@ -336,6 +348,17 @@ impl<'a> Driver<'a> {
         locks.sort();
         locks.dedup();
         let timeout = step_timeout(r.step.timeout.as_deref())?;
+        let (own, used) =
+            crate::artifacts::named_for(&r.step.produces, &r.step.consumes, &self.p.produced);
+        let shas = self.done.produced();
+        let consumes = used
+            .into_iter()
+            .map(|a| {
+                let sha = shas.get(&a.name).cloned();
+                (a, sha)
+            })
+            .collect();
+        let artifacts = StepArtifacts::new(&e.executor, &self.p.run_id, own, consumes);
         let job = Job {
             n: s.n,
             stage: s.stage.clone(),
@@ -356,10 +379,18 @@ impl<'a> Driver<'a> {
             no_gates: r.step.no_gates.clone(),
             refs: &refs,
             locks,
+            artifacts,
         };
         let config = &self.project.config;
+        // Spec 11.8: consumed artifacts are re-hashed before anything is spawned.
+        let consumed = job
+            .artifacts
+            .as_ref()
+            .map_or(Ok(Vec::new()), StepArtifacts::verify_consumed);
         let mut ran = if let Some(e) = fill_error {
             unspawned(&job, config, Cause::Preamble, &e)?
+        } else if let Err(e) = &consumed {
+            unspawned(&job, config, Cause::Artifact, e)?
         } else if let Err(e) = self.journal("step-started", json!({ "n": s.n, "id": s.id })) {
             // Written before the spawn; without it nothing is spawned (12.1).
             unspawned(&job, config, Cause::Journal, &e.to_string())?
@@ -367,6 +398,11 @@ impl<'a> Driver<'a> {
             println!("--- step {} {}", s.n, s.id);
             run_job(&job, config, self.store, term)?
         };
+        if let Ok(c) = consumed
+            && ran.record.started.is_some()
+        {
+            ran.record.artifacts.extend(c);
+        }
         for (g, spec) in ran.record.gates.iter_mut().zip(&r.step.gates) {
             g.input_waived = refs.input_waived(spec);
         }
@@ -594,6 +630,14 @@ pub fn execute(
     let mut actions: VecDeque<Action> =
         d.engine.input(Input::Approved).map_err(engine_fail)?.into();
     let mut ended = None;
+    // D84: the run directories are created after approval, before the first step; without
+    // them the run fails and no step runs (so no finally step either, D46).
+    let dirs = crate::artifacts::create_dirs(p.executors.values().map(|e| &e.executor), &p.run_id);
+    if let Err((reason, message)) = dirs {
+        eprintln!("ordo: {message}");
+        actions.clear();
+        ended = Some((RunState::Failed, Some(reason)));
+    }
     while let Some(action) = actions.pop_front() {
         let input = d.act(action, &mut actions, &mut ended, term)?;
         if let Some(input) = input {

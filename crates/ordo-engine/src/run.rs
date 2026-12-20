@@ -260,7 +260,7 @@ impl Run {
     fn step_ended(&mut self, end: StepEnd) -> Vec<Action> {
         if !matches!(
             end.cause,
-            Cause::Handoff | Cause::Spawn | Cause::Preamble | Cause::Journal
+            Cause::Handoff | Cause::Spawn | Cause::Preamble | Cause::Journal | Cause::Artifact
         ) {
             self.spawned = true;
         }
@@ -278,8 +278,9 @@ impl Run {
             Cause::Spawn => (StepOutcome::Failed, "spawn"),
             Cause::Preamble => (StepOutcome::Failed, "preamble-failed"),
             Cause::Journal => (StepOutcome::Failed, "journal-failed"),
-            Cause::Exited if end.bad_value.is_some() => {
-                (StepOutcome::Failed, end.bad_value.unwrap_or("value"))
+            Cause::Artifact => (StepOutcome::Failed, "artifact-missing"),
+            Cause::Exited if end.failure.is_some() => {
+                (StepOutcome::Failed, end.failure.unwrap_or("value"))
             }
             Cause::Exited if !end.rc_ok => (StepOutcome::Failed, "rc"),
             Cause::Exited if end.failed.iter().any(|g| !g.waivable) => {
@@ -459,7 +460,7 @@ mod tests {
                     waivable: *w,
                 })
                 .collect(),
-            bad_value: None,
+            failure: None,
         })
     }
 
@@ -469,7 +470,7 @@ mod tests {
             remote: false,
             rc_ok: false,
             failed: Vec::new(),
-            bad_value: None,
+            failure: None,
         })
     }
 
@@ -750,6 +751,7 @@ mod tests {
         for (cause, reason) in [
             (Cause::Preamble, "preamble-failed"),
             (Cause::Journal, "journal-failed"),
+            (Cause::Artifact, "artifact-missing"),
         ] {
             let mut r = Run::new(plan(&[RUN, RUN], &[(true, false)]));
             let a = feed(

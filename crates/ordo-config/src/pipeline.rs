@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use ordo_model::names::{ident, input_name, value_name, var_name};
+use ordo_model::names::{ident, input_name, mangle, value_name, var_name};
 use ordo_model::pipeline::{InputType, Pipeline, PipelineKind, RunStep, Step};
 use ordo_model::project::{Handoff, ProjectConfig};
 use regex::Regex;
@@ -120,9 +120,6 @@ fn not_yet(what: &str, feature: &str, errors: &mut Vec<String>) {
 }
 
 fn p1b_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
-    if !r.produces.is_empty() || !r.consumes.is_empty() {
-        not_yet(what, "artifacts", errors);
-    }
     for p in &r.parsers {
         if !ordo_gate::parsers::is_scriptless(p.parser) {
             not_yet(what, "parser scripts", errors);
@@ -570,6 +567,7 @@ pub fn check_pipeline(
         };
         run_step_errors(&mut ctx, &what, r, &scope);
     }
+    artifact_errors(config, pipe, &mut ctx.errors);
     let mut hits = Vec::new();
     let runs = main_steps(pipe)
         .map(|(_, s)| s)
@@ -581,6 +579,84 @@ pub fn check_pipeline(
         }
     }
     (ctx.errors, hits)
+}
+
+/// An artifact as the pipeline declares it.
+struct Produced<'a> {
+    step: &'a str,
+    executor: &'a str,
+}
+
+/// Artifacts (spec 11.8, D43, D83): names unique and valid, `ORDO_ARTIFACT_<NAME>` unique,
+/// paths in the D32 grammar naming a file, producers on an executor with `[artifacts]`,
+/// consumers after their producer (finally steps: any main step) on the producer's executor.
+fn artifact_errors(config: &ProjectConfig, pipe: &Pipeline, errors: &mut Vec<String>) {
+    let mut produced: BTreeMap<&str, Produced> = BTreeMap::new();
+    let mut mangled: BTreeMap<String, &str> = BTreeMap::new();
+    let main: Vec<&RunStep> = main_steps(pipe).filter_map(|(_, s)| s.as_run()).collect();
+    let finally: Vec<&RunStep> = pipe.finally.iter().filter_map(Step::as_run).collect();
+    // Main steps first, in order; finally steps see every main step's artifacts.
+    for r in main.iter().chain(&finally) {
+        let what = format!("step {}", r.id);
+        consume_errors(&what, r, &produced, errors);
+        for p in &r.produces {
+            let has_root = config
+                .executors
+                .get(&r.executor)
+                .is_some_and(|e| e.artifacts.is_some());
+            if !has_root {
+                errors.push(format!(
+                    "{what}: artifact {}: executor {} has no [artifacts]",
+                    p.name, r.executor
+                ));
+            }
+            if !value_name(&p.name) {
+                errors.push(format!(
+                    "{what}: artifact {:?}: names match [a-z][a-z0-9_.]*",
+                    p.name
+                ));
+            }
+            if let Err(e) = check_path(&p.path, false) {
+                errors.push(format!("{what}: artifact {}: {e}", p.name));
+            } else if p.path.ends_with('/') {
+                errors.push(format!("{what}: artifact {}: a path names a file", p.name));
+            }
+            if let Some(other) = mangled.insert(mangle(&p.name), &p.name) {
+                errors.push(format!(
+                    "{what}: artifacts {other} and {} both become ORDO_ARTIFACT_{}",
+                    p.name,
+                    mangle(&p.name)
+                ));
+            }
+            let entry = Produced {
+                step: &r.id,
+                executor: &r.executor,
+            };
+            produced.insert(&p.name, entry);
+        }
+    }
+}
+
+fn consume_errors(
+    what: &str,
+    r: &RunStep,
+    produced: &BTreeMap<&str, Produced>,
+    errors: &mut Vec<String>,
+) {
+    for name in &r.consumes {
+        let Some(p) = produced.get(name.as_str()) else {
+            errors.push(format!(
+                "{what}: consumes {name}, which no earlier step produces"
+            ));
+            continue;
+        };
+        if p.executor != r.executor {
+            errors.push(format!(
+                "{what}: consumes {name} from step {}: a consumer uses the producer's executor {} (D83)",
+                p.step, p.executor
+            ));
+        }
+    }
 }
 
 /// Checks every pipeline of the definitions; errors name the pipeline's file.
@@ -810,12 +886,82 @@ no_gates = "cleanup"
             "  script = \"true\"\n  gates",
             "  script = \"true\"\n  produces = [{ name = \"p\", path = \"p.bin\" }]\n  gates",
         );
-        assert!(errors(&artifacts).contains("artifacts arrive in P1b"));
+        assert!(errors(&artifacts).contains("executor sh has no [artifacts]"));
         let multi = BASE.replace(
             "type = \"string\"\npattern = '^[a-z]+$'",
             "type = \"choice\"\nchoices.glob = \"x/*/\"\nmulti = true",
         );
         assert!(errors(&multi).contains("multi choices arrive in P1b"));
+    }
+
+    fn check_with_root(text: &str) -> String {
+        let project = format!(
+            "{PROJECT}[executors.sh.artifacts]\nroot = '/r'\nconsole_root = '/r'\n[executors.other]\nprogram = \"sh\"\nhandoff = \"stdin\"\ndialect = \"sh\"\nos = \"linux\"\ntarget = \"local\"\n"
+        );
+        let config = crate::project_from_toml(&project).unwrap_or_else(|e| panic!("{e}"));
+        let pipe = crate::pipeline_from_toml("x.toml", text).unwrap_or_else(|e| panic!("{e}"));
+        check_pipeline(&config, &pipe, &BTreeMap::new())
+            .0
+            .join("\n")
+    }
+
+    #[test]
+    fn artifacts_follow_d43_and_d83() {
+        let produce = |decl: &str| {
+            BASE.replace(
+                "  id = \"check\"\n  type = \"run\"\n",
+                &format!("  id = \"check\"\n  type = \"run\"\n  produces = [{decl}]\n"),
+            )
+        };
+        let consume = |text: String, step: &str, list: &str| {
+            text.replace(
+                &format!("  id = \"{step}\"\n  type = \"run\"\n"),
+                &format!("  id = \"{step}\"\n  type = \"run\"\n  consumes = [{list}]\n"),
+            )
+        };
+        let ok = consume(
+            produce(r#"{ name = "plan", path = "tf/plan.bin", sensitive = true }"#),
+            "apply",
+            r#""plan""#,
+        );
+        assert_eq!(check_with_root(&ok), "");
+        let path = produce(r#"{ name = "plan", path = "../plan.bin" }"#);
+        assert!(
+            check_with_root(&path).contains("artifact plan"),
+            "{}",
+            check_with_root(&path)
+        );
+        let dir = produce(r#"{ name = "plan", path = "tf/" }"#);
+        assert!(check_with_root(&dir).contains("a path names a file"));
+        let twice = produce(r#"{ name = "a.b", path = "x" }, { name = "a_b", path = "y" }"#);
+        assert!(check_with_root(&twice).contains("both become ORDO_ARTIFACT_A_B"));
+        let unknown = consume(BASE.to_owned(), "apply", r#""nope""#);
+        assert!(check_with_root(&unknown).contains("which no earlier step produces"));
+        let early = consume(
+            produce(r#"{ name = "plan", path = "p" }"#),
+            "check",
+            r#""plan""#,
+        );
+        assert!(check_with_root(&early).contains("which no earlier step produces"));
+        let other = consume(
+            produce(r#"{ name = "plan", path = "p" }"#),
+            "apply",
+            r#""plan""#,
+        )
+        .replace(
+            "  executor = \"sh\"\n  script = \"true\"\n  gates",
+            "  executor = \"other\"\n  script = \"true\"\n  gates",
+        );
+        assert!(
+            check_with_root(&other).contains("(D83)"),
+            "{}",
+            check_with_root(&other)
+        );
+        let finally = produce(r#"{ name = "plan", path = "p" }"#).replace(
+            "when = \"always\"\n",
+            "when = \"always\"\nconsumes = [\"plan\"]\n",
+        );
+        assert_eq!(check_with_root(&finally), "");
     }
 
     #[test]

@@ -178,6 +178,8 @@ pub struct PPrepared {
     pub origin: Origin,
     /// The approval document's sha256.
     pub doc_sha256: String,
+    /// Every artifact the pipeline produces, by name (spec 11.8).
+    pub produced: BTreeMap<String, ordo_model::pipeline::Produce>,
 }
 
 /// The `(step, name)` pairs a step receives (D28): the declared `sets` of the main run steps
@@ -228,6 +230,7 @@ struct Ctx<'a> {
     project: &'a Project,
     run_id: &'a str,
     inputs: &'a BTreeMap<String, String>,
+    produced: &'a BTreeMap<String, ordo_model::pipeline::Produce>,
 }
 
 fn run_prep(
@@ -237,12 +240,15 @@ fn run_prep(
     slots: &[(String, String)],
 ) -> Result<RunPrep, Refused> {
     let script = script_text(step, &c.project.defs.scripts);
+    let (own, used) = crate::artifacts::named_for(&step.produces, &step.consumes, c.produced);
+    let named: Vec<_> = own.into_iter().chain(used).collect();
+    let (artifacts, artifact_paths) = crate::artifacts::preamble_values(executor, c.run_id, &named);
     let values = ordo_exec::preamble::Values {
         run_id: c.run_id.to_owned(),
         step_id: step.id.clone(),
         nonce: String::new(),
-        artifacts: None,
-        artifact_paths: Vec::new(),
+        artifacts,
+        artifact_paths,
         inputs: c
             .inputs
             .iter()
@@ -305,10 +311,19 @@ pub fn prepare(
     let suffix =
         ordo_store::files::random_hex(2).map_err(|e| Refused::from(internal("random")(e)))?;
     let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let produced: BTreeMap<String, ordo_model::pipeline::Produce> =
+        ordo_config::pipeline::main_steps(&pipeline)
+            .map(|(_, s)| s)
+            .chain(pipeline.finally.iter())
+            .filter_map(Step::as_run)
+            .flat_map(|r| r.produces.iter())
+            .map(|p| (p.name.clone(), p.clone()))
+            .collect();
     let c = Ctx {
         project,
         run_id: &run_id,
         inputs: &inputs,
+        produced: &produced,
     };
     let title = render(&pipeline.title, &inputs, &run_id).map_err(Refused::invalid)?;
     let allowed = allowed_locks(&project.config);
@@ -352,6 +367,8 @@ pub fn prepare(
         });
     }
     let config = &project.config;
+    crate::artifacts::check_roots(executors.values().map(|e| &e.executor))
+        .map_err(Refused::invalid)?;
     let checked = Trees::check(&order, config, store, &config.policy.definitions)?;
     let trees = checked.records();
     if let Some(tree) = trees
@@ -403,6 +420,7 @@ pub fn prepare(
         release_required,
         origin,
         doc_sha256: String::new(),
+        produced,
     };
     p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(p)

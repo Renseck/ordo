@@ -64,8 +64,9 @@ pub struct StepEnd {
     pub rc_ok: bool,
     /// Failed gates, in declaration order.
     pub failed: Vec<FailedGate>,
-    /// A `::set` value that fails the step (`value-has-cr`, `value-has-nul`).
-    pub bad_value: Option<&'static str>,
+    /// A step-level failure that is not a gate and not rc: a `::set` value (`value-has-cr`,
+    /// `value-has-nul`) or a produced artifact (`artifact-missing`, D42). Never waivable.
+    pub failure: Option<&'static str>,
 }
 
 /// How the step's process ended.
@@ -85,6 +86,8 @@ pub enum Cause {
     Preamble,
     /// The `step-started` journal event could not be written; nothing ran (section 12.1).
     Journal,
+    /// A consumed artifact is missing or no longer hashes as produced; nothing ran (spec 11.8).
+    Artifact,
 }
 
 /// A failed gate.
@@ -213,7 +216,7 @@ mod tests {
                     waivable: *w,
                 })
                 .collect(),
-            bad_value: None,
+            failure: None,
         })
     }
 
@@ -307,7 +310,7 @@ mod tests {
             remote: true,
             rc_ok: false,
             failed: Vec::new(),
-            bad_value: None,
+            failure: None,
         }));
         let (r, actions) = run(inputs);
         assert!(actions.contains(&Action::KillStep));
@@ -321,7 +324,7 @@ mod tests {
             remote: false,
             rc_ok: false,
             failed: Vec::new(),
-            bad_value: None,
+            failure: None,
         }));
         let (r, _) = run(timeout);
         assert_eq!(
@@ -338,7 +341,7 @@ mod tests {
             remote: false,
             rc_ok: true,
             failed: Vec::new(),
-            bad_value: Some("value-has-cr"),
+            failure: Some("value-has-cr"),
         }));
         let (r, _) = run(inputs);
         assert_eq!(
@@ -361,7 +364,7 @@ mod tests {
                     remote: false,
                     rc_ok: true,
                     failed: Vec::new(),
-                    bad_value: None,
+                    failure: None,
                 }))
                 .is_err()
         );
