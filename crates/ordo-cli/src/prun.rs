@@ -651,16 +651,61 @@ pub fn execute(
         actions.clear();
         ended = Some((RunState::Failed, Some(reason)));
     }
+    let driven = drive(&mut d, &mut actions, &mut ended, term);
+    d.run_held = None;
+    d.step_held = None;
+    if let Err(f) = driven {
+        // Hard rule 8: sensitive artifacts are deleted on every exit path; without a record,
+        // the attempts go into the journal.
+        let (mut steps, mut finally) = step_records(&d);
+        for (n, name, del) in delete_sensitive(&d, &mut steps, &mut finally) {
+            let _ = d.journal(
+                "artifact-deleted",
+                json!({ "n": n, "name": name, "deleted": del.deleted(), "detail": del.detail() }),
+            );
+        }
+        return Err(f);
+    }
+    let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
+    finish(&d, state, reason, created_at)
+}
+
+/// Feeds the engine until it ends the run.
+fn drive(
+    d: &mut Driver,
+    actions: &mut VecDeque<Action>,
+    ended: &mut Option<(RunState, Option<&'static str>)>,
+    term: &mut Term,
+) -> Result<(), Fail> {
     while let Some(action) = actions.pop_front() {
-        let input = d.act(action, &mut actions, &mut ended, term)?;
+        let input = d.act(action, actions, ended, term)?;
         if let Some(input) = input {
             actions.extend(d.engine.input(input).map_err(engine_fail)?);
         }
     }
-    d.run_held = None;
-    d.step_held = None;
-    let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
-    finish(&d, state, reason, created_at)
+    Ok(())
+}
+
+/// Deletes the run's sensitive artifacts (spec 11.8) in the step records.
+fn delete_sensitive(
+    d: &Driver,
+    steps: &mut [StepRecord],
+    finally: &mut [StepRecord],
+) -> Vec<(u32, String, ordo_exec::artifacts::Deletion)> {
+    let executors: BTreeMap<String, ordo_model::project::Executor> =
+        d.p.executors
+            .iter()
+            .map(|(n, e)| (n.clone(), e.executor.clone()))
+            .collect();
+    let mut attempts =
+        crate::artifacts::delete_sensitive(steps, &d.p.produced, &executors, &d.p.run_id);
+    attempts.extend(crate::artifacts::delete_sensitive(
+        finally,
+        &d.p.produced,
+        &executors,
+        &d.p.run_id,
+    ));
+    attempts
 }
 
 fn step_records(d: &Driver) -> (Vec<StepRecord>, Vec<StepRecord>) {
@@ -695,7 +740,9 @@ fn finish(
     created_at: String,
 ) -> CmdResult {
     let p = d.p;
-    let (steps, finally) = step_records(d);
+    let (mut steps, mut finally) = step_records(d);
+    // Spec 11.8: after the finally steps, sensitive artifacts are deleted; the record says how.
+    delete_sensitive(d, &mut steps, &mut finally);
     let worst = steps
         .iter()
         .chain(&finally)

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use ordo_exec::artifacts::{HashCommand, Last, hash, hash_argv, walk};
+use ordo_exec::artifacts::{Deletion, HashCommand, Last, RmCommand, delete, hash, hash_argv, walk};
 use ordo_exec::env::{child_env, resolve_program};
 
 const VAR: &str = "ORDO_TEST_WSL_DISTRO";
@@ -113,6 +113,43 @@ fn v4_walk_sees_a_symlinked_component_through_unc() {
     assert_eq!(
         walk(&unc, "run", "gone/a.bin").map(|w| w.1),
         Ok(Last::Absent)
+    );
+    in_distro(&d, &format!("rm -rf '{linux}'"));
+}
+
+#[test]
+fn v4_a_final_symlink_is_removed_by_rm_through_the_prefix_targets_intact() {
+    let Some(d) = distro("v4_a_final_symlink_is_removed_by_rm_through_the_prefix_targets_intact")
+    else {
+        return;
+    };
+    let (linux, unc) = tmp(&d, "rm");
+    in_distro(
+        &d,
+        &format!(
+            "mkdir '{linux}/run' '{linux}/outside' && printf x > '{linux}/outside/a.bin' \
+             && ln -s '{linux}/outside/a.bin' '{linux}/run/f' \
+             && ln -s '{linux}/outside' '{linux}/run/dir'"
+        ),
+    );
+    let env = env();
+    let rm = RmCommand {
+        program: wsl(),
+        prefix_args: vec!["-d".to_owned(), d.clone(), "-e".to_owned()],
+        env: &env,
+        root: linux.clone(),
+        timeout: Duration::from_secs(60),
+    };
+    assert_eq!(delete(&unc, "run", "f", Some(&rm)), Deletion::Deleted);
+    assert_eq!(delete(&unc, "run", "dir", Some(&rm)), Deletion::Deleted);
+    assert_eq!(delete(&unc, "run", "f", Some(&rm)), Deletion::AlreadyAbsent);
+    in_distro(
+        &d,
+        &format!(
+            "test ! -e '{linux}/run/f' && test ! -L '{linux}/run/f' \
+             && test ! -L '{linux}/run/dir' && test -f '{linux}/outside/a.bin' \
+             && test -d '{linux}/outside'"
+        ),
     );
     in_distro(&d, &format!("rm -rf '{linux}'"));
 }

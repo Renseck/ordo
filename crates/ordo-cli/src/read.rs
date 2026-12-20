@@ -702,10 +702,11 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
             active.push(json!({ "run": run, "state": state_name(s.state), "title": s.title }));
         }
     }
+    let leftovers = runs::all_leftovers(store);
     if as_json {
         println!(
             "{}",
-            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active })
+            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>() })
         );
         return Ok(Exit::Ok);
     }
@@ -726,7 +727,27 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
             a["title"].as_str().unwrap_or("")
         );
     }
+    print_leftovers(&leftovers);
     Ok(Exit::Ok)
+}
+
+/// Lists sensitive artifacts not known to be deleted (spec 11.8).
+fn print_leftovers(leftovers: &runs::AllLeftovers) {
+    for u in &leftovers.unreadable {
+        println!("{}", u.line());
+    }
+    for l in &leftovers.files {
+        println!(
+            "sensitive artifact not deleted: run {} step {} {}{}",
+            l.run,
+            l.n,
+            l.name,
+            l.detail
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default()
+        );
+    }
 }
 
 /// Whether the operator client can put itself in its own job object (D27): tried on this
@@ -779,6 +800,18 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
                 _ => "read-write (not probed)",
             }
         }));
+        let store = ProjectStore::new(dir.clone());
+        let leftovers = runs::all_leftovers(&store);
+        checks["sensitive_leftovers"] = leftovers
+            .files
+            .iter()
+            .map(runs::Leftover::to_json)
+            .collect();
+        checks["unreadable_runs"] = leftovers
+            .unreadable
+            .iter()
+            .map(runs::Unreadable::to_json)
+            .collect();
     }
     if as_json {
         println!("{checks}");

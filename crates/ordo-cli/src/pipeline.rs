@@ -287,6 +287,7 @@ fn run_prep(
         with_own.extend(own.map(|a| crate::artifacts::Named {
             name: a.name.clone(),
             path: a.path.clone(),
+            sensitive: a.sensitive,
         }));
         let (artifacts, artifact_paths) =
             crate::artifacts::preamble_values(executor, c.run_id, &with_own);

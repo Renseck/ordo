@@ -324,6 +324,13 @@ pub struct ArtifactRecord {
     pub role: String,
     /// Whether it was deleted.
     pub deleted: bool,
+    /// Whether it is sensitive: deleted after the finally steps (spec 11.8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+    /// How the deletion went, when it was attempted: `already-absent` (D85), or why it
+    /// failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// How a parser of a step ended.

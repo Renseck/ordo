@@ -127,3 +127,83 @@ fn a_missing_console_root_refuses_the_run_before_approval_d84() {
     let text = pty.expect("console_root");
     assert_eq!(pty.wait(), 10, "{text}");
 }
+
+#[test]
+fn a_sensitive_artifact_is_deleted_after_the_run_and_a_kept_one_stays() {
+    let f = Fixture::new("artsens");
+    with_artifacts(&f, "true");
+    let text = FLOW
+        .replace(
+            "produces = [{ name = \"plan\", path = \"plan.bin\" }]",
+            "produces = [{ name = \"plan\", path = \"plan.bin\", sensitive = true }]",
+        )
+        .replace("TOUCH", "printf x > \\\"$ORDO_ARTIFACTS/kept.txt\\\"");
+    f.put(".ordo/pipelines/art.toml", &text);
+    let (rc, out) = start(&f);
+    assert_eq!(rc, 0, "{out}");
+    let r = record(&f);
+    let a = &r["steps"][0]["artifacts"][0];
+    assert_eq!(a["sensitive"], true, "{r}");
+    assert_eq!(a["deleted"], true);
+    assert!(a.get("detail").is_none(), "{a}");
+    let run = r["run"].as_str().unwrap_or_default();
+    let dir = f.root.join("artifacts").join(run);
+    assert!(!dir.join("plan.bin").exists());
+    assert!(
+        dir.join("kept.txt").is_file(),
+        "non-sensitive files stay until prune"
+    );
+    let o = f.run(&["status", "--json"], "");
+    assert!(
+        common::out(&o).contains("\"sensitive_leftovers\":[]"),
+        "{}",
+        common::out(&o)
+    );
+}
+
+#[test]
+fn an_unreadable_journal_or_record_is_listed_never_clean() {
+    let f = Fixture::new("artunread");
+    with_artifacts(&f, "true");
+    let (rc, out) = start(&f);
+    assert_eq!(rc, 0, "{out}");
+    let runs = f.project_state().join("runs");
+    std::fs::create_dir_all(runs.join("r-badjournal/events.jsonl"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(runs.join("r-badrecord/record.json")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(runs.join("r-badrecord/events.jsonl"), "").unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(runs.join("r-nojournal")).unwrap_or_else(|e| panic!("{e}"));
+    let o = f.run(&["status", "--json"], "");
+    let v: serde_json::Value =
+        serde_json::from_str(common::out(&o).trim()).unwrap_or_else(|e| panic!("{e}"));
+    let listed = v["unreadable_runs"].to_string();
+    for run in ["r-badjournal", "r-badrecord", "r-nojournal"] {
+        assert!(listed.contains(run), "{listed}");
+    }
+    assert!(
+        listed.contains("journal:") && listed.contains("record:"),
+        "{listed}"
+    );
+    let text = common::out(&f.run(&["status"], ""));
+    assert!(
+        text.contains("run unreadable: r-badjournal: journal:"),
+        "{text}"
+    );
+    let doctor = common::out(&f.run(&["doctor", "--json"], ""));
+    assert!(doctor.contains("r-badrecord"), "{doctor}");
+}
+
+#[test]
+fn an_unreadable_runs_directory_is_listed_never_clean() {
+    let f = Fixture::new("artunruns");
+    with_artifacts(&f, "true");
+    let (rc, out) = start(&f);
+    assert_eq!(rc, 0, "{out}");
+    let runs = f.project_state().join("runs");
+    std::fs::rename(&runs, f.project_state().join("runs-moved")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&runs, "not a directory").unwrap_or_else(|e| panic!("{e}"));
+    let text = common::out(&f.run(&["status"], ""));
+    assert!(text.contains("runs unreadable: runs:"), "{text}");
+    let json = common::out(&f.run(&["status", "--json"], ""));
+    assert!(json.contains("\"unreadable_runs\":[{\"detail\""), "{json}");
+}

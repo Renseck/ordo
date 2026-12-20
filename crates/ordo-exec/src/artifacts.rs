@@ -1,6 +1,6 @@
-//! Artifacts on disk (spec 11.8, D43, D59, D83, D84): the run's directory, the per-component
-//! symlink check, hashing through `console_root` or `hash_command`. Nothing here deletes;
-//! deletion is its own module.
+//! Artifacts on disk (spec 11.8, D43, D59, D83, D84, D85): the run's directory, the
+//! per-component symlink check, hashing through `console_root` or `hash_command`, and deleting
+//! one artifact.
 
 use std::fs;
 use std::io::{self, Read};
@@ -253,6 +253,91 @@ pub fn hash(
     }
 }
 
+/// How deleting one artifact went (D59, D85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deletion {
+    /// It was deleted.
+    Deleted,
+    /// It was already absent: `deleted: true`, detail `already-absent`.
+    AlreadyAbsent,
+    /// It could not be deleted: `deleted: false` and a warning.
+    Failed(String),
+}
+
+impl Deletion {
+    /// Whether the file is gone.
+    pub fn deleted(&self) -> bool {
+        !matches!(self, Deletion::Failed(_))
+    }
+
+    /// The record's detail.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Deletion::Deleted => None,
+            Deletion::AlreadyAbsent => Some("already-absent".into()),
+            Deletion::Failed(e) => Some(e.clone()),
+        }
+    }
+}
+
+/// How a final-component symlink is removed when the executor has an `argv_prefix` (D59):
+/// the fixed argv `rm -f -- <root>/<run-id>/<path>` after the prefix, no shell.
+pub struct RmCommand<'a> {
+    /// The resolved program of the prefix's first element.
+    pub program: PathBuf,
+    /// The rest of the prefix, with `{workdir}` filled.
+    pub prefix_args: Vec<String>,
+    /// The child's environment.
+    pub env: &'a [(String, String)],
+    /// The artifact root in the executor's namespace.
+    pub root: String,
+    /// `[artifacts] timeout` (D99): the whole tree is killed when it expires.
+    pub timeout: Duration,
+}
+
+/// Deletes one artifact (D59, D84, D85): the per-component check, `<run-id>` included; never
+/// through a symlinked parent, never `-r`, never through a shell. A regular file is removed
+/// with `remove_file`; a final symlink with `rm` through the prefix, or `remove_file` without
+/// one; an absent file is `already-absent`.
+pub fn delete(console_root: &str, run_id: &str, rel: &str, rm: Option<&RmCommand>) -> Deletion {
+    let (path, last) = match walk(console_root, run_id, rel) {
+        Ok(w) => w,
+        Err(e) => return Deletion::Failed(e.0),
+    };
+    let removed = match (last, rm) {
+        (Last::Absent, _) => return Deletion::AlreadyAbsent,
+        (Last::File, _) | (Last::Symlink, None) => {
+            fs::remove_file(&path).map_err(|e| format!("{rel}: {}", e.kind()))
+        }
+        (Last::Symlink, Some(rm)) => run_rm(rm, &executor_path(&rm.root, run_id, rel)),
+    };
+    match removed {
+        Ok(()) => Deletion::Deleted,
+        Err(e) => Deletion::Failed(e),
+    }
+}
+
+/// `rm -f -- <path>` through the prefix as a fixed argv within its timeout (D99).
+fn run_rm(rm: &RmCommand, path: &str) -> Result<(), String> {
+    let mut args = rm.prefix_args.clone();
+    args.extend(["rm", "-f", "--", path].map(str::to_owned));
+    let run = run_fixed(&Fixed {
+        program: rm.program.clone(),
+        args,
+        env: rm.env.to_vec(),
+        timeout: rm.timeout,
+    });
+    match run.end {
+        FixedEnd::Exited(Some(0)) => Ok(()),
+        FixedEnd::Exited(code) => Err(format!(
+            "rm exited with {}",
+            code.map_or("a signal".into(), |c| c.to_string())
+        )),
+        FixedEnd::Timeout => Err("rm timed out".into()),
+        FixedEnd::Spawn(e) => Err(format!("rm: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +456,99 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(walk(&r, "run", "f").map(|w| w.1), Ok(Last::Symlink));
         assert!(hash(&r, "run", "f", None).is_err(), "a final symlink");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn deleting_removes_a_file_and_reports_an_absent_one_d85() {
+        let root = temp("delete");
+        let r = root.to_string_lossy().to_string();
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        fs::write(dir.join("s.bin"), b"secret").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(delete(&r, "run", "s.bin", None), Deletion::Deleted);
+        assert!(!dir.join("s.bin").exists());
+        let again = delete(&r, "run", "s.bin", None);
+        assert_eq!(again, Deletion::AlreadyAbsent);
+        assert!(again.deleted());
+        assert_eq!(again.detail().as_deref(), Some("already-absent"));
+        fs::create_dir(dir.join("d")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(delete(&r, "run", "d", None), Deletion::Failed(_)));
+        assert!(dir.join("d").is_dir(), "never -r");
+        assert!(matches!(
+            delete(&r, "run", "../x", None),
+            Deletion::Failed(_)
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_run_dir_or_subdirectory_is_already_absent() {
+        let root = temp("dabsent");
+        let r = root.to_string_lossy().to_string();
+        assert_eq!(delete(&r, "run", "s.bin", None), Deletion::AlreadyAbsent);
+        assert_eq!(
+            delete(&r, "run", "sub/s.bin", None),
+            Deletion::AlreadyAbsent
+        );
+        create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            delete(&r, "run", "sub/deeper/s.bin", None),
+            Deletion::AlreadyAbsent
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_rm_through_the_prefix_is_bounded_by_its_timeout_d99() {
+        let root = temp("drm");
+        let r = root.to_string_lossy().to_string();
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink("/nonexistent", dir.join("l")).unwrap_or_else(|e| panic!("{e}"));
+        let Some(program) = crate::shells::for_test(crate::shells::Shell::Sh) else {
+            return;
+        };
+        // The OS minimum, never PATH alone: a Git for Windows process started without TEMP and
+        // TMP sets the shared /tmp of every live MSYS process to a folder the user cannot write.
+        let lookup = |k: &str| std::env::var(k).ok();
+        let env = crate::env::child_env(None, &lookup);
+        // The "prefix" `sh -c 'sleep 30' sh` swallows the rm argv and hangs.
+        let rm = RmCommand {
+            program,
+            prefix_args: vec!["-c".into(), "sleep 30".into(), "sh".into()],
+            env: &env,
+            root: r.clone(),
+            timeout: Duration::from_secs(1),
+        };
+        assert_eq!(
+            delete(&r, "run", "l", Some(&rm)),
+            Deletion::Failed("rm timed out".into())
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_never_goes_through_a_symlinked_parent_d59() {
+        let root = temp("dlink");
+        let r = root.to_string_lossy().to_string();
+        let outside = temp("doutside");
+        fs::write(outside.join("s.bin"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            delete(&r, "run", "sub/s.bin", None),
+            Deletion::Failed(_)
+        ));
+        assert!(outside.join("s.bin").exists());
+        std::os::unix::fs::symlink(outside.join("s.bin"), dir.join("l"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(delete(&r, "run", "l", None), Deletion::Deleted);
+        assert!(
+            outside.join("s.bin").exists(),
+            "the link goes, not its target"
+        );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
     }

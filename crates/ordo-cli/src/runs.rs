@@ -1,6 +1,7 @@
 //! Journal events, crash recovery and the outcome-to-exit mapping shared by `approve`, `wait` and
 //! `status` (spec 11.6, 12.1, 13.3).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use ordo_model::record::{
@@ -49,6 +50,134 @@ pub fn raw_mismatches(record: &RunRecord, run_dir: &std::path::Path) -> Vec<Stri
         }
     }
     bad
+}
+
+/// A sensitive artifact that is not known to be deleted (spec 11.8, D85).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    /// The run.
+    pub run: String,
+    /// The producing step's number.
+    pub n: u32,
+    /// The artifact's name.
+    pub name: String,
+    /// Why it is left: the last attempt's detail.
+    pub detail: Option<String>,
+}
+
+impl Leftover {
+    /// As JSON for `status --json` and `doctor --json`.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({ "run": self.run, "n": self.n, "name": self.name, "detail": self.detail })
+    }
+}
+
+/// The run's sensitive artifacts not known to be deleted: the record's `deleted: false`
+/// entries, then the journal's `artifact-deleted` events, the last attempt per artifact winning
+/// (D85: `record.json` is never rewritten).
+pub fn leftovers(run: &str, record: Option<&RunRecord>, events: &[Event]) -> Vec<Leftover> {
+    let mut state: BTreeMap<(u32, String), (bool, Option<String>)> = BTreeMap::new();
+    for s in record
+        .into_iter()
+        .flat_map(|r| r.steps.iter().chain(&r.finally))
+    {
+        for a in s
+            .artifacts
+            .iter()
+            .filter(|a| a.sensitive && a.role == "produced")
+        {
+            state.insert((s.n, a.name.clone()), (a.deleted, a.detail.clone()));
+        }
+    }
+    for e in events.iter().filter(|e| e.ev == "artifact-deleted") {
+        let n = e.fields.get("n").and_then(Value::as_u64);
+        let (Some(n), Some(name)) = (n.and_then(|n| u32::try_from(n).ok()), e.str_field("name"))
+        else {
+            continue;
+        };
+        let deleted = e.fields.get("deleted").and_then(Value::as_bool) == Some(true);
+        let detail = e.str_field("detail").map(str::to_owned);
+        state.insert((n, name.to_owned()), (deleted, detail));
+    }
+    state
+        .into_iter()
+        .filter(|(_, (deleted, _))| !deleted)
+        .map(|((n, name), (_, detail))| Leftover {
+            run: run.to_owned(),
+            n,
+            name,
+            detail,
+        })
+        .collect()
+}
+
+/// A run, or the runs directory, that could not be read: its sensitive artifacts are unknown,
+/// so it is listed, never taken as clean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The run; `None` when the runs directory itself could not be listed.
+    pub run: Option<String>,
+    /// What could not be read, and why.
+    pub detail: String,
+}
+
+impl Unreadable {
+    /// As JSON for `status --json` and `doctor --json`.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({ "run": self.run, "detail": self.detail })
+    }
+
+    /// The line `status`, `doctor` and the start's recovery report print.
+    pub fn line(&self) -> String {
+        match &self.run {
+            Some(run) => format!("run unreadable: {run}: {}", self.detail),
+            None => format!("runs unreadable: {}", self.detail),
+        }
+    }
+}
+
+/// Every run's leftovers in the project's state dir, and the runs that could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllLeftovers {
+    /// Sensitive artifacts not known to be deleted.
+    pub files: Vec<Leftover>,
+    /// Runs whose journal or record could not be read.
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// Every run's leftovers in the project's state dir. A runs directory, journal or record that
+/// cannot be read is reported as unreadable, never as "nothing left".
+pub fn all_leftovers(store: &ProjectStore) -> AllLeftovers {
+    let mut out = AllLeftovers::default();
+    let runs = match store.runs() {
+        Ok(r) => r,
+        Err(e) => {
+            out.unreadable.push(Unreadable {
+                run: None,
+                detail: format!("runs: {e}"),
+            });
+            return out;
+        }
+    };
+    for run in runs {
+        let read = store
+            .events(&run)
+            .map_err(|e| format!("journal: {e}"))
+            .and_then(|events| {
+                let record = store
+                    .read_record(&run)
+                    .map_err(|e| format!("record: {e}"))?;
+                Ok((events, record))
+            });
+        match read {
+            Ok((events, record)) => out.files.extend(leftovers(&run, record.as_ref(), &events)),
+            Err(detail) => out.unreadable.push(Unreadable {
+                run: Some(run),
+                detail,
+            }),
+        }
+    }
+    out
 }
 
 /// What a record's release says.
@@ -262,6 +391,49 @@ pub fn recover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftovers_combine_the_record_with_later_deletion_events_d85() {
+        let start = Instant::now();
+        let created = event("created", start, serde_json::json!({ "title": "t" }));
+        let mut record = bare_record("p", "r-1", &created, RunState::Failed, "x");
+        let mut step: ordo_model::record::StepRecord = serde_json::from_value(serde_json::json!({
+            "n": 1, "stage": null, "id": "a", "type": "run", "executor": "sh",
+            "handoff": null, "handoff_sha256": null, "handoff_encoding": null, "io": null,
+            "text": "", "started": null, "ended": null, "rc_expected": 0, "rc": null,
+            "killed": null, "outcome": null, "reason": null, "locks": [], "no_gates": null,
+            "gates": [], "parsed": {}, "infos": [], "vars": [], "warnings": [],
+            "redactions": {}, "artifacts": []
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        for (name, sensitive, deleted) in [
+            ("a", true, false),
+            ("b", true, false),
+            ("c", false, false),
+            ("d", true, true),
+        ] {
+            step.artifacts.push(ordo_model::record::ArtifactRecord {
+                name: name.into(),
+                sha256: String::new(),
+                role: "produced".into(),
+                deleted,
+                sensitive,
+                detail: (!deleted).then(|| "NotFound".into()),
+            });
+        }
+        record.steps.push(step);
+        let retried = event(
+            "artifact-deleted",
+            start,
+            serde_json::json!({ "n": 1, "name": "b", "deleted": true, "detail": "already-absent" }),
+        );
+        let left = leftovers("r-1", Some(&record), &[created, retried]);
+        assert_eq!(
+            left.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(left[0].detail.as_deref(), Some("NotFound"));
+    }
 
     #[test]
     fn recovery_removes_handoff_files_first_and_marks_the_run_interrupted() {

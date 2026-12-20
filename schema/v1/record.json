@@ -228,6 +228,13 @@
           "description": "Whether it was deleted.",
           "type": "boolean"
         },
+        "detail": {
+          "description": "How the deletion went, when it was attempted: `already-absent` (D85), or why it\nfailed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "description": "The artifact name.",
           "type": "string"
@@ -235,6 +242,10 @@
         "role": {
           "description": "`produced` or `consumed`.",
           "type": "string"
+        },
+        "sensitive": {
+          "description": "Whether it is sensitive: deleted after the finally steps (spec 11.8).",
+          "type": "boolean"
         },
         "sha256": {
           "description": "Its sha256.",
