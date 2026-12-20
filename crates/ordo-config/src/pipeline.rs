@@ -1,9 +1,6 @@
 //! Semantic checks of pipelines (spec 6.8 "Pipeline checks", 7.1, 7.5, 10.4; D29, D38, D39).
 //! Any error refuses the whole config (D51): exit 10; a forbid match in a pipeline's script is a
 //! policy refusal, exit 11.
-//!
-//! Pipelines run without obligations until their P1b task lands; a pipeline using one of them is refused at load, naming
-//! the feature.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,15 +134,14 @@ fn member_error(path: &str, member: &str, step: &RunStep) -> Option<String> {
     Some(format!("${{{path}}}: not a reference ordo knows (D39)"))
 }
 
-fn not_yet(what: &str, feature: &str, errors: &mut Vec<String>) {
-    errors.push(format!(
-        "{what}: {feature} arrive in P1b; not yet supported"
-    ));
-}
-
-fn p1b_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
-    if r.opens.is_some() || r.closes.is_some() {
-        not_yet(what, "obligations", errors);
+/// Obligation names without placeholders are checked at load; templated ones when the run is
+/// prepared (D90).
+fn obligation_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
+    for name in [&r.opens, &r.closes].into_iter().flatten() {
+        if name.contains("{{") || ordo_store::locks::valid_name(name) {
+            continue;
+        }
+        errors.push(format!("{what}: obligation {name:?} is not a valid name"));
     }
 }
 
@@ -200,7 +196,7 @@ fn lock_names(what: &str, locks: &[String], config: &ProjectConfig, errors: &mut
 
 fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
     let errors = &mut ctx.errors;
-    p1b_errors(what, r, errors);
+    obligation_errors(what, r, errors);
     let mut display: Vec<&str> = r.locks.iter().map(String::as_str).collect();
     display.extend(r.no_gates.as_deref());
     display.extend(r.opens.as_deref());
@@ -839,6 +835,22 @@ no_gates = "cleanup"
     #[test]
     fn a_valid_pipeline_has_no_errors() {
         assert_eq!(check(BASE), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn obligation_names_are_checked_at_load_unless_templated_d90() {
+        let step = "  script = \"ordo_set before x\"\n";
+        let with = |extra: &str| BASE.replace(step, &format!("{step}{extra}"));
+        assert_eq!(errors(&with("  opens = \"arm:host.a\"\n")), "");
+        assert_eq!(errors(&with("  closes = \"arm:{{ inputs.stack }}\"\n")), "");
+        let bad = with("  opens = \"arm host\"\n");
+        assert!(
+            errors(&bad).contains("obligation \"arm host\" is not a valid name"),
+            "{}",
+            errors(&bad)
+        );
+        let unknown = with("  opens = \"arm:{{ inputs.nope }}\"\n");
+        assert!(!errors(&unknown).is_empty());
     }
 
     #[test]

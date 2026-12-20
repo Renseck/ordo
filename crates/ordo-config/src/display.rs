@@ -101,6 +101,22 @@ pub fn lock_names(
     Ok(out)
 }
 
+/// Renders an obligation name and checks it after templating (section 11.7, D90): the name
+/// grammar only; obligation names need no pattern in `resources.allowed`.
+pub fn obligation_name(
+    template: &str,
+    inputs: &BTreeMap<String, String>,
+    run_id: &str,
+) -> Result<String, String> {
+    let name = render(template, inputs, run_id)?;
+    if !ordo_store::locks::valid_name(&name) {
+        return Err(format!(
+            "obligation {name:?} (from {template:?}) is not a valid name ([A-Za-z0-9._:-]+, at most 128)"
+        ));
+    }
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

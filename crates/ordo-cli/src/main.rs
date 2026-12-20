@@ -217,9 +217,15 @@ enum Command {
         /// The run id.
         run: String,
     },
-    /// Offer runs past [retention] for deletion.
+    /// Offer runs past [retention] for deletion; runs named by an open obligation are kept.
     #[command(after_help = "Agent: interactive")]
     Prune,
+    /// Dismiss an open obligation with a note.
+    #[command(after_help = "Agent: interactive")]
+    Dismiss {
+        /// The obligation name.
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -268,6 +274,7 @@ fn main() -> ExitCode {
         Command::Start { pipeline, inputs } => approve::start(project, &pipeline, &inputs),
         Command::Release { run } => approve::release(project, &run),
         Command::Prune => approve::prune(project),
+        Command::Dismiss { name } => approve::dismiss(project, &name),
     };
     match result {
         Ok(exit) => exit.into(),

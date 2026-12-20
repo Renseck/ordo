@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ordo_config::check::lints;
-use ordo_config::display::{lock_names, render};
+use ordo_config::display::{lock_names, obligation_name, render};
 use ordo_config::pipeline::script_text;
 use ordo_exec::env::resolve_program;
 use ordo_exec::process::sha256_hex;
@@ -110,6 +110,10 @@ pub struct RunPrep {
     pub locks: Vec<String>,
     /// Lint findings on the script.
     pub lints: Vec<ApprovalLint>,
+    /// The obligation it opens when it passes, rendered (D90).
+    pub opens: Option<String>,
+    /// The obligation it closes when it passes, rendered (D90).
+    pub closes: Option<String>,
     /// Per parser, aligned with `step.parsers`: a parser script's template (D82); `None` for
     /// a scriptless parser.
     pub parsers: Vec<Option<Template>>,
@@ -452,6 +456,14 @@ fn run_prep_from(
     let allowed = allowed_locks(&c.project.config);
     let locks = lock_names(&step.locks, c.inputs, c.run_id, allowed)
         .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))?;
+    let obligation = |t: &Option<String>| {
+        t.as_deref()
+            .map(|t| obligation_name(t, c.inputs, c.run_id))
+            .transpose()
+            .map_err(|e| Refused::invalid(format!("step {}: {e}", step.id)))
+    };
+    let opens = obligation(&step.opens)?;
+    let closes = obligation(&step.closes)?;
     let lints = lints(&c.project.config, script)
         .into_iter()
         .map(|mut l| {
@@ -465,6 +477,8 @@ fn run_prep_from(
         text,
         locks,
         lints,
+        opens,
+        closes,
         parsers,
         parser_texts,
     })

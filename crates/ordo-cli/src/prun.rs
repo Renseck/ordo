@@ -17,6 +17,7 @@ use ordo_model::record::{
 };
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
+use ordo_store::obligations::Opened;
 use serde_json::{Value, json};
 
 use crate::artifacts::StepArtifacts;
@@ -210,6 +211,13 @@ fn bare_step(p: &PStep) -> StepRecord {
     }
 }
 
+fn warning(code: &str, detail: String) -> Warning {
+    Warning {
+        code: code.into(),
+        detail,
+    }
+}
+
 /// Which locks a wait is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -237,6 +245,8 @@ struct Driver<'a> {
     journal_failed: Vec<Option<String>>,
     /// The blackout window the current step waits for (D49).
     blackout: Option<ordo_config::blackout::Hit>,
+    /// The obligations this run opened and closed (section 11.7).
+    obligations: ObligationsRecord,
 }
 
 impl<'a> Driver<'a> {
@@ -253,6 +263,9 @@ impl<'a> Driver<'a> {
                 continue;
             };
             self.journaled[i] = true;
+            if matches!(outcome, StepOutcome::Passed | StepOutcome::Waived) {
+                self.obligations_of(i);
+            }
             let ran = self.done.ran[i].as_ref();
             let vars: Vec<Value> = ran
                 .map(|r| r.exported.as_slice())
@@ -272,6 +285,56 @@ impl<'a> Driver<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Opens and closes the obligations of step `i`, which passed or was waived (section 11.7,
+    /// D50): each change is journaled; the edge cases and a failed write are warnings on the
+    /// step, which still passes.
+    fn obligations_of(&mut self, i: usize) {
+        let s = &self.p.steps[i];
+        let Some(r) = s.run() else {
+            return;
+        };
+        let mut warnings = Vec::new();
+        if let Some(name) = &r.opens {
+            match self
+                .store
+                .open_obligation(name, &self.p.run_id, &s.id, &now())
+            {
+                Ok(how) => {
+                    if how == Opened::Reopened {
+                        warnings.push(warning("obligation-reopened", name.clone()));
+                    }
+                    self.obligations.opened.push(name.clone());
+                    self.note_obligation(&mut warnings, "opened", name, s.n);
+                }
+                Err(e) => warnings.push(warning("obligation-failed", format!("{name}: {e}"))),
+            }
+        }
+        if let Some(name) = &r.closes {
+            match self.store.close_obligation(name) {
+                Ok(true) => {
+                    self.obligations.closed.push(name.clone());
+                    self.note_obligation(&mut warnings, "closed", name, s.n);
+                }
+                Ok(false) => warnings.push(warning("obligation-not-open", name.clone())),
+                Err(e) => warnings.push(warning("obligation-failed", format!("{name}: {e}"))),
+            }
+        }
+        if let Some(ran) = self.done.ran[i].as_mut() {
+            ran.record.warnings.extend(warnings);
+        }
+    }
+
+    /// Journals an `obligation` event; a failed write becomes a warning (D91).
+    fn note_obligation(&self, warnings: &mut Vec<Warning>, how: &str, name: &str, n: u32) {
+        let fields = json!({ "n": n, "name": name, "how": how });
+        if let Err(e) = self.journal("obligation", fields) {
+            warnings.push(warning(
+                "journal-failed",
+                format!("obligation {how} {name}: {e}"),
+            ));
+        }
     }
 
     fn journal(&self, ev: &str, fields: Value) -> std::io::Result<()> {
@@ -744,6 +807,7 @@ pub fn execute(
         journaled: vec![false; p.steps.len()],
         journal_failed: vec![None; p.steps.len()],
         blackout: None,
+        obligations: ObligationsRecord::default(),
     };
     if p.pre.is_none() {
         d.journal("created", created_fields(p))
@@ -948,7 +1012,7 @@ fn finish(
             .as_ref()
             .map(|r| r.records.clone())
             .unwrap_or_default(),
-        obligations: ObligationsRecord::default(),
+        obligations: d.obligations.clone(),
         release: None,
     };
     d.store.write_record(&record).map_err(internal("record"))?;

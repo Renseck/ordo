@@ -743,10 +743,11 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     }
     let leftovers = runs::all_leftovers(store);
     let unverified = crate::recovery::unverified(store);
+    let obligations = open_obligations(store);
     if as_json {
         println!(
             "{}",
-            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>(), "unverified_recovery": unverified_json(&unverified) })
+            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>(), "unverified_recovery": unverified_json(&unverified), "obligations": obligations })
         );
         return Ok(Exit::Ok);
     }
@@ -775,7 +776,40 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         let run = run.as_deref().unwrap_or("(runs directory)");
         println!("run {run}: sensitive artifacts and hand-off files not deleted: {why}");
     }
+    print_obligations(&obligations);
     Ok(Exit::Ok)
+}
+
+/// The open obligations (section 11.7) as `status` and `doctor` show them: name, opener and
+/// when; an unreadable directory is shown as such, never as none open.
+fn open_obligations(store: &ProjectStore) -> Value {
+    match store.open_obligations() {
+        Ok(list) => list
+            .iter()
+            .map(|o| {
+                json!({ "name": o["name"], "run": o["run"], "step": o["step"],
+                        "opened_at": o["opened_at"] })
+            })
+            .collect(),
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+/// Prints the open obligations, highlighted: they never run anything (section 11.7).
+fn print_obligations(obligations: &Value) {
+    if let Some(e) = obligations["error"].as_str() {
+        println!("obligations: unreadable ({e})");
+        return;
+    }
+    for o in obligations.as_array().into_iter().flatten() {
+        println!(
+            "OBLIGATION OPEN: {} (run {} step {} at {})",
+            o["name"].as_str().unwrap_or(""),
+            o["run"].as_str().unwrap_or(""),
+            o["step"].as_str().unwrap_or(""),
+            o["opened_at"].as_str().unwrap_or("")
+        );
+    }
 }
 
 /// Runs whose recovery deleted nothing because `approval.json` was missing or did not match
@@ -868,6 +902,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
             .map(runs::Unreadable::to_json)
             .collect();
         checks["unverified_recovery"] = unverified_json(&crate::recovery::unverified(&store));
+        checks["obligations"] = open_obligations(&store);
     }
     if as_json {
         println!("{checks}");

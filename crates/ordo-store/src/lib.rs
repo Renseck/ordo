@@ -2,6 +2,7 @@
 
 pub mod files;
 pub mod locks;
+pub mod obligations;
 pub mod project;
 pub mod statedir;
 

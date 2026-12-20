@@ -912,6 +912,48 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
     Ok(Exit::Ok)
 }
 
+/// `ordo dismiss <name>` (D50, D90): dismisses an open obligation after asking for a note,
+/// recorded in `obligations/dismissed.jsonl`. Not open: exit 12; an empty note, Ctrl-C or end
+/// of input dismisses nothing: exit 5.
+pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
+    if term::agent_context() {
+        return Err(Fail::new(
+            Exit::AgentContext,
+            "dismiss is an operator command: run it in your own terminal",
+        ));
+    }
+    let project = ctx::load_project(flag)?;
+    let state = ctx::state(&project, true)?;
+    let store = state.store;
+    let not_open = || Fail::new(Exit::NotFound, format!("obligation {name} is not open"));
+    let open = store
+        .obligation(name)
+        .map_err(internal("obligation"))?
+        .ok_or_else(not_open)?;
+    println!(
+        "obligation {name}: opened by run {} step {} at {}",
+        open["run"].as_str().unwrap_or(""),
+        open["step"].as_str().unwrap_or(""),
+        open["opened_at"].as_str().unwrap_or("")
+    );
+    let mut term = Term::start();
+    let note = match term.ask("dismissal note (empty: dismiss nothing): ") {
+        Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),
+        _ => {
+            println!("nothing dismissed");
+            return Ok(Exit::Rejected);
+        }
+    };
+    let dismissed = store
+        .dismiss_obligation(name, &term::operator(), &now(), &note)
+        .map_err(internal("obligation"))?;
+    if !dismissed {
+        return Err(not_open());
+    }
+    println!("dismissed {name}");
+    Ok(Exit::Ok)
+}
+
 /// `ordo prune`: offers runs past `[retention]` for deletion (spec 12.5); without
 /// `[retention]` nothing is offered.
 pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
@@ -929,11 +971,12 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
     let state = ctx::state(&project, true)?;
     let store = state.store;
     let runs = store.runs().map_err(internal("runs"))?;
+    let kept = store.obligation_runs().map_err(internal("obligations"))?;
     let now = jiff::Timestamp::now();
     let mut offer = Vec::new();
     let keep_from = runs.len().saturating_sub(retention.keep_min_runs as usize);
     for (i, run) in runs.iter().enumerate() {
-        if i >= keep_from {
+        if i >= keep_from || kept.contains(run) {
             continue;
         }
         let Ok(Some(record)) = store.read_record(run) else {
