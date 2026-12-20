@@ -1,6 +1,7 @@
-//! Fixed argv commands (spec 6.3, 11.8; D43, D59, D99): `hash_command` and `rm` through
-//! `argv_prefix`. No shell, no preamble and no `init`; bounded by a timeout that kills the
-//! whole tree; stdin is closed; stdout and stderr are collected in memory for the caller.
+//! Fixed argv commands (spec 6.3, 7.5, 11.8; D34, D36, D43, D59, D99): the executor check,
+//! `choices.command`, `hash_command` and `rm` through `argv_prefix`. No shell, no preamble and
+//! no `init`; bounded by a timeout that kills the whole tree; stdin is closed; stdout and
+//! stderr are collected in memory for the caller (to redact, where it records them).
 
 use std::io::Read;
 use std::path::PathBuf;

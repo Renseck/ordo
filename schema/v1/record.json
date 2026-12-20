@@ -260,6 +260,26 @@
         "deleted"
       ]
     },
+    "CheckState": {
+      "description": "An executor check's result (D34, D87).",
+      "oneOf": [
+        {
+          "description": "The check exited 0.",
+          "type": "string",
+          "const": "passed"
+        },
+        {
+          "description": "The check exited non-zero, timed out, did not spawn or found a lock busy.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "No check ran: the executor has none, or the definitions did not pass the policy (D33).",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
     "Definition": {
       "description": "The definition a run executed.",
       "type": "object",
@@ -353,6 +373,33 @@
       "description": "An executor as snapshotted at approval.",
       "type": "object",
       "properties": {
+        "check": {
+          "description": "The executor check's result (D34, D87).",
+          "$ref": "#/$defs/CheckState",
+          "default": "none"
+        },
+        "check_detail": {
+          "description": "Why the check failed or did not run (timeout, spawn error, busy lock, policy).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_output": {
+          "description": "The check's stdout then stderr, redacted; withheld from the agent (D93).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_rc": {
+          "description": "The check's exit code, when it exited.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
         "snapshot_sha256": {
           "description": "The sha256 of the executor table as loaded.",
           "type": "string"

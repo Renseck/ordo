@@ -6,6 +6,7 @@ mod approve;
 mod artifacts;
 mod ctx;
 mod driver;
+mod echeck;
 mod exit;
 mod pipeline;
 mod prun;

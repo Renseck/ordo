@@ -101,6 +101,19 @@ fn executor_errors(name: &str, e: &Executor, allowed: &[String], errors: &mut Ve
         ));
     }
     artifact_errors(&what, e, errors);
+    match (&e.check, &e.check_timeout) {
+        (Some(_), None) => errors.push(format!("{what}: check needs check_timeout (D34)")),
+        (None, Some(_)) => errors.push(format!("{what}: check_timeout without check")),
+        (Some(argv), Some(t)) => {
+            if argv.is_empty() {
+                errors.push(format!("{what}: check is empty"));
+            }
+            if let Err(e) = parse_duration(t) {
+                errors.push(format!("{what}: check_timeout: {e}"));
+            }
+        }
+        (None, None) => {}
+    }
     let remote_only_local = e.argv_prefix.is_some() || e.workdir.is_some() || e.check.is_some();
     if e.target == Target::Remote && remote_only_local {
         errors.push(format!(
@@ -423,6 +436,43 @@ default = "required"
         let errors = check_project(&p);
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors.iter().all(|e| e.starts_with("executors.box")));
+    }
+
+    #[test]
+    fn a_check_needs_a_valid_check_timeout_d34() {
+        let mut p = project();
+        let Some(e) = p.executors.get_mut("box") else {
+            panic!("no box");
+        };
+        e.check = Some(vec!["true".into()]);
+        e.check_timeout = None;
+        let errors = check_project(&p);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("check needs check_timeout")),
+            "{errors:?}"
+        );
+        if let Some(e) = p.executors.get_mut("box") {
+            e.check_timeout = Some("0s".into());
+        }
+        assert!(
+            check_project(&p)
+                .iter()
+                .any(|e| e.contains("check_timeout: duration")),
+        );
+        if let Some(e) = p.executors.get_mut("box") {
+            e.check_timeout = Some("30s".into());
+        }
+        assert!(check_project(&p).is_empty(), "{:?}", check_project(&p));
+        if let Some(e) = p.executors.get_mut("box") {
+            e.check = None;
+        }
+        assert!(
+            check_project(&p)
+                .iter()
+                .any(|e| e.contains("check_timeout without check"))
+        );
     }
 
     #[test]

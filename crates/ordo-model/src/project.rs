@@ -121,6 +121,9 @@ pub struct Executor {
     /// A fixed argv run through `argv_prefix` at console start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Vec<String>>,
+    /// The time limit of `check`, `<int>(s|m|h)`; required when `check` is set (D34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_timeout: Option<String>,
     /// A snippet in the executor's dialect, part of the preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init: Option<String>,

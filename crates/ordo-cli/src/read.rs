@@ -215,6 +215,12 @@ fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
         return v;
     }
     let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
+    // D93: the executor check's output is withheld; its status stays.
+    for e in v["executors"].as_object_mut().into_iter().flatten() {
+        if let Some(o) = e.1.as_object_mut() {
+            o.remove("check_output");
+        }
+    }
     for list in ["steps", "finally"] {
         for step in v[list].as_array_mut().into_iter().flatten() {
             withhold_step(step, pipeline);

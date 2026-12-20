@@ -12,8 +12,8 @@ use ordo_engine::{Action, Cause, FinallyPlan, Input, Plan, Planned, Run};
 use ordo_exec::template::Fill;
 use ordo_gate::refs::{RunRefs, StepValues};
 use ordo_model::record::{
-    Approval, Definition, DefinitionSource, ExecutorRecord, GateResult, ObligationsRecord, RunKind,
-    RunRecord, RunState, StepOutcome, StepRecord, StepType, Warning,
+    Approval, Definition, DefinitionSource, GateResult, ObligationsRecord, RunKind, RunRecord,
+    RunState, StepOutcome, StepRecord, StepType, Warning,
 };
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
@@ -871,15 +871,7 @@ fn finish(
         executors: p
             .executors
             .iter()
-            .map(|(n, e)| {
-                (
-                    n.clone(),
-                    ExecutorRecord {
-                        snapshot_sha256: e.snapshot_sha256.clone(),
-                        verified: false,
-                    },
-                )
-            })
+            .map(|(n, e)| (n.clone(), e.check.record(&e.snapshot_sha256)))
             .collect(),
         steps,
         finally,

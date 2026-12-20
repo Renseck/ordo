@@ -22,6 +22,7 @@ use crate::ctx::{self, Project, Source};
 use crate::driver::{
     Prepared, created_fields, execute, internal, prepare, print_gates, redact_rules,
 };
+use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{self, Origin};
 use crate::prun;
@@ -37,6 +38,7 @@ struct Session {
     _console: ConsoleLock,
     outer: Result<(), String>,
     term: Term,
+    checks: Checks,
 }
 
 fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> {
@@ -72,14 +74,17 @@ fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> 
         eprintln!("ordo: {line}");
     }
     let mut term = Term::start();
+    // D34: every executor with a check, once per operator-client start.
+    let mut checks = Checks::at_start(&project, &store);
     // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
-    crate::rrun::offer_all(&project, &store, &mut term)?;
+    crate::rrun::offer_all(&project, &store, &mut term, &mut checks)?;
     Ok(Session {
         project,
         store,
         _console: console,
         outer,
         term,
+        checks,
     })
 }
 
@@ -120,7 +125,7 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
     let result = if ordo_config::submission_kind(text).as_deref() == Some("start") {
         take_start(&mut s.op(), &id, &bytes)
     } else {
-        take_and_run(&s.project, &s.store, &id, &bytes, &s.outer, &mut s.term)
+        take_and_run(&mut s.op(), &id, &bytes)
     };
     ordo_exec::ignore_interrupts(false);
     result
@@ -167,6 +172,7 @@ struct Op<'a> {
     store: &'a ProjectStore,
     outer: &'a Result<(), String>,
     term: &'a mut Term,
+    checks: &'a mut Checks,
 }
 
 impl Session {
@@ -176,6 +182,7 @@ impl Session {
             store: &self.store,
             outer: &self.outer,
             term: &mut self.term,
+            checks: &mut self.checks,
         }
     }
 }
@@ -244,7 +251,7 @@ fn start_with(
             format!("{id} ({run}): {}", fail.message),
         ));
     }
-    let prepared = match pipeline::prepare(project, store, id, inputs, fixed, origin) {
+    let prepared = match pipeline::prepare(project, store, id, inputs, fixed, origin, s.checks) {
         Ok(p) => p,
         Err(r) => {
             let run = refuse(
@@ -489,14 +496,9 @@ pub fn refuse_as(
     Ok(())
 }
 
-fn take_and_run(
-    project: &Project,
-    store: &ProjectStore,
-    sub: &str,
-    bytes: &[u8],
-    outer: &Result<(), String>,
-    term: &mut Term,
-) -> CmdResult {
+fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
+    let (project, store, outer) = (s.project, s.store, s.outer);
+    let term = &mut *s.term;
     let config = &project.config;
     let checked = std::str::from_utf8(bytes)
         .map_err(|_| "the submission is not valid UTF-8".to_owned())
@@ -553,8 +555,27 @@ fn take_and_run(
             format!("{sub} ({run}): {}: {message}", runs::NO_OUTER_JOB),
         ));
     }
-    let prepared = prepare(project, store, block, bytes)?;
+    let prepared = prepare(project, store, block, bytes, s.checks)?;
     show(&prepared, sub, project);
+    // D34: a failed executor check refuses the run when it is taken, blocks included.
+    if prepared.check.state == ordo_model::record::CheckState::Failed {
+        let run = refuse(
+            store,
+            config,
+            Some(sub),
+            created_fields(&prepared, sub),
+            RunState::Rejected,
+            crate::echeck::REFUSED,
+        )?;
+        return Err(Fail::new(
+            Exit::Policy,
+            format!(
+                "{sub} ({run}): {}: {}",
+                crate::echeck::REFUSED,
+                prepared.check.line(&prepared.name)
+            ),
+        ));
+    }
     let refusal = prepared
         .trees
         .iter()
@@ -638,7 +659,7 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
         |x| x.display().to_string(),
     );
     println!(
-        "executor: {} ({:?}, {:?}, {:?}, {:?} hand-off{}) program {program}; unverified (no check in P0)",
+        "executor: {} ({:?}, {:?}, {:?}, {:?} hand-off{}) program {program}",
         p.name,
         e.dialect,
         e.os,

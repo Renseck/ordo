@@ -244,6 +244,42 @@ pub struct ExecutorRecord {
     pub snapshot_sha256: String,
     /// Whether its check ran and passed.
     pub verified: bool,
+    /// The executor check's result (D34, D87).
+    #[serde(default)]
+    pub check: CheckState,
+    /// The check's exit code, when it exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_rc: Option<i32>,
+    /// The check's stdout then stderr, redacted; withheld from the agent (D93).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_output: Option<String>,
+    /// Why the check failed or did not run (timeout, spawn error, busy lock, policy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_detail: Option<String>,
+}
+
+/// An executor check's result (D34, D87).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckState {
+    /// The check exited 0.
+    Passed,
+    /// The check exited non-zero, timed out, did not spawn or found a lock busy.
+    Failed,
+    /// No check ran: the executor has none, or the definitions did not pass the policy (D33).
+    #[default]
+    None,
+}
+
+impl CheckState {
+    /// The wire form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckState::Passed => "passed",
+            CheckState::Failed => "failed",
+            CheckState::None => "none",
+        }
+    }
 }
 
 /// A gate's result.

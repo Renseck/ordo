@@ -93,6 +93,8 @@ pub struct ExecPrep {
     pub program: Option<PathBuf>,
     /// The sha256 of the table.
     pub snapshot_sha256: String,
+    /// Its executor check's result (D34, D87).
+    pub check: crate::echeck::CheckResult,
     table: Value,
 }
 
@@ -246,7 +248,11 @@ pub fn slots_for(main: &[&Step], before: usize) -> Vec<(String, String)> {
 impl ExecPrep {
     /// An executor as an approval document stored it (a recovery run, D47): the table and
     /// its snapshot sha256 as approved; the program resolved now.
-    pub fn from_table(table: Value, snapshot_sha256: String) -> Result<ExecPrep, String> {
+    pub fn from_table(
+        table: Value,
+        snapshot_sha256: String,
+        check: crate::echeck::CheckResult,
+    ) -> Result<ExecPrep, String> {
         let executor: Executor = serde_json::from_value(table.clone())
             .map_err(|_| "a stored executor table does not parse".to_owned())?;
         let program = resolve_program(
@@ -258,12 +264,18 @@ impl ExecPrep {
             executor,
             program,
             snapshot_sha256,
+            check,
             table,
         })
     }
 }
 
-fn exec_prep(name: &str, project: &Project) -> Result<ExecPrep, Refused> {
+fn exec_prep(
+    name: &str,
+    project: &Project,
+    store: &ProjectStore,
+    checks: &mut crate::echeck::Checks,
+) -> Result<ExecPrep, Refused> {
     let executor = project
         .config
         .executors
@@ -281,10 +293,20 @@ fn exec_prep(name: &str, project: &Project) -> Result<ExecPrep, Refused> {
         message: e.to_string(),
     })?;
     let snapshot_sha256 = sha256_hex(table.to_string().as_bytes());
+    let check = checks.result(project, store, &executor, &snapshot_sha256);
+    // D34: a failed check refuses the run when it is taken.
+    if check.state == ordo_model::record::CheckState::Failed {
+        return Err(Refused {
+            exit: Exit::Policy,
+            reason: crate::echeck::REFUSED.to_owned(),
+            message: check.line(name),
+        });
+    }
     Ok(ExecPrep {
         executor,
         program,
         snapshot_sha256,
+        check,
         table,
     })
 }
@@ -456,6 +478,7 @@ pub fn prepare(
     inputs: BTreeMap<String, String>,
     fixed: BTreeSet<String>,
     origin: Origin,
+    checks: &mut crate::echeck::Checks,
 ) -> Result<PPrepared, Refused> {
     let loaded = project
         .defs
@@ -512,7 +535,10 @@ pub fn prepare(
             Step::Approve(a) => (Kind::Approve(a.clone()), None),
             Step::Run(r) => {
                 if !executors.contains_key(&r.executor) {
-                    executors.insert(r.executor.clone(), exec_prep(&r.executor, project)?);
+                    executors.insert(
+                        r.executor.clone(),
+                        exec_prep(&r.executor, project, store, checks)?,
+                    );
                     order.push(r.executor.clone());
                 }
                 let e = &executors[&r.executor].executor;
@@ -589,6 +615,13 @@ pub fn prepare(
     Ok(p)
 }
 
+/// Adds `extra`'s members to the object `v`.
+pub fn merge(v: &mut Value, extra: Value) {
+    if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+}
+
 /// The approval document (spec 11.1): canonical JSON; its sha256 is what the human types.
 pub fn document(p: &PPrepared, project: &Project) -> Value {
     let definitions = match &project.source {
@@ -613,11 +646,12 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
         .executors
         .iter()
         .map(|(name, e)| {
-            (
-                name,
-                json!({ "table": e.table, "snapshot_sha256": e.snapshot_sha256,
-                        "verified": false, "program": e.program }),
-            )
+            (name, {
+                let mut v = json!({ "table": e.table, "snapshot_sha256": e.snapshot_sha256,
+                                        "program": e.program });
+                merge(&mut v, e.check.json());
+                v
+            })
         })
         .collect();
     let steps: Vec<Value> = p.steps.iter().map(step_json).collect();
@@ -714,9 +748,10 @@ pub fn show(p: &PPrepared, project: &Project) {
         );
         let x = &e.executor;
         println!(
-            "executor: {name} ({:?}, {:?}, {:?}, {:?} hand-off) program {program}; unverified (the check arrives in P1b)",
+            "executor: {name} ({:?}, {:?}, {:?}, {:?} hand-off) program {program}",
             x.dialect, x.os, x.target, x.handoff
         );
+        println!("{}", e.check.line(name));
     }
     print_trees(&p.trees);
     println!(

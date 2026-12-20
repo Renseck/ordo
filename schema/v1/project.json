@@ -301,6 +301,13 @@
             "type": "string"
           }
         },
+        "check_timeout": {
+          "description": "The time limit of `check`, `<int>(s|m|h)`; required when `check` is set (D34).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dialect": {
           "description": "The preamble's dialect.",
           "$ref": "#/$defs/Dialect"

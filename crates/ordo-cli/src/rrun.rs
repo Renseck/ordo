@@ -14,6 +14,7 @@ use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
 
 use crate::ctx::Project;
+use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{ExecPrep, Kind, Origin, PPrepared, PStep, RecoveredVar, Recovery, document};
 use crate::runs::{self, event};
@@ -86,6 +87,7 @@ pub fn prepare(
     store: &ProjectStore,
     run: &str,
     events: &[Event],
+    checks: &mut Checks,
 ) -> Result<Option<PPrepared>, String> {
     let doc = crate::recovery::stored_document(store, run, events)?;
     let approved_sha256 = events
@@ -104,9 +106,16 @@ pub fn prepare(
     let mut executors = BTreeMap::new();
     for (name, e) in doc["executors"].as_object().into_iter().flatten() {
         let snapshot = e["snapshot_sha256"].as_str().unwrap_or_default().to_owned();
+        let executor: ordo_model::project::Executor = serde_json::from_value(e["table"].clone())
+            .map_err(|_| "a stored executor table does not parse".to_owned())?;
+        // D34, D87: the check of the stored snapshot; a failed one refuses the offer.
+        let check = checks.result(project, store, &executor, &snapshot);
+        if check.state == ordo_model::record::CheckState::Failed {
+            return Err(format!("{}: {}", crate::echeck::REFUSED, check.line(name)));
+        }
         executors.insert(
             name.clone(),
-            ExecPrep::from_table(e["table"].clone(), snapshot)?,
+            ExecPrep::from_table(e["table"].clone(), snapshot, check)?,
         );
     }
     // Every declared `sets` of the interrupted run, to name the var placeholders.
@@ -328,9 +337,14 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 /// Offers every interrupted run's recovery once (spec 11.6): shown, then approved by short hash
 /// and run, or declined (the run ends `rejected`, `declined`). Either way the interrupted run's
 /// journal names the recovery run and it is not offered again.
-pub fn offer_all(project: &Project, store: &ProjectStore, term: &mut Term) -> Result<(), Fail> {
+pub fn offer_all(
+    project: &Project,
+    store: &ProjectStore,
+    term: &mut Term,
+    checks: &mut Checks,
+) -> Result<(), Fail> {
     for (run, events) in candidates(store) {
-        let p = match prepare(project, store, &run, &events) {
+        let p = match prepare(project, store, &run, &events, checks) {
             Ok(Some(p)) => p,
             Ok(None) => continue,
             Err(why) => {

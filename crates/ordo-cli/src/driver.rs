@@ -20,9 +20,9 @@ use ordo_gate::refs::WithParsed;
 use ordo_model::pipeline::ParserSpec;
 use ordo_model::project::{Executor, FileHandoff, Handoff, ReleaseMode, Target};
 use ordo_model::record::{
-    Approval, ApprovalLint, Definition, DefinitionSource, ExecutorRecord, GateRecord, GateResult,
-    Io, NameValue, ObligationsRecord, ParserOutcome, ParserRecord, RunKind, RunRecord, RunState,
-    StepOutcome, StepRecord, StepType, TreeRecord, Waiver, Warning,
+    Approval, ApprovalLint, Definition, DefinitionSource, GateRecord, GateResult, Io, NameValue,
+    ObligationsRecord, ParserOutcome, ParserRecord, RunKind, RunRecord, RunState, StepOutcome,
+    StepRecord, StepType, TreeRecord, Waiver, Warning,
 };
 use ordo_model::{GateSpec, ParsedValue, ProjectConfig, Submission};
 use ordo_store::ProjectStore;
@@ -63,6 +63,8 @@ pub struct Prepared {
     pub trees: Vec<TreeRecord>,
     checked: Trees,
     snapshot_sha256: String,
+    /// The executor check's result (D34, D87).
+    pub check: crate::echeck::CheckResult,
     submission_sha256: String,
     /// Whether output needs a release before the agent reads it.
     pub release_required: bool,
@@ -104,6 +106,7 @@ pub fn prepare(
     store: &ProjectStore,
     block: Submission,
     bytes: &[u8],
+    checks: &mut crate::echeck::Checks,
 ) -> Result<Prepared, Fail> {
     let config = &project.config;
     let name = block.executor.clone();
@@ -145,16 +148,19 @@ pub fn prepare(
     let table =
         serde_json::to_value(&executor).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
     let snapshot_sha256 = sha256_hex(table.to_string().as_bytes());
+    let check = checks.result(project, store, &executor, &snapshot_sha256);
     let lints = lints(config, &block.script);
     let release_required = config.policy.release.default == ReleaseMode::Required;
     let submission_sha256 = sha256_hex(bytes);
+    let mut executor_json = json!({ "name": name, "table": table, "snapshot_sha256": snapshot_sha256,
+                "program": program });
+    crate::pipeline::merge(&mut executor_json, check.json());
     let doc = json!({
         "kind": "block",
         "run": run_id,
         "submission": block,
         "submission_sha256": submission_sha256,
-        "executor": { "name": name, "table": table, "snapshot_sha256": snapshot_sha256,
-                      "verified": false, "program": program },
+        "executor": executor_json,
         "step_text": text,
         "lints": lints,
         "trees": trees,
@@ -174,6 +180,7 @@ pub fn prepare(
         trees,
         checked,
         snapshot_sha256,
+        check,
         submission_sha256,
         release_required,
         doc_sha256,
@@ -1053,13 +1060,7 @@ pub fn execute(
         trees: p.trees.clone(),
         approvals,
         inputs: BTreeMap::new(),
-        executors: BTreeMap::from([(
-            p.name.clone(),
-            ExecutorRecord {
-                snapshot_sha256: p.snapshot_sha256.clone(),
-                verified: false,
-            },
-        )]),
+        executors: BTreeMap::from([(p.name.clone(), p.check.record(&p.snapshot_sha256))]),
         steps,
         finally: Vec::new(),
         obligations: ObligationsRecord::default(),
