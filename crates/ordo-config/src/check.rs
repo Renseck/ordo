@@ -223,8 +223,37 @@ pub fn check_block(p: &ProjectConfig, s: &Submission) -> Result<(), BlockError> 
             errors.push(format!("gate {} is declared twice", g.name));
         }
     }
+    for parser in &s.parsers {
+        let kind = parser.parser.as_str();
+        // Blocks take only the parsers that read the step's output (spec 10.7, D78).
+        if !ordo_gate::parsers::is_scriptless(parser.parser) {
+            errors.push(format!("parser {kind} is not available to blocks"));
+        }
+        if parser.artifact.is_some()
+            || parser.file.is_some()
+            || parser.script.is_some()
+            || parser.timeout.is_some()
+        {
+            errors.push(format!(
+                "parser {kind} reads the block's output: no artifact, file, script or timeout"
+            ));
+        }
+        for g in &parser.gates {
+            if let Err(e) = ordo_gate::check_parser_gate(parser.parser, g) {
+                errors.push(e);
+            }
+            if !names.insert(g.name.as_str()) {
+                errors.push(format!("gate {} is declared twice", g.name));
+            }
+            errors.extend(
+                crate::pipeline::set_site_errors(g)
+                    .into_iter()
+                    .map(|e| format!("gate {}: {e}", g.name)),
+            );
+        }
+    }
     let reason = s.no_gates.as_deref().map(str::trim).unwrap_or_default();
-    if s.gates.is_empty() && reason.is_empty() {
+    if s.gates.is_empty() && s.parsers.is_empty() && reason.is_empty() {
         errors.push("a block needs at least one gate or a no_gates reason".into());
     }
     if !errors.is_empty() {

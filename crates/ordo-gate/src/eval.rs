@@ -1,10 +1,15 @@
 //! Step evaluation (spec section 10.2): rc, then contract gates (each declared name exactly once),
-//! then comparators after resolving references. Gates are evaluated even when rc failed.
+//! then comparators after resolving references. Gates are evaluated even when rc failed. Parser
+//! gates (spec 10.7, D42) are evaluated against their parser's values, or fail with
+//! `parser-error` or `parser-not-run`.
 
-use ordo_model::GateSpec;
+use std::collections::BTreeSet;
 
-use crate::compare::{Reason, Resolve, compare, resolve_gate};
+use ordo_model::{GateSpec, ParsedValue};
+
+use crate::compare::{Reason, Resolve, compare, compare_value, resolve_gate};
 use crate::contract::{Kind, Parsed};
+use crate::parsers::{ParserError, Values};
 
 /// One evaluated gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +19,7 @@ pub struct GateOutcome {
     /// With references resolved; `None` when one did not resolve.
     pub resolved: Option<GateSpec>,
     /// The actual value; `None` when missing or duplicated.
-    pub actual: Option<String>,
+    pub actual: Option<ParsedValue>,
     /// Why it failed; `None` when it passed.
     pub reason: Option<Reason>,
     /// The line of the value in the normalised stream.
@@ -80,11 +85,72 @@ impl Resolve for SelfScope<'_> {
         if let Some(name) = path.strip_prefix("self.vars.") {
             return single(Kind::Set, name);
         }
+        if path.starts_with("self.parsed.") {
+            return self.outer.resolve(path);
+        }
         if path.starts_with("self.") {
             return None;
         }
         self.outer.resolve(path)
     }
+
+    fn resolve_set(&self, path: &str) -> Option<BTreeSet<String>> {
+        self.outer.resolve_set(path)
+    }
+}
+
+/// What a parser produced for its gates.
+#[derive(Debug, Clone, Copy)]
+pub enum ParserRun<'a> {
+    /// Its values.
+    Values(&'a Values),
+    /// It failed: every gate fails with `parser-error`.
+    Failed(&'a ParserError),
+    /// It did not run (D42): every gate fails with `parser-not-run`.
+    NotRun,
+}
+
+/// Evaluates one parser's gates. References resolve like a contract gate's: `self.gates` and
+/// `self.vars` from the step's contract lines, everything else (`self.parsed` included) from
+/// `outer`. A name the parser did not expose fails with `missing`.
+pub fn evaluate_parser_gates(
+    gates: &[GateSpec],
+    run: ParserRun,
+    parsed: &Parsed,
+    outer: &dyn Resolve,
+) -> Vec<GateOutcome> {
+    let scope = SelfScope { parsed, outer };
+    gates
+        .iter()
+        .map(|gate| {
+            let resolved = resolve_gate(gate, &scope);
+            let fail = |actual: Option<ParsedValue>, reason| GateOutcome {
+                declared: gate.clone(),
+                resolved: resolved.clone(),
+                actual,
+                reason: Some(reason),
+                line: None,
+            };
+            let values = match run {
+                ParserRun::Values(v) => v,
+                ParserRun::Failed(_) => return fail(None, Reason::ParserError),
+                ParserRun::NotRun => return fail(None, Reason::ParserNotRun),
+            };
+            let Some(value) = values.get(&gate.name) else {
+                return fail(None, Reason::Missing);
+            };
+            let Some(r) = &resolved else {
+                return fail(Some(value.clone()), Reason::UnresolvedReference);
+            };
+            GateOutcome {
+                declared: gate.clone(),
+                resolved: resolved.clone(),
+                actual: Some(value.clone()),
+                reason: compare_value(r, value).err(),
+                line: None,
+            }
+        })
+        .collect()
 }
 
 /// Evaluates a block's step: `rc` is `None` when the process was killed or never ran. Every
@@ -183,7 +249,7 @@ fn evaluate_gate(gate: &GateSpec, parsed: &Parsed, scope: &dyn Resolve) -> GateO
     let fail = |actual: Option<String>, line, reason| GateOutcome {
         declared: gate.clone(),
         resolved: resolved.clone(),
-        actual,
+        actual: actual.map(ParsedValue::Text),
         reason: Some(reason),
         line,
     };
@@ -199,7 +265,7 @@ fn evaluate_gate(gate: &GateSpec, parsed: &Parsed, scope: &dyn Resolve) -> GateO
     GateOutcome {
         declared: gate.clone(),
         resolved: resolved.clone(),
-        actual: Some(value),
+        actual: Some(ParsedValue::Text(value)),
         reason,
         line: Some(line),
     }

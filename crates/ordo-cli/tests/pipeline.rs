@@ -338,6 +338,55 @@ fn references_resolve_from_raw_values_and_the_record_holds_them_redacted() {
     assert!(!r.to_string().contains("tok-abc"), "{r}");
 }
 
+const PARSED: &str = r#"schema = 1
+id = "parsed"
+kind = "pipeline"
+title = "parsed"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "play"
+  type = "run"
+  executor = "sh"
+  script = "echo 'TASK [one] ***'\necho 'changed: [web]'\necho 'PLAY RECAP ***'\necho 'web : ok=2 changed=1 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0'"
+  [[stages.steps.parsers]]
+  parser = "ansible-recap"
+  [[stages.steps.parsers.gates]]
+  name = "ansible.web.failed"
+  int = { eq = 0 }
+  [[stages.steps]]
+  id = "after"
+  type = "run"
+  executor = "sh"
+  script = "ordo_gate n 1\nordo_gate tasks 'one'"
+  [[stages.steps.gates]]
+  name = "n"
+  int = { eq = "${steps.play.parsed.ansible.web.changed}" }
+  [[stages.steps.gates]]
+  name = "tasks"
+  set = { eq = "${steps.play.parsed.ansible.changed_tasks}" }
+"#;
+
+#[test]
+fn later_steps_reference_parsed_values_d78() {
+    let f = Fixture::new("pparsed");
+    with_pipelines(&f);
+    f.put(".ordo/pipelines/parsed.toml", PARSED);
+    let mut pty = f.pty(&["start", "parsed"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert_eq!(r["steps"][0]["parsed"]["ansible.web.changed"], "1");
+    assert_eq!(
+        r["steps"][0]["parsed"]["ansible.changed_tasks"],
+        serde_json::json!(["one"])
+    );
+    assert_eq!(r["steps"][1]["gates"][0]["resolved"]["int"]["eq"], "1");
+    assert_eq!(r["steps"][1]["gates"][1]["result"], "pass");
+}
+
 const NUL_VALUE: &str = r#"schema = 1
 id = "crvalue"
 kind = "pipeline"

@@ -365,10 +365,14 @@
       "type": "object",
       "properties": {
         "actual": {
-          "description": "The actual value (redacted); `None` when missing.",
-          "type": [
-            "string",
-            "null"
+          "description": "The actual value (redacted; a parser set as an array, each element redacted, D78);\n`None` when missing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParsedValue"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "declared": {
@@ -745,6 +749,89 @@
       "required": [
         "out",
         "err"
+      ]
+    },
+    "ParsedValue": {
+      "description": "A value a parser exposes (D78): text, or a set of exact strings. In the record a set is a\nJSON array.",
+      "anyOf": [
+        {
+          "description": "A count or other text.",
+          "type": "string"
+        },
+        {
+          "description": "A set of exact strings, compared element by element.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      ]
+    },
+    "ParserKind": {
+      "description": "The closed parser set (section 10.7).",
+      "oneOf": [
+        {
+          "description": "The `PLAY RECAP` block of the step's output.",
+          "type": "string",
+          "const": "ansible-recap"
+        },
+        {
+          "description": "`terraform show -json` of a plan, from the parser's script.",
+          "type": "string",
+          "const": "terraform-plan"
+        },
+        {
+          "description": "The `Apply complete!` line of the step's output.",
+          "type": "string",
+          "const": "terraform-apply"
+        }
+      ]
+    },
+    "ParserOutcome": {
+      "description": "How a parser of a step ended.",
+      "oneOf": [
+        {
+          "description": "It produced values.",
+          "type": "string",
+          "const": "parsed"
+        },
+        {
+          "description": "It failed: its gates failed with `parser-error`.",
+          "type": "string",
+          "const": "parser-error"
+        },
+        {
+          "description": "It did not run (D42): its gates failed with `parser-not-run`.",
+          "type": "string",
+          "const": "parser-not-run"
+        }
+      ]
+    },
+    "ParserRecord": {
+      "description": "One parser of a step (spec 12.3, D45).",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "The parser error, when it failed (never quotes the parsed input).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "How it ended.",
+          "$ref": "#/$defs/ParserOutcome"
+        },
+        "parser": {
+          "description": "Which parser.",
+          "$ref": "#/$defs/ParserKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parser",
+        "outcome"
       ]
     },
     "PolicyOutcome": {
@@ -1167,10 +1254,17 @@
           ]
         },
         "parsed": {
-          "description": "Values parsers exposed.",
+          "description": "Values parsers exposed (redacted; sets as arrays, D78).",
           "type": "object",
           "additionalProperties": {
-            "type": "string"
+            "$ref": "#/$defs/ParsedValue"
+          }
+        },
+        "parsers": {
+          "description": "The step's parsers in declaration order (D42, D45); absent when it has none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ParserRecord"
           }
         },
         "rc": {

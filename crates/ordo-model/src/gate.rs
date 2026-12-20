@@ -181,3 +181,16 @@ impl ParsedValue {
         }
     }
 }
+
+impl std::fmt::Display for ParsedValue {
+    /// Text as is; a set as a JSON array (D78).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ParsedValue::Text(t) => f.write_str(t),
+            ParsedValue::Set(s) => {
+                let json = serde_json::to_string(s).map_err(|_| std::fmt::Error)?;
+                f.write_str(&json)
+            }
+        }
+    }
+}

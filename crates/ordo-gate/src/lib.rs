@@ -7,7 +7,8 @@ pub mod eval;
 pub mod parsers;
 pub mod refs;
 
-use ordo_model::GateSpec;
+use ordo_model::pipeline::ParserKind;
+use ordo_model::{GateSpec, SetOperand};
 
 /// Name prefixes reserved for parsers; contract gates may not use them.
 pub const RESERVED_PREFIXES: &[&str] = &["ansible.", "tf.", "tf_apply."];
@@ -24,6 +25,67 @@ pub fn check_contract_gate(gate: &GateSpec) -> Result<(), String> {
             "gate {name}: the prefix {p} is reserved for parsers"
         ));
     }
+    check_comparators(gate)
+}
+
+/// Checks a parser gate's declaration (spec 10.7, D40, D78): a name the parser exposes, the
+/// comparator rules of a contract gate, and a `set` comparator exactly when the value is a set.
+pub fn check_parser_gate(parser: ParserKind, gate: &GateSpec) -> Result<(), String> {
+    let name = &gate.name;
+    if !parsers::valid_value_name(parser, name) {
+        return Err(format!(
+            "gate {name}: {} exposes no value of that name (D40)",
+            parser.as_str()
+        ));
+    }
+    check_comparators(gate)?;
+    let set = gate.set.is_some();
+    if parsers::is_set_value(name) && !set {
+        return Err(format!(
+            "gate {name}: a parser set is compared with a set comparator (D78)"
+        ));
+    }
+    if !parsers::is_set_value(name) && set {
+        return Err(format!("gate {name}: not a set; use eq, ne, int or match"));
+    }
+    Ok(())
+}
+
+/// Every `${...}` path in a gate's operands, with whether it stands as a whole `set` operand
+/// (`set = { eq = "${path}" }`, or a rotation's `base`/`removed`): the only place a parser set
+/// may be referenced (D78).
+pub fn reference_sites(gate: &GateSpec) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let whole_ops: Vec<&SetOperand> = gate
+        .set
+        .iter()
+        .flat_map(|s| {
+            [&s.eq, &s.subset, &s.superset]
+                .into_iter()
+                .flatten()
+                .chain(s.rotation.iter().flat_map(|r| [&r.base, &r.removed]))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut whole = std::collections::BTreeMap::<String, usize>::new();
+    for op in whole_ops {
+        if let SetOperand::Text(t) = op
+            && let Some(p) = compare::whole_reference(t)
+        {
+            *whole.entry(p.to_owned()).or_default() += 1;
+        }
+    }
+    let all = refs::paths(gate);
+    for p in &all {
+        // Whole only when every occurrence of the path in this gate is a whole set operand.
+        let total = all.iter().filter(|q| *q == p).count();
+        out.push((p.clone(), whole.get(p) == Some(&total)));
+    }
+    out
+}
+
+fn check_comparators(gate: &GateSpec) -> Result<(), String> {
+    let name = &gate.name;
     let comparators = gate.comparators();
     if comparators.len() != 1 {
         return Err(format!(

@@ -2,12 +2,20 @@
 
 use std::collections::BTreeSet;
 
-use ordo_model::{GateSpec, IntBounds, IntOperand, Rotation, SetOperand, SetSpec, TimeBounds};
+use ordo_model::{
+    GateSpec, IntBounds, IntOperand, ParsedValue, Rotation, SetOperand, SetSpec, TimeBounds,
+};
 
 /// Resolves a reference path (the text between `${` and `}`); `None` when it does not resolve.
 pub trait Resolve {
     /// The value of `path`, e.g. `self.gates.x` or `run.started_at`.
     fn resolve(&self, path: &str) -> Option<String>;
+
+    /// The elements of a parser set at `path` (D78); `None` when `path` names no set. A set
+    /// never resolves as text through [`Resolve::resolve`].
+    fn resolve_set(&self, _path: &str) -> Option<BTreeSet<String>> {
+        None
+    }
 }
 
 /// Why a gate failed, as a stable code (record `reason`).
@@ -27,6 +35,10 @@ pub enum Reason {
     InvalidGate,
     /// The value does not satisfy the comparator.
     Mismatch,
+    /// The gate's parser failed (spec 10.2); not waivable (D41).
+    ParserError,
+    /// The gate's parser did not run (D42); not waivable.
+    ParserNotRun,
 }
 
 impl Reason {
@@ -40,6 +52,8 @@ impl Reason {
             Reason::NotATime => "not-a-time",
             Reason::InvalidGate => "invalid-gate",
             Reason::Mismatch => "mismatch",
+            Reason::ParserError => "parser-error",
+            Reason::ParserNotRun => "parser-not-run",
         }
     }
 }
@@ -73,9 +87,21 @@ fn sub_int(v: &Option<IntOperand>, refs: &dyn Resolve) -> Option<Option<IntOpera
     }
 }
 
+/// The path of an operand that is exactly one reference, `${path}` and nothing else.
+pub fn whole_reference(text: &str) -> Option<&str> {
+    let path = text.strip_prefix("${")?.strip_suffix('}')?;
+    (!path.contains('}') && !path.contains("${")).then_some(path)
+}
+
 fn sub_set(v: &SetOperand, refs: &dyn Resolve) -> Option<SetOperand> {
     match v {
-        SetOperand::Text(s) => substitute(s, refs).map(SetOperand::Text),
+        SetOperand::Text(s) => {
+            // A parser set carries its elements, not text (D78).
+            if let Some(set) = whole_reference(s).and_then(|p| refs.resolve_set(p)) {
+                return Some(SetOperand::List(set.into_iter().collect()));
+            }
+            substitute(s, refs).map(SetOperand::Text)
+        }
         SetOperand::List(items) => items
             .iter()
             .map(|i| substitute(i, refs))
@@ -262,6 +288,10 @@ fn check_rotation(r: &Rotation, after: &BTreeSet<String>) -> Result<(), Reason> 
 }
 
 fn check_set(s: &SetSpec, value: &str) -> Result<(), Reason> {
+    check_set_of(s, &tokens(value))
+}
+
+fn check_set_of(s: &SetSpec, v: &BTreeSet<String>) -> Result<(), Reason> {
     let keys = [
         s.eq.is_some(),
         s.subset.is_some(),
@@ -272,9 +302,8 @@ fn check_set(s: &SetSpec, value: &str) -> Result<(), Reason> {
     if keys.iter().filter(|k| **k).count() != 1 {
         return Err(Reason::InvalidGate);
     }
-    let v = tokens(value);
     let holds = if let Some(op) = &s.eq {
-        v == set_of(op)
+        *v == set_of(op)
     } else if let Some(op) = &s.subset {
         v.is_subset(&set_of(op))
     } else if let Some(op) = &s.superset {
@@ -282,11 +311,23 @@ fn check_set(s: &SetSpec, value: &str) -> Result<(), Reason> {
     } else if let Some(empty) = s.empty {
         v.is_empty() == empty
     } else if let Some(r) = &s.rotation {
-        return check_rotation(r, &v);
+        return check_rotation(r, v);
     } else {
         false
     };
     if holds { Ok(()) } else { Err(Reason::Mismatch) }
+}
+
+/// Compares a parser's value with a resolved gate: a set with a `set` comparator over its exact
+/// elements (D78), text as [`compare`] does. A set with any other comparator is not a valid gate.
+pub fn compare_value(gate: &GateSpec, value: &ParsedValue) -> Result<(), Reason> {
+    match value {
+        ParsedValue::Text(t) => compare(gate, t),
+        ParsedValue::Set(elements) => match (&gate.set, gate.comparators().len()) {
+            (Some(s), 1) => check_set_of(s, elements),
+            _ => Err(Reason::InvalidGate),
+        },
+    }
 }
 
 /// Compares `value` with a resolved gate.

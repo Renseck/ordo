@@ -121,6 +121,7 @@ impl Done {
             let mut v = StepValues {
                 rc: r.record.rc,
                 vars: r.exported.iter().cloned().collect(),
+                parsed: r.parsed.clone(),
                 ..StepValues::default()
             };
             for g in &r.record.gates {
@@ -185,6 +186,7 @@ fn bare_step(p: &PStep) -> StepRecord {
         no_gates: p.run().and_then(|r| r.step.no_gates.clone()),
         gates: Vec::new(),
         parsed: BTreeMap::new(),
+        parsers: Vec::new(),
         infos: Vec::new(),
         vars: Vec::new(),
         warnings: Vec::new(),
@@ -348,6 +350,8 @@ impl<'a> Driver<'a> {
             timeout,
             rc_expected: r.step.rc,
             gates: &r.step.gates,
+            parsers: &r.step.parsers,
+            changed_tasks: ordo_config::pipeline::wants_changed_tasks(&self.p.pipeline, &s.id),
             sets: Some(&r.step.sets),
             no_gates: r.step.no_gates.clone(),
             refs: &refs,

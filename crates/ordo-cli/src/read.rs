@@ -240,6 +240,17 @@ fn withhold_step(step: &mut Value, pipeline: bool) {
     if pipeline {
         s.remove("text");
     }
+    // A parser's error describes the output it read (D93): withheld with it.
+    for parser in s
+        .get_mut("parsers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(p) = parser.as_object_mut() {
+            p.remove("error");
+        }
+    }
     for gate in s
         .get_mut("gates")
         .and_then(Value::as_array_mut)
@@ -281,7 +292,9 @@ fn print_step(s: &ordo_model::record::StepRecord, finally: bool, withheld: bool)
         let actual = if withheld {
             "(withheld)".into()
         } else {
-            g.actual.clone().unwrap_or_else(|| "-".into())
+            g.actual
+                .as_ref()
+                .map_or("-".to_owned(), ToString::to_string)
         };
         println!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
         if let Some(w) = &g.waiver {

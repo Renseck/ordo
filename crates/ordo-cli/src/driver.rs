@@ -14,13 +14,17 @@ use ordo_exec::process::{Control, End, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
 use ordo_gate::compare::Resolve;
+use ordo_gate::eval::{GateOutcome, ParserRun};
+use ordo_gate::parsers::{self, ParserError, Values};
+use ordo_gate::refs::WithParsed;
+use ordo_model::pipeline::ParserSpec;
 use ordo_model::project::{Executor, FileHandoff, Handoff, ReleaseMode, Target};
 use ordo_model::record::{
     Approval, ApprovalLint, Definition, DefinitionSource, ExecutorRecord, GateRecord, GateResult,
-    Io, NameValue, ObligationsRecord, RunKind, RunRecord, RunState, StepOutcome, StepRecord,
-    StepType, TreeRecord, Waiver, Warning,
+    Io, NameValue, ObligationsRecord, ParserOutcome, ParserRecord, RunKind, RunRecord, RunState,
+    StepOutcome, StepRecord, StepType, TreeRecord, Waiver, Warning,
 };
-use ordo_model::{GateSpec, ProjectConfig, Submission};
+use ordo_model::{GateSpec, ParsedValue, ProjectConfig, Submission};
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all};
 use serde_json::{Value, json};
@@ -219,6 +223,8 @@ pub struct Ran {
     /// The gates' actual values as the step reported them, before redaction, by gate name:
     /// later references resolve from these, never from the redacted record (section 10.4).
     pub actuals: BTreeMap<String, String>,
+    /// The values its parsers exposed, before redaction (references, section 10.4).
+    pub parsed: Values,
 }
 
 /// One run step to execute: everything comes from the in-memory approved copy.
@@ -249,6 +255,10 @@ pub struct Job<'a> {
     pub rc_expected: i32,
     /// Contract gates.
     pub gates: &'a [GateSpec],
+    /// Parsers, in declaration order.
+    pub parsers: &'a [ParserSpec],
+    /// Whether a gate or reference names `ansible.changed_tasks` of this step (spec 10.7).
+    pub changed_tasks: bool,
     /// Declared `sets` (pipelines); `None` for a block.
     pub sets: Option<&'a [String]>,
     /// The no-gates reason.
@@ -317,44 +327,70 @@ pub fn run_job(
     let ended = now();
     let normalised = ordo_exec::normalise::normalise(streams.stdout());
     let parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
+    // Parsers before the contract gates (D42): scriptless ones read the output in memory
+    // whether or not rc matched.
+    let runs: Vec<Result<Values, ParserError>> = job
+        .parsers
+        .iter()
+        .map(|p| parsers::run_scriptless(p.parser, &normalised.lines, job.changed_tasks))
+        .collect();
+    let mut values = Values::new();
+    for v in runs.iter().flatten() {
+        values.extend(v.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let scope = WithParsed {
+        parsed: &values,
+        outer: job.refs,
+    };
     let eval = ordo_gate::eval::evaluate_step(
         job.gates,
         job.rc_expected,
         run.rc,
         &parsed,
-        job.refs,
+        &scope,
         job.sets,
     );
     let mut failed = Vec::new();
     let mut gates = Vec::new();
     for (o, spec) in eval.gates.iter().zip(job.gates) {
-        let pass = o.passed();
-        if !pass {
-            failed.push(FailedGate {
-                name: spec.name.clone(),
-                waivable: spec.is_waivable() && waivable_reason(o.reason),
-            });
+        gates.push(gate_record(
+            o,
+            spec,
+            "contract",
+            streams.rules_mut(),
+            &mut failed,
+        ));
+    }
+    let mut parser_records = Vec::new();
+    for (p, result) in job.parsers.iter().zip(&runs) {
+        let run = match result {
+            Ok(v) => ParserRun::Values(v),
+            Err(e) => ParserRun::Failed(e),
+        };
+        let outcomes = ordo_gate::eval::evaluate_parser_gates(&p.gates, run, &parsed, &scope);
+        let source = format!("parser:{}", p.parser.as_str());
+        for (o, spec) in outcomes.iter().zip(&p.gates) {
+            gates.push(gate_record(
+                o,
+                spec,
+                &source,
+                streams.rules_mut(),
+                &mut failed,
+            ));
         }
-        gates.push(GateRecord {
-            name: spec.name.clone(),
-            source: "contract".into(),
-            declared: o.declared.clone(),
-            resolved: o
-                .resolved
-                .as_ref()
-                .and_then(|r| redact_spec(r, streams.rules_mut())),
-            actual: o.actual.as_deref().map(|a| streams.rules_mut().value(a)),
-            result: if pass {
-                GateResult::Pass
-            } else {
-                GateResult::Fail
+        parser_records.push(ParserRecord {
+            parser: p.parser,
+            outcome: match result {
+                Ok(_) => ParserOutcome::Parsed,
+                Err(_) => ParserOutcome::ParserError,
             },
-            reason: o.reason.map(|r| r.code().to_owned()),
-            line: o.line,
-            input_waived: false,
-            waiver: None,
+            error: result.as_ref().err().map(|e| e.0.clone()),
         });
     }
+    let parsed_record = values
+        .iter()
+        .map(|(k, v)| (k.clone(), redact_value(v, streams.rules_mut())))
+        .collect();
     let infos = eval
         .infos
         .iter()
@@ -405,7 +441,7 @@ pub fn run_job(
         .gates
         .iter()
         .zip(job.gates)
-        .filter_map(|(o, spec)| Some((spec.name.clone(), o.actual.clone()?)))
+        .filter_map(|(o, spec)| Some((spec.name.clone(), o.actual.as_ref()?.to_string())))
         .collect();
     let record = StepRecord {
         n: job.n,
@@ -432,7 +468,8 @@ pub fn run_job(
         normaliser: Some(ordo_exec::normalise::VERSION),
         no_gates: job.no_gates.clone(),
         gates,
-        parsed: BTreeMap::new(),
+        parsed: parsed_record,
+        parsers: parser_records,
         infos,
         vars,
         warnings,
@@ -457,7 +494,51 @@ pub fn run_job(
         end,
         exported,
         actuals,
+        parsed: values,
     })
+}
+
+/// A gate's record (redacted actual and resolved operand); a failed gate is added to `failed`
+/// with whether the human may waive it (D41).
+fn gate_record(
+    o: &GateOutcome,
+    spec: &GateSpec,
+    source: &str,
+    rules: &mut Rules,
+    failed: &mut Vec<FailedGate>,
+) -> GateRecord {
+    let pass = o.passed();
+    if !pass {
+        failed.push(FailedGate {
+            name: spec.name.clone(),
+            waivable: spec.is_waivable() && waivable_reason(o.reason),
+        });
+    }
+    GateRecord {
+        name: spec.name.clone(),
+        source: source.to_owned(),
+        declared: o.declared.clone(),
+        resolved: o.resolved.as_ref().and_then(|r| redact_spec(r, rules)),
+        actual: o.actual.as_ref().map(|a| redact_value(a, rules)),
+        result: if pass {
+            GateResult::Pass
+        } else {
+            GateResult::Fail
+        },
+        reason: o.reason.map(|r| r.code().to_owned()),
+        line: o.line,
+        input_waived: false,
+        waiver: None,
+    }
+}
+
+/// A parser value as the record keeps it: text through the redaction rules, a set element by
+/// element (D78).
+pub fn redact_value(v: &ParsedValue, rules: &mut Rules) -> ParsedValue {
+    match v {
+        ParsedValue::Text(t) => ParsedValue::Text(rules.value(t)),
+        ParsedValue::Set(s) => ParsedValue::Set(s.iter().map(|e| rules.value(e)).collect()),
+    }
 }
 
 /// A resolved operand as the record keeps it: every string operand through the redaction
@@ -513,6 +594,7 @@ pub fn unspawned(
         no_gates: job.no_gates.clone(),
         gates: Vec::new(),
         parsed: BTreeMap::new(),
+        parsers: Vec::new(),
         infos: Vec::new(),
         vars: Vec::new(),
         warnings: vec![Warning {
@@ -536,6 +618,7 @@ pub fn unspawned(
         },
         exported: Vec::new(),
         actuals: BTreeMap::new(),
+        parsed: Values::new(),
     })
 }
 
@@ -567,11 +650,27 @@ fn block_job<'a>(
         timeout: step_timeout(p.block.timeout.as_deref())?,
         rc_expected: p.block.rc,
         gates: &p.block.gates,
+        parsers: &p.block.parsers,
+        changed_tasks: p
+            .block
+            .parsers
+            .iter()
+            .flat_map(|x| &x.gates)
+            .chain(&p.block.gates)
+            .any(names_changed_tasks),
         sets: None,
         no_gates: p.block.no_gates.clone(),
         refs,
         locks,
     })
+}
+
+/// Whether a gate is on, or references, `ansible.changed_tasks` of its own step.
+fn names_changed_tasks(g: &GateSpec) -> bool {
+    g.name == "ansible.changed_tasks"
+        || ordo_gate::refs::paths(g)
+            .iter()
+            .any(|p| p == "self.parsed.ansible.changed_tasks")
 }
 
 /// A step's timeout. One that does not parse is an internal error, never "no timeout" (the
@@ -636,7 +735,9 @@ pub fn print_gates(record: &StepRecord) {
             "{:<24} {:<28} {:<24} {result}",
             g.name,
             expected,
-            g.actual.as_deref().unwrap_or("-")
+            g.actual
+                .as_ref()
+                .map_or("-".to_owned(), ToString::to_string)
         );
     }
 }

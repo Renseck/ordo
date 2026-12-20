@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::GateSpec;
+use crate::gate::{GateSpec, ParsedValue};
+use crate::pipeline::ParserKind;
 use crate::project::Handoff;
 
 /// What a run executes.
@@ -264,8 +265,9 @@ pub struct GateRecord {
     pub declared: GateSpec,
     /// The gate with references resolved; `None` when a reference did not resolve.
     pub resolved: Option<GateSpec>,
-    /// The actual value (redacted); `None` when missing.
-    pub actual: Option<String>,
+    /// The actual value (redacted; a parser set as an array, each element redacted, D78);
+    /// `None` when missing.
+    pub actual: Option<ParsedValue>,
     /// The result.
     pub result: GateResult,
     /// Why it failed, when it did.
@@ -322,6 +324,31 @@ pub struct ArtifactRecord {
     pub role: String,
     /// Whether it was deleted.
     pub deleted: bool,
+}
+
+/// How a parser of a step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParserOutcome {
+    /// It produced values.
+    Parsed,
+    /// It failed: its gates failed with `parser-error`.
+    ParserError,
+    /// It did not run (D42): its gates failed with `parser-not-run`.
+    ParserNotRun,
+}
+
+/// One parser of a step (spec 12.3, D45).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParserRecord {
+    /// Which parser.
+    pub parser: ParserKind,
+    /// How it ended.
+    pub outcome: ParserOutcome,
+    /// The parser error, when it failed (never quotes the parsed input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One stored stream's summary.
@@ -421,8 +448,11 @@ pub struct StepRecord {
     pub no_gates: Option<String>,
     /// Gates.
     pub gates: Vec<GateRecord>,
-    /// Values parsers exposed.
-    pub parsed: BTreeMap<String, String>,
+    /// Values parsers exposed (redacted; sets as arrays, D78).
+    pub parsed: BTreeMap<String, ParsedValue>,
+    /// The step's parsers in declaration order (D42, D45); absent when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parsers: Vec<ParserRecord>,
     /// `::info` values.
     pub infos: Vec<NameValue>,
     /// `::set` values.

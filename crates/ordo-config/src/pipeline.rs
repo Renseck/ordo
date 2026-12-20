@@ -2,8 +2,9 @@
 //! Any error refuses the whole config (D51): exit 10; a forbid match in a pipeline's script is a
 //! policy refusal, exit 11.
 //!
-//! P1a runs pipelines without artifacts, parsers, obligations, multi choices and choices
-//! commands; a pipeline using one of them is refused at load, naming the feature, until P1b.
+//! Pipelines run without artifacts, parser scripts, obligations, multi choices and choices
+//! commands until their P1b tasks land; a pipeline using one of them is refused at load, naming
+//! the feature.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,11 +98,17 @@ fn member_error(path: &str, member: &str, step: &RunStep) -> Option<String> {
         let declared = step.sets.iter().any(|s| s == n);
         return (!declared).then(|| format!("${{{path}}}: {n} is not in step {}'s sets", step.id));
     }
-    if member.starts_with("parsed.") {
-        return Some(format!(
-            "${{{path}}}: step {} declares no parser (parsers arrive in P1b)",
-            step.id
-        ));
+    if let Some(n) = member.strip_prefix("parsed.") {
+        let known = step
+            .parsers
+            .iter()
+            .any(|p| ordo_gate::parsers::valid_value_name(p.parser, n));
+        return (!known).then(|| {
+            format!(
+                "${{{path}}}: no parser of step {} exposes {n} (D39)",
+                step.id
+            )
+        });
     }
     Some(format!("${{{path}}}: not a reference ordo knows (D39)"))
 }
@@ -116,8 +123,10 @@ fn p1b_errors(what: &str, r: &RunStep, errors: &mut Vec<String>) {
     if !r.produces.is_empty() || !r.consumes.is_empty() {
         not_yet(what, "artifacts", errors);
     }
-    if !r.parsers.is_empty() {
-        not_yet(what, "parsers", errors);
+    for p in &r.parsers {
+        if !ordo_gate::parsers::is_scriptless(p.parser) {
+            not_yet(what, "parser scripts", errors);
+        }
     }
     if r.opens.is_some() || r.closes.is_some() {
         not_yet(what, "obligations", errors);
@@ -218,14 +227,28 @@ fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
         if !names.insert(g.name.as_str()) {
             errors.push(format!("{what}: gate {} is declared twice", g.name));
         }
-        let recorder = Recorder(RefCell::new(Vec::new()));
-        if ordo_gate::compare::resolve_gate(g, &recorder).is_none() {
-            errors.push(format!("{what}: gate {}: an unterminated ${{", g.name));
+        gate_reference_errors(what, g, scope, errors);
+    }
+    for p in &r.parsers {
+        if ordo_gate::parsers::is_scriptless(p.parser)
+            && (p.artifact.is_some()
+                || p.file.is_some()
+                || p.script.is_some()
+                || p.timeout.is_some())
+        {
+            errors.push(format!(
+                "{what}: {} reads the step's output: no artifact, file, script or timeout",
+                p.parser.as_str()
+            ));
         }
-        for path in recorder.0.into_inner() {
-            if let Some(e) = reference_error(&path, scope) {
-                errors.push(format!("{what}: gate {}: {e}", g.name));
+        for g in &p.gates {
+            if let Err(e) = ordo_gate::check_parser_gate(p.parser, g) {
+                errors.push(format!("{what}: {e}"));
             }
+            if !names.insert(g.name.as_str()) {
+                errors.push(format!("{what}: gate {} is declared twice", g.name));
+            }
+            gate_reference_errors(what, g, scope, errors);
         }
     }
     let reason = r.no_gates.as_deref().map(str::trim).unwrap_or_default();
@@ -250,6 +273,74 @@ fn run_step_errors(ctx: &mut Ctx, what: &str, r: &RunStep, scope: &Scope) {
             errors.push(format!("{what}: {at} and {other} both become {var} (D38)"));
         }
     }
+}
+
+/// A gate's references (D39) and where it uses a parser set (D78: only as a whole `set` operand).
+fn gate_reference_errors(
+    what: &str,
+    g: &ordo_model::GateSpec,
+    scope: &Scope,
+    errors: &mut Vec<String>,
+) {
+    let recorder = Recorder(RefCell::new(Vec::new()));
+    if ordo_gate::compare::resolve_gate(g, &recorder).is_none() {
+        errors.push(format!("{what}: gate {}: an unterminated ${{", g.name));
+    }
+    for path in recorder.0.into_inner() {
+        if let Some(e) = reference_error(&path, scope) {
+            errors.push(format!("{what}: gate {}: {e}", g.name));
+        }
+    }
+    errors.extend(
+        set_site_errors(g)
+            .into_iter()
+            .map(|e| format!("{what}: gate {}: {e}", g.name)),
+    );
+}
+
+/// D78: a reference to a parser set stands only as a whole `set` operand.
+pub fn set_site_errors(g: &ordo_model::GateSpec) -> Vec<String> {
+    ordo_gate::reference_sites(g)
+        .into_iter()
+        .filter(|(path, whole)| {
+            let name = path
+                .strip_prefix("self.parsed.")
+                .or_else(|| path.split_once(".parsed.").map(|(_, n)| n));
+            !whole && name.is_some_and(ordo_gate::parsers::is_set_value)
+        })
+        .map(|(path, _)| {
+            format!("${{{path}}} is a parser set: only a whole set operand may reference it (D78)")
+        })
+        .collect()
+}
+
+/// Whether a gate or reference anywhere in the pipeline names `ansible.changed_tasks` of step
+/// `id` (spec 10.7: computed only then).
+pub fn wants_changed_tasks(p: &Pipeline, id: &str) -> bool {
+    let own = format!("steps.{id}.parsed.ansible.changed_tasks");
+    let steps = main_steps(p).map(|(_, s)| s).chain(p.finally.iter());
+    for step in steps {
+        let Some(r) = step.as_run() else { continue };
+        let gates = r
+            .gates
+            .iter()
+            .chain(r.parsers.iter().flat_map(|x| &x.gates));
+        for g in gates {
+            let paths = ordo_gate::refs::paths(g);
+            if r.id == id
+                && (g.name == "ansible.changed_tasks"
+                    || paths
+                        .iter()
+                        .any(|x| x == "self.parsed.ansible.changed_tasks"))
+            {
+                return true;
+            }
+            if paths.contains(&own) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn template_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
@@ -588,13 +679,74 @@ no_gates = "cleanup"
         let unknown = BASE.replace("${inputs.stack}", "${env.HOME}");
         assert!(errors(&unknown).contains("D39"));
         let parsed = BASE.replace("${inputs.stack}", "${self.parsed.tf.add}");
-        assert!(errors(&parsed).contains("P1b"));
+        assert!(errors(&parsed).contains("no parser of step check exposes tf.add"));
         let title = BASE.replace("demo {{ inputs.stack }}", "demo {{ inputs.nope }}");
         assert!(errors(&title).contains("not run.id or a declared input"));
         let open = BASE.replace("${inputs.stack}", "${inputs.stack");
         assert!(errors(&open).contains("unterminated"));
         let own = BASE.replace("${inputs.stack}", "${self.vars.before}");
         assert_eq!(errors(&own), "");
+    }
+
+    /// The `apply` step with an ansible-recap parser carrying `gates`.
+    fn with_recap(gates: &str) -> String {
+        BASE.replace(
+            "  script = \"true\"\n  gates",
+            &format!(
+                "  script = \"true\"\n  parsers = [{{ parser = \"ansible-recap\", gates = [{gates}] }}]\n  gates"
+            ),
+        )
+    }
+
+    #[test]
+    fn parser_gates_and_parsed_references_follow_d39_and_d78() {
+        let ok = with_recap(r#"{ name = "ansible.alpha.failed", int = { eq = 0 } }"#);
+        assert_eq!(errors(&ok), "");
+        let unknown = with_recap(r#"{ name = "ansible.nope", int = { eq = 0 } }"#);
+        assert!(
+            errors(&unknown).contains("ansible.nope"),
+            "{}",
+            errors(&unknown)
+        );
+        let twice = with_recap(r#"{ name = "same", int = { eq = 0 } }"#);
+        assert!(errors(&twice).contains("gate same is declared twice"));
+        let set = with_recap(r#"{ name = "ansible.changed_tasks", set = { empty = true } }"#);
+        assert_eq!(errors(&set), "");
+        let not_set = with_recap(r#"{ name = "ansible.changed_tasks", eq = "x" }"#);
+        assert!(!errors(&not_set).is_empty());
+        let own = with_recap(
+            r#"{ name = "ansible.alpha.ok", int = { eq = "${self.parsed.ansible.alpha.changed}" } }"#,
+        );
+        assert_eq!(errors(&own), "");
+        let in_text = with_recap(
+            r#"{ name = "ansible.alpha.ok", eq = "a ${self.parsed.ansible.changed_tasks}" }"#,
+        );
+        assert!(errors(&in_text).contains("D78"), "{}", errors(&in_text));
+        let script = BASE.replace(
+            "  script = \"true\"\n  gates",
+            "  script = \"true\"\n  parsers = [{ parser = \"terraform-plan\", script = \"x\" }]\n  gates",
+        );
+        assert!(errors(&script).contains("parser scripts arrive in P1b"));
+        let extra = BASE.replace(
+            "  script = \"true\"\n  gates",
+            "  script = \"true\"\n  parsers = [{ parser = \"ansible-recap\", timeout = \"1m\" }]\n  gates",
+        );
+        assert!(errors(&extra).contains("no artifact, file, script or timeout"));
+    }
+
+    #[test]
+    fn changed_tasks_is_wanted_only_when_named() {
+        let load =
+            |t: &str| crate::pipeline_from_toml("x.toml", t).unwrap_or_else(|e| panic!("{e}"));
+        let plain = load(&with_recap(
+            r#"{ name = "ansible.alpha.failed", int = { eq = 0 } }"#,
+        ));
+        assert!(!wants_changed_tasks(&plain, "apply"));
+        let named = load(&with_recap(
+            r#"{ name = "ansible.changed_tasks", set = { empty = true } }"#,
+        ));
+        assert!(wants_changed_tasks(&named, "apply"));
+        assert!(!wants_changed_tasks(&named, "check"));
     }
 
     #[test]

@@ -87,6 +87,53 @@ fn a_failed_waivable_gate_is_waived_with_a_note() {
     );
 }
 
+/// A block whose ansible-recap parser gate fails (F1): the recap reports a failed host.
+const RECAP_FAILED: &str = r#"{"schema":1,"kind":"block","title":"recap","executor":"sh",
+  "script":"echo 'PLAY RECAP ***'\necho 'web : ok=2 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0'",
+  "parsers":[{"parser":"ansible-recap","gates":[{"name":"ansible.web.failed","int":{"eq":0}},
+    {"name":"ansible.hosts","set":{"eq":["web"]}}]}]}"#;
+
+/// The same block without a recap: the parser fails and so do its gates.
+const RECAP_MISSING: &str = r#"{"schema":1,"kind":"block","title":"recap","executor":"sh",
+  "script":"echo no recap here",
+  "parsers":[{"parser":"ansible-recap","gates":[{"name":"ansible.web.failed","int":{"eq":0}}]}]}"#;
+
+#[test]
+fn a_failing_parser_gate_fails_a_block() {
+    let f = Fixture::new("recapfail");
+    let id = submit(&f, RECAP_FAILED);
+    let mut pty = f.pty(&["approve", &id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    assert_ne!(pty.wait(), 0, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "failed", "{r}");
+    let step = &r["steps"][0];
+    assert_eq!(step["gates"][0]["source"], "parser:ansible-recap");
+    assert_eq!(step["gates"][0]["result"], "fail");
+    assert_eq!(step["gates"][0]["actual"], "1");
+    assert_eq!(step["gates"][1]["result"], "pass");
+    assert_eq!(step["gates"][1]["actual"], serde_json::json!(["web"]));
+    assert_eq!(step["parsed"]["ansible.hosts"], serde_json::json!(["web"]));
+    assert_eq!(step["parsers"][0]["outcome"], "parsed");
+}
+
+#[test]
+fn a_parser_error_fails_its_gates() {
+    let f = Fixture::new("recapmissing");
+    let id = submit(&f, RECAP_MISSING);
+    let mut pty = f.pty(&["approve", &id]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    assert_ne!(pty.wait(), 0, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "failed", "{r}");
+    let step = &r["steps"][0];
+    assert_eq!(step["gates"][0]["reason"], "parser-error");
+    assert_eq!(step["parsers"][0]["outcome"], "parser-error");
+    assert_eq!(step["parsers"][0]["error"], "no PLAY RECAP block");
+}
+
 /// Points the `box` executor at bash: the keys script needs `read -s`, `-n` and `-t`, which
 /// dash (`/bin/sh` on Debian and Ubuntu) refuses.
 fn box_on_bash(f: &Fixture) {

@@ -1,11 +1,12 @@
 //! References over a run's state (spec 10.4, D39): inputs, earlier steps' recorded gate values,
-//! exported vars and rc, and the console clock. Only passed or waived gates resolve, so no
-//! reference resolves to a failing value; parser values arrive in P1b.
+//! exported vars, parser values and rc, and the console clock. Only passed or waived gates
+//! resolve, so no reference resolves to a failing value. A parser set resolves only as a set
+//! (D78).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use ordo_model::GateSpec;
+use ordo_model::{GateSpec, ParsedValue};
 
 use crate::compare::{Resolve, resolve_gate};
 
@@ -18,6 +19,8 @@ pub struct StepValues {
     pub waived: BTreeSet<String>,
     /// Exported `::set` values (declared names set exactly once, D38).
     pub vars: BTreeMap<String, String>,
+    /// The values its parsers exposed, gated or not (spec 10.4), unredacted.
+    pub parsed: BTreeMap<String, ParsedValue>,
     /// The step's rc, when its process exited.
     pub rc: Option<i32>,
 }
@@ -57,7 +60,45 @@ impl Resolve for RunRefs {
         if let Some(n) = member.strip_prefix("vars.") {
             return step.vars.get(n).cloned();
         }
+        if let Some(n) = member.strip_prefix("parsed.") {
+            return step.parsed.get(n)?.as_text().map(str::to_owned);
+        }
         None
+    }
+
+    fn resolve_set(&self, path: &str) -> Option<BTreeSet<String>> {
+        let (id, n) = path.strip_prefix("steps.")?.split_once(".parsed.")?;
+        match self.steps.get(id)?.parsed.get(n)? {
+            ParsedValue::Set(s) => Some(s.clone()),
+            ParsedValue::Text(_) => None,
+        }
+    }
+}
+
+/// A step's own parser values (`self.parsed.<n>`) over an outer scope.
+pub struct WithParsed<'a> {
+    /// This step's parser values.
+    pub parsed: &'a BTreeMap<String, ParsedValue>,
+    /// Everything else.
+    pub outer: &'a dyn Resolve,
+}
+
+impl Resolve for WithParsed<'_> {
+    fn resolve(&self, path: &str) -> Option<String> {
+        match path.strip_prefix("self.parsed.") {
+            Some(n) => self.parsed.get(n)?.as_text().map(str::to_owned),
+            None => self.outer.resolve(path),
+        }
+    }
+
+    fn resolve_set(&self, path: &str) -> Option<BTreeSet<String>> {
+        match path.strip_prefix("self.parsed.") {
+            Some(n) => match self.parsed.get(n)? {
+                ParsedValue::Set(s) => Some(s.clone()),
+                ParsedValue::Text(_) => None,
+            },
+            None => self.outer.resolve_set(path),
+        }
     }
 }
 
