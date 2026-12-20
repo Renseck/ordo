@@ -550,6 +550,32 @@ fn a_cancel_during_finally_offers_the_remaining_finally_steps_d66() {
 }
 
 #[test]
+fn a_cancel_during_finally_after_a_succeeded_main_phase_ends_cancelled_d95() {
+    let f = Fixture::new("pcfin2");
+    with_pipelines(&f);
+    f.put(
+        ".ordo/pipelines/cfin.toml",
+        &CANCEL_FINALLY.replace("script = \"exit 1\"", "script = \"exit 0\""),
+    );
+    let mut pty = f.pty(&["start", "cfin"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("slow-2");
+    pty.type_bytes(b"\x03");
+    pty.expect("cancel the run? [y/N]");
+    pty.type_line("y");
+    pty.expect("run finally step two");
+    pty.type_line("y");
+    pty.expect("run finally step three");
+    pty.type_line("y");
+    // The offers after the cancel do not change the state: cancelled, exit 3.
+    assert_eq!(pty.wait(), 3, "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "cancelled");
+    assert_eq!(r["reason"], "finally-cancelled");
+}
+
+#[test]
 fn a_step_whose_started_event_cannot_be_written_is_not_spawned() {
     let f = Fixture::new("pjournal");
     with_pipelines(&f);

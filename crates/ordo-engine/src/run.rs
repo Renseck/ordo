@@ -82,6 +82,9 @@ pub struct Run {
     cancelling: bool,
     /// A cancel ended a finally step: every later finally step is offered (D66).
     cancelled_finally: bool,
+    /// D95: the first cancel during the finally phase after a succeeded main phase, with
+    /// whether a finally step had failed before it.
+    finally_cancel: Option<bool>,
     spawned: bool,
     result: Option<(RunState, &'static str)>,
 }
@@ -102,6 +105,7 @@ impl Run {
             pending: Vec::new(),
             cancelling: false,
             cancelled_finally: false,
+            finally_cancel: None,
             spawned: false,
             result: None,
         }
@@ -230,6 +234,11 @@ impl Run {
             .any(|o| matches!(o, Some(StepOutcome::Failed)));
         let (state, reason) = match self.result {
             Some((s, r)) => (s, Some(r)),
+            // D95: a cancel during the finally phase of a succeeded run ends it cancelled,
+            // unless a finally step had failed before it; later offers change nothing.
+            None if self.finally_cancel == Some(false) => {
+                (RunState::Cancelled, Some("finally-cancelled"))
+            }
             None if finally_failed => (RunState::Failed, Some("finally-failed")),
             None => (RunState::Succeeded, None),
         };
@@ -313,6 +322,7 @@ impl Run {
             // D66: after a cancel kills a finally step, every later one is offered.
             if end.cause == Cause::Cancelled {
                 self.cancelled_finally = true;
+                self.note_finally_cancel();
             }
             let mut actions = Vec::new();
             self.release_step(&mut actions);
@@ -335,8 +345,21 @@ impl Run {
         actions
     }
 
+    /// D95: notes the first cancel of the finally phase after a succeeded main phase, with
+    /// whether a finally step had already failed.
+    fn note_finally_cancel(&mut self) {
+        if !self.in_finally() || self.result.is_some() || self.finally_cancel.is_some() {
+            return;
+        }
+        let failed = self.outcomes[self.plan.main.len()..]
+            .iter()
+            .any(|o| matches!(o, Some(StepOutcome::Failed)));
+        self.finally_cancel = Some(failed);
+    }
+
     fn cancel(&mut self) -> Option<Vec<Action>> {
         let finally = self.in_finally();
+        self.note_finally_cancel();
         let actions = match (self.state, self.sub) {
             (RunState::Blocked, Sub::RunLocks) => {
                 self.result = Some((RunState::Cancelled, "cancelled"));
@@ -753,6 +776,81 @@ mod tests {
             })
         );
         assert_eq!(r.outcome(3), Some(StepOutcome::Skipped));
+    }
+
+    #[test]
+    fn a_cancel_in_the_finally_phase_of_a_succeeded_run_ends_it_cancelled_d95() {
+        // Main phase passed; the first finally step is killed; the offered second one passes.
+        let mut r = Run::new(plan(&[RUN], &[(true, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                checked(),
+                Input::Cancel,
+                ended(Cause::Cancelled),
+                checked(),
+                Input::FinallyAccepted,
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Cancelled,
+                reason: Some("finally-cancelled")
+            })
+        );
+        // A finally step that failed before the cancel keeps the run failed.
+        let mut r = Run::new(plan(&[RUN], &[(true, false), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                checked(),
+                exited(false, &[]),
+                checked(),
+                Input::Cancel,
+                ended(Cause::Cancelled),
+            ],
+        );
+        assert_eq!(
+            a.last(),
+            Some(&Action::End {
+                state: S::Failed,
+                reason: Some("finally-failed")
+            })
+        );
+        // A failed main phase stays failed (D66).
+        let mut r = Run::new(plan(&[RUN], &[(true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(false, &[]),
+                checked(),
+                Input::Cancel,
+                ended(Cause::Cancelled),
+            ],
+        );
+        assert!(
+            matches!(
+                a.last(),
+                Some(Action::End {
+                    state: S::Failed,
+                    ..
+                })
+            ),
+            "{a:?}"
+        );
     }
 
     #[test]
