@@ -189,6 +189,8 @@ pub struct PPrepared {
     pub produced: BTreeMap<String, ordo_model::pipeline::Produce>,
     /// For a recovery run, what the interrupted run left (spec 11.6, D47).
     pub recovery: Option<Recovery>,
+    /// The run created at take for its choices commands (D36), with what they recorded.
+    pub pre: Option<crate::choices::PreRun>,
 }
 
 /// A var as the interrupted run's journal holds it (D92).
@@ -471,6 +473,7 @@ fn run_prep_from(
 /// Builds the approval document of a pipeline run with every input given: the step texts,
 /// the tree checks with HEAD equality (D31), the lints and the document hash. A refusal says
 /// how the run ends (`invalid`, exit 10; `policy-<kind>`, exit 11).
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     project: &Project,
     store: &ProjectStore,
@@ -479,6 +482,7 @@ pub fn prepare(
     fixed: BTreeSet<String>,
     origin: Origin,
     checks: &mut crate::echeck::Checks,
+    pre: Option<crate::choices::PreRun>,
 ) -> Result<PPrepared, Refused> {
     let loaded = project
         .defs
@@ -493,9 +497,14 @@ pub fn prepare(
             missing.join(", ")
         )));
     }
-    let suffix =
-        ordo_store::files::random_hex(2).map_err(|e| Refused::from(internal("random")(e)))?;
-    let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let run_id = match &pre {
+        Some(r) => r.run_id.clone(),
+        None => {
+            let suffix = ordo_store::files::random_hex(2)
+                .map_err(|e| Refused::from(internal("random")(e)))?;
+            ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix)
+        }
+    };
     let produced: BTreeMap<String, ordo_model::pipeline::Produce> =
         ordo_config::pipeline::main_steps(&pipeline)
             .map(|(_, s)| s)
@@ -557,32 +566,9 @@ pub fn prepare(
     let config = &project.config;
     crate::artifacts::check_roots(executors.values().map(|e| &e.executor))
         .map_err(Refused::invalid)?;
-    let checked = Trees::check(&order, config, store, &config.policy.definitions)?;
+    let commit = definitions_commit(project);
+    let checked = checked_trees(&order, config, store, commit.as_deref())?;
     let trees = checked.records();
-    if let Some(tree) = trees
-        .iter()
-        .find(|t| t.policy == Some(PolicyOutcome::Refuse))
-    {
-        let kind = tree_kind(tree);
-        return Err(Refused::policy(
-            kind,
-            format!(
-                "executor {}: refused by policy.definitions: {kind}{}",
-                tree.executor,
-                tree.error
-                    .as_deref()
-                    .map(|e| format!(": {e}"))
-                    .unwrap_or_default()
-            ),
-        ));
-    }
-    let commit = match &project.source {
-        Source::Ref { commit, .. } => Some(commit.clone()),
-        Source::Worktree => None,
-    };
-    if let Some(message) = commit.as_deref().and_then(|c| checked.head_mismatch(c)) {
-        return Err(Refused::policy("head", message));
-    }
     let lints = steps
         .iter()
         .filter_map(PStep::run)
@@ -610,9 +596,52 @@ pub fn prepare(
         doc_sha256: String::new(),
         produced,
         recovery: None,
+        pre,
     };
     p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(p)
+}
+
+/// The definitions commit when the definitions come from a ref (D31).
+pub fn definitions_commit(project: &Project) -> Option<String> {
+    match &project.source {
+        Source::Ref { commit, .. } => Some(commit.clone()),
+        Source::Worktree => None,
+    }
+}
+
+/// D30, D31: checks the trees of the executors `names` under `policy.definitions`. A tree the
+/// dirty policy refuses (`policy-<kind>`), or, with a definitions commit, a HEAD that is not
+/// that commit (`policy-head`), refuses the run (exit 11).
+pub fn checked_trees(
+    names: &[String],
+    config: &ordo_model::ProjectConfig,
+    store: &ProjectStore,
+    commit: Option<&str>,
+) -> Result<Trees, Refused> {
+    let checked = Trees::check(names, config, store, &config.policy.definitions)?;
+    let records = checked.records();
+    if let Some(tree) = records
+        .iter()
+        .find(|t| t.policy == Some(PolicyOutcome::Refuse))
+    {
+        let kind = tree_kind(tree);
+        return Err(Refused::policy(
+            kind,
+            format!(
+                "executor {}: refused by policy.definitions: {kind}{}",
+                tree.executor,
+                tree.error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default()
+            ),
+        ));
+    }
+    if let Some(message) = commit.and_then(|c| checked.head_mismatch(c)) {
+        return Err(Refused::policy("head", message));
+    }
+    Ok(checked)
 }
 
 /// Adds `extra`'s members to the object `v`.
@@ -675,9 +704,17 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
                 "steps_ended": r.ended, "vars": vars, "already_ran": r.already_ran,
                 "in_flight": r.in_flight, "declared": declared, "produced": p.produced })
     });
+    // D36: the choices commands' values are part of the document.
+    let choices: Option<Vec<Value>> = p.pre.as_ref().map(|r| {
+        r.records
+            .iter()
+            .map(|c| json!({ "input": c.input, "values": c.values }))
+            .collect()
+    });
     json!({
         "kind": "pipeline",
         "recovery": recovery,
+        "choices": choices,
         "run": p.run_id,
         "pipeline": p.pipeline.id,
         "path": p.path,

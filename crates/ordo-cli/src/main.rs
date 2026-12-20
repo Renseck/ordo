@@ -4,6 +4,7 @@
 mod agent;
 mod approve;
 mod artifacts;
+mod choices;
 mod ctx;
 mod driver;
 mod echeck;

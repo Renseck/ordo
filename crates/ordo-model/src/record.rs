@@ -410,6 +410,32 @@ pub struct ParserRecord {
     pub stderr: Option<OutputSummary>,
 }
 
+/// One `choices.command` run (D36).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChoicesRecord {
+    /// The input.
+    pub input: String,
+    /// The executor that ran it.
+    pub executor: String,
+    /// The approved text: preamble (helpers, `init`, `ORDO_RUN_ID`) and script.
+    pub text: String,
+    /// The rc; absent when it did not exit by itself or did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc: Option<i32>,
+    /// Why it failed, as a stable code; absent when it gave values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Its normalised stdout, redacted; withheld from the agent before release (D93).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Its stored stderr, `choices/<input>/err.raw`; withheld before release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<OutputSummary>,
+    /// The values it gave (they are inputs: never withheld).
+    pub values: Vec<String>,
+}
+
 /// One stored stream's summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -596,6 +622,9 @@ pub struct RunRecord {
     pub steps: Vec<StepRecord>,
     /// Finally steps (P1).
     pub finally: Vec<StepRecord>,
+    /// The `choices.command` runs of the input form, in the order they ran (D36).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ChoicesRecord>,
     /// Obligations (P1).
     pub obligations: ObligationsRecord,
     /// The release, once released.

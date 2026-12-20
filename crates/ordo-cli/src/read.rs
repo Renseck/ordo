@@ -215,6 +215,13 @@ fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
         return v;
     }
     let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
+    // D93: a choices command's output is withheld; its values stay.
+    for c in v["choices"].as_array_mut().into_iter().flatten() {
+        if let Some(o) = c.as_object_mut() {
+            o.remove("output");
+            o.remove("stderr");
+        }
+    }
     // D93: the executor check's output is withheld; its status stays.
     for e in v["executors"].as_object_mut().into_iter().flatten() {
         if let Some(o) = e.1.as_object_mut() {

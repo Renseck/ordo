@@ -194,9 +194,31 @@ pub fn validate(
     }
 }
 
+/// Whether input `name` of `p` takes its values from a choices command (D36).
+pub fn is_command(p: &Pipeline, name: &str) -> bool {
+    p.inputs
+        .get(name)
+        .and_then(|s| s.choices.as_ref())
+        .is_some_and(|c| c.command.is_some())
+}
+
+/// The given values of choices-command inputs: they are validated against the command's output
+/// when the request is taken (D35), not before.
+pub fn pending_commands(
+    p: &Pipeline,
+    given: &BTreeMap<String, InputValue>,
+) -> BTreeMap<String, InputValue> {
+    given
+        .iter()
+        .filter(|(n, _)| is_command(p, n))
+        .map(|(n, v)| (n.clone(), v.clone()))
+        .collect()
+}
+
 /// Validates the values given (by an agent's start request or `--input`): every name must be
 /// an input, every value valid. Missing inputs are not an error here: the operator client asks
-/// for them (D35). Returns the rendered values by name.
+/// for them (D35). A choices-command input is left out: its value is checked at take, against
+/// the command's output ([`pending_commands`]). Returns the rendered values by name.
 pub fn check_given(
     p: &Pipeline,
     given: &BTreeMap<String, InputValue>,
@@ -212,6 +234,9 @@ pub fn check_given(
             ));
             continue;
         };
+        if is_command(p, name) {
+            continue;
+        }
         let known = choices.get(name).map(Vec::as_slice);
         match validate(name, spec, value, known) {
             Ok(v) => {

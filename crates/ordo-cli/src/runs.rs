@@ -49,6 +49,15 @@ pub fn raw_mismatches(record: &RunRecord, run_dir: &std::path::Path) -> Vec<Stri
             }
         }
     }
+    // D36, D54: a choices command's stored stderr too.
+    for c in &record.choices {
+        let Some(summary) = &c.stderr else { continue };
+        let path = run_dir.join("choices").join(&c.input).join("err.raw");
+        let bytes = std::fs::read(path).unwrap_or_default();
+        if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
+            bad.push(format!("choices {} stderr", c.input));
+        }
+    }
     bad
 }
 
@@ -327,6 +336,7 @@ pub fn bare_record(
         executors: Default::default(),
         steps: Vec::new(),
         finally: Vec::new(),
+        choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         release: None,
     }
@@ -370,13 +380,15 @@ pub fn recover(
             ),
         )?;
         if let Some(created) = events.first().filter(|e| e.ev == "created") {
-            let record = bare_record(
+            let mut record = bare_record(
                 &project.id,
                 &run,
                 created,
                 RunState::Interrupted,
                 "operator-client-died",
             );
+            // D36: what the run's choices commands recorded before the crash.
+            (record.approvals, record.choices) = crate::choices::from_events(&events);
             store.write_record(&record)?;
         }
         report.push(format!("{run}: marked interrupted"));
@@ -464,6 +476,50 @@ mod tests {
                 .write_approval(run, bytes.as_bytes())
                 .unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+
+    #[test]
+    fn a_crash_during_a_choices_command_deletes_its_handoff_from_its_approval_json_d36_d85() {
+        let dir = std::env::temp_dir().join(format!("ordo-recover-choices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.join("state"));
+        let handoff = dir.join("handoff");
+        let text = format!(
+            "schema = 1\nid = \"p\"\nname = \"p\"\n[executors.box]\nprogram = \"sh\"\nargs = [\"{{script}}\"]\nhandoff = \"file\"\ndialect = \"sh\"\nos = \"linux\"\ntarget = \"local\"\nrouted = false\n[executors.box.file]\ndir = \"/h\"\nconsole_dir = '{}'\next = \".sh\"\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n",
+            handoff.display()
+        );
+        let config = ordo_config::project_from_toml(&text).unwrap_or_else(|e| panic!("{e}"));
+        let table = serde_json::to_value(&config.executors["box"]).unwrap_or_default();
+        let doc = serde_json::json!({ "kind": "choices", "input": "t", "executor": { "name": "box", "table": table } });
+        let bytes = doc.to_string();
+        store.create_run("r-1").unwrap_or_else(|e| panic!("{e}"));
+        let start = Instant::now();
+        let sha = ordo_exec::process::sha256_hex(bytes.as_bytes());
+        for e in [
+            event(
+                "created",
+                start,
+                serde_json::json!({ "kind": "pipeline", "title": "t" }),
+            ),
+            event(
+                crate::choices::APPROVED,
+                start,
+                serde_json::json!({ "input": "t", "sha256": sha }),
+            ),
+        ] {
+            store
+                .append_event("r-1", &e)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        store
+            .write_approval("r-1", bytes.as_bytes())
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(handoff.join("r-1")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(handoff.join("r-1").join("step-0.sh"), "x")
+            .unwrap_or_else(|e| panic!("{e}"));
+        recover(&store, &config).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!handoff.join("r-1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

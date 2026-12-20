@@ -266,6 +266,7 @@ pub fn prepare(
             in_flight,
             declared,
         }),
+        pre: None,
     };
     p.doc_sha256 = ordo_exec::process::sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(Some(p))

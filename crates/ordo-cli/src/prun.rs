@@ -647,8 +647,11 @@ pub fn execute(
     term: &mut Term,
 ) -> CmdResult {
     let start = Instant::now();
-    let created_at = now();
-    store.create_run(&p.run_id).map_err(internal("run"))?;
+    // D36: a run with choices commands exists from the take.
+    let created_at = p.pre.as_ref().map_or_else(now, |r| r.created.t.clone());
+    if p.pre.is_none() {
+        store.create_run(&p.run_id).map_err(internal("run"))?;
+    }
     let by = term::operator();
     let mut d = Driver {
         project,
@@ -663,13 +666,18 @@ pub fn execute(
             ran: (0..p.steps.len()).map(|_| None).collect(),
             approved: vec![None; p.steps.len()],
         },
-        approvals: vec![Approval {
-            what: "run".into(),
-            by: by.clone(),
-            at: now(),
-            sha256: p.doc_sha256.clone(),
-            lints: p.lints.clone(),
-        }],
+        approvals: p
+            .pre
+            .iter()
+            .flat_map(|r| r.approvals.iter().cloned())
+            .chain(std::iter::once(Approval {
+                what: "run".into(),
+                by: by.clone(),
+                at: now(),
+                sha256: p.doc_sha256.clone(),
+                lints: p.lints.clone(),
+            }))
+            .collect(),
         by: by.clone(),
         run_held: None,
         step_held: None,
@@ -680,8 +688,10 @@ pub fn execute(
         journaled: vec![false; p.steps.len()],
         journal_failed: vec![None; p.steps.len()],
     };
-    d.journal("created", created_fields(p))
-        .map_err(internal("journal"))?;
+    if p.pre.is_none() {
+        d.journal("created", created_fields(p))
+            .map_err(internal("journal"))?;
+    }
     // D47, D85: the approved document is history for crash recovery; the bytes stored are the
     // bytes whose sha256 the human typed.
     let doc = crate::pipeline::document(p, project).to_string();
@@ -875,6 +885,11 @@ fn finish(
             .collect(),
         steps,
         finally,
+        choices: p
+            .pre
+            .as_ref()
+            .map(|r| r.records.clone())
+            .unwrap_or_default(),
         obligations: ObligationsRecord::default(),
         release: None,
     };

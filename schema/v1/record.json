@@ -11,6 +11,13 @@
         "$ref": "#/$defs/Approval"
       }
     },
+    "choices": {
+      "description": "The `choices.command` runs of the input form, in the order they ran (D36).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ChoicesRecord"
+      }
+    },
     "created": {
       "description": "Created (UTC, RFC 3339).",
       "type": "string"
@@ -278,6 +285,71 @@
           "type": "string",
           "const": "none"
         }
+      ]
+    },
+    "ChoicesRecord": {
+      "description": "One `choices.command` run (D36).",
+      "type": "object",
+      "properties": {
+        "executor": {
+          "description": "The executor that ran it.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The input.",
+          "type": "string"
+        },
+        "output": {
+          "description": "Its normalised stdout, redacted; withheld from the agent before release (D93).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rc": {
+          "description": "The rc; absent when it did not exit by itself or did not run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "reason": {
+          "description": "Why it failed, as a stable code; absent when it gave values.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stderr": {
+          "description": "Its stored stderr, `choices/<input>/err.raw`; withheld before release.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "description": "The approved text: preamble (helpers, `init`, `ORDO_RUN_ID`) and script.",
+          "type": "string"
+        },
+        "values": {
+          "description": "The values it gave (they are inputs: never withheld).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "executor",
+        "text",
+        "values"
       ]
     },
     "Definition": {

@@ -1063,6 +1063,7 @@ pub fn execute(
         executors: BTreeMap::from([(p.name.clone(), p.check.record(&p.snapshot_sha256))]),
         steps,
         finally: Vec::new(),
+        choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         release: None,
     };

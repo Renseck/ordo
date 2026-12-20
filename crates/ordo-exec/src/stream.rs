@@ -89,11 +89,17 @@ impl StepStreams {
     /// The streams of the `k`-th parser script of the step in `dir` (D45): stdout is held in
     /// memory only, never written; stderr goes, redacted, to `parser-<k>.err.raw`.
     pub fn parser(dir: &Path, k: u32, rules: Rules) -> io::Result<StepStreams> {
+        StepStreams::stderr_only(dir, &format!("parser-{k}.err.raw"), rules)
+    }
+
+    /// Streams whose stdout is held in memory only and whose stderr goes, redacted, to
+    /// `dir/<name>` (parser scripts, D45; choices commands, D36).
+    pub fn stderr_only(dir: &Path, name: &str, rules: Rules) -> io::Result<StepStreams> {
         std::fs::create_dir_all(dir)?;
         Ok(StepStreams {
             dir: dir.to_path_buf(),
             out: None,
-            err: Stored::create(&dir.join(format!("parser-{k}.err.raw")))?,
+            err: Stored::create(&dir.join(name))?,
             index: None,
             rules,
             stdout: Vec::new(),

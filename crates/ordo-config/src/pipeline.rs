@@ -2,7 +2,7 @@
 //! Any error refuses the whole config (D51): exit 10; a forbid match in a pipeline's script is a
 //! policy refusal, exit 11.
 //!
-//! Pipelines run without obligations and choices commands until their P1b tasks land; a pipeline using one of them is refused at load, naming
+//! Pipelines run without obligations until their P1b task lands; a pipeline using one of them is refused at load, naming
 //! the feature.
 
 use std::cell::RefCell;
@@ -42,6 +42,19 @@ pub fn parser_script_text<'a>(
     scripts: &'a BTreeMap<String, String>,
 ) -> &'a str {
     match (&parser.script, &parser.file) {
+        (Some(s), _) => s,
+        (None, Some(f)) => scripts.get(f).map_or("", String::as_str),
+        (None, None) => "",
+    }
+}
+
+/// A choices command's script text: inline, or the file's from the definitions (empty when
+/// neither).
+pub fn choices_script_text<'a>(
+    cmd: &'a ordo_model::pipeline::ChoicesCommand,
+    scripts: &'a BTreeMap<String, String>,
+) -> &'a str {
+    match (&cmd.script, &cmd.file) {
         (Some(s), _) => s,
         (None, Some(f)) => scripts.get(f).map_or("", String::as_str),
         (None, None) => "",
@@ -407,7 +420,43 @@ fn template_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
     }
 }
 
-fn input_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
+/// A choices command (D36): a defined executor, exactly one of `file` and `script`, a script
+/// that is not empty, and a valid `timeout`.
+fn choices_command_errors(
+    what: &str,
+    c: &ordo_model::pipeline::ChoicesCommand,
+    config: &ProjectConfig,
+    scripts: &BTreeMap<String, String>,
+    errors: &mut Vec<String>,
+) {
+    let what = format!("{what}: choices.command");
+    if !config.executors.contains_key(&c.executor) {
+        errors.push(format!("{what}: executor {} is not defined", c.executor));
+    }
+    if c.file.is_some() == c.script.is_some() {
+        errors.push(format!("{what}: exactly one of file and script"));
+    }
+    if let Some(f) = &c.file
+        && let Err(e) = check_path(f, true)
+    {
+        errors.push(format!("{what}: file: {e}"));
+    }
+    let text = choices_script_text(c, scripts);
+    if text.trim().is_empty() {
+        errors.push(format!("{what}: the script is empty"));
+    }
+    if text.contains('\0') {
+        errors.push(format!("{what}: the script contains NUL"));
+    }
+    duration(&what, "timeout", Some(&c.timeout), errors);
+}
+
+fn input_errors(
+    pipe: &Pipeline,
+    config: &ProjectConfig,
+    scripts: &BTreeMap<String, String>,
+    errors: &mut Vec<String>,
+) {
     let mut mangled = BTreeMap::new();
     for (name, spec) in &pipe.inputs {
         let what = format!("inputs.{name}");
@@ -449,7 +498,7 @@ fn input_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
                     errors.push(format!("{what}: choices.glob: {e}"));
                 }
             }
-            (None, Some(_)) => not_yet(&what, "choices commands", errors),
+            (None, Some(c)) => choices_command_errors(&what, c, config, scripts, errors),
             _ => errors.push(format!(
                 "{what}: exactly one of choices.glob and choices.command"
             )),
@@ -524,7 +573,7 @@ pub fn check_pipeline(
         ctx.errors.push("title is empty".into());
     }
     kind_errors(pipe, &mut ctx.errors);
-    input_errors(pipe, &mut ctx.errors);
+    input_errors(pipe, config, scripts, &mut ctx.errors);
     template_errors(pipe, &mut ctx.errors);
     lock_names("locks", &pipe.locks, config, &mut ctx.errors);
     let mut display: Vec<&str> = pipe.locks.iter().map(String::as_str).collect();
@@ -599,6 +648,14 @@ pub fn check_pipeline(
         .map(|(_, s)| s)
         .chain(pipe.finally.iter())
         .filter_map(Step::as_run);
+    for (name, spec) in &pipe.inputs {
+        let Some(c) = spec.choices.as_ref().and_then(|c| c.command.as_ref()) else {
+            continue;
+        };
+        for hit in forbid_hits(config, choices_script_text(c, scripts)) {
+            hits.push(format!("inputs.{name} choices.command: {hit}"));
+        }
+    }
     for r in runs {
         for hit in forbid_hits(config, script_text(r, scripts)) {
             hits.push(format!("step {}: {hit}", r.id));

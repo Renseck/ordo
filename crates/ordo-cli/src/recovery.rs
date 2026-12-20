@@ -42,9 +42,12 @@ pub struct Targets {
 /// The run's stored approval document, after its sha256 matched the `approved` event (D47,
 /// D85); an error says why it may not be used.
 pub fn stored_document(store: &ProjectStore, run: &str, events: &[Event]) -> Result<Value, String> {
+    // The run's approval, or before it the latest choices-command approval (D36): each stored
+    // its document as approval.json.
     let approved = events
         .iter()
-        .find(|e| e.ev == "approved")
+        .rev()
+        .find(|e| e.ev == "approved" || e.ev == crate::choices::APPROVED)
         .and_then(|e| e.str_field("sha256"))
         .ok_or("no approved event")?;
     let bytes = store
@@ -69,7 +72,7 @@ pub fn from_document(doc: &Value) -> Result<Targets, String> {
     let table = |v: &Value| -> Result<Executor, String> {
         serde_json::from_value(v.clone()).map_err(|_| "an executor table does not parse".into())
     };
-    if doc["kind"] == "block" {
+    if doc["kind"] == "block" || doc["kind"] == "choices" {
         let name = doc["executor"]["name"].as_str().ok_or("no executor name")?;
         t.executors
             .insert(name.to_owned(), table(&doc["executor"]["table"])?);

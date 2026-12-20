@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ordo_config::inputs::{EMPTY_SET, check_given, collect_pairs, discover, validate};
 use ordo_model::pipeline::{InputType, InputValue, Pipeline};
 
+use crate::choices::{FormEnd, PreRun};
 use crate::ctx::{self, Project, Source};
 use crate::driver::{
     Prepared, created_fields, execute, internal, prepare, print_gates, redact_rules,
@@ -145,6 +146,8 @@ pub fn start(flag: Option<&std::path::Path>, id: &str, pairs: &[String]) -> CmdR
     let given = collect_pairs(&loaded.pipeline, pairs).map_err(invalid)?;
     let tree = ctx::definitions_tree(&s.project)?;
     let choices = discover(&loaded.pipeline, tree.as_ref()).map_err(invalid)?;
+    let pending = ordo_config::inputs::pending_commands(&loaded.pipeline, &given);
+    let fixed: BTreeSet<String> = pending.keys().cloned().collect();
     let given =
         check_given(&loaded.pipeline, &given, &choices).map_err(|e| invalid(e.join("; ")))?;
     ordo_exec::ignore_interrupts(true);
@@ -152,7 +155,8 @@ pub fn start(flag: Option<&std::path::Path>, id: &str, pairs: &[String]) -> CmdR
         &mut s.op(),
         id,
         given,
-        BTreeSet::new(),
+        &pending,
+        fixed,
         &choices,
         Origin::Start,
     );
@@ -181,10 +185,44 @@ impl Session {
     }
 }
 
+/// How a run that has not run a step ends: the run created at take when the pipeline has a
+/// choices command (D36), or a new run.
+struct Ends<'a> {
+    store: &'a ProjectStore,
+    config: &'a ProjectConfig,
+    sub: Option<String>,
+    pre: Option<PreRun>,
+}
+
+impl Ends<'_> {
+    fn end(&self, created: Value, state: RunState, reason: &str) -> Result<String, Fail> {
+        let Some(pre) = &self.pre else {
+            return refuse(
+                self.store,
+                self.config,
+                self.sub.as_deref(),
+                created,
+                state,
+                reason,
+            );
+        };
+        pre.end(
+            self.store,
+            &self.config.id,
+            self.sub.as_deref(),
+            state,
+            reason,
+        )?;
+        Ok(pre.run_id.clone())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn start_with(
     s: &mut Op,
     id: &str,
     given: BTreeMap<String, String>,
+    pending: &BTreeMap<String, InputValue>,
     fixed: BTreeSet<String>,
     choices: &BTreeMap<String, Vec<String>>,
     origin: Origin,
@@ -198,17 +236,63 @@ fn start_with(
     };
     let created = json!({ "submission": sub, "kind": "pipeline", "pipeline": id });
     let pipeline = &project.defs.pipelines[id].pipeline;
-    let Some(inputs) = ask_inputs(pipeline, given, choices, term) else {
-        let run = refuse(
-            store,
-            config,
-            sub.as_deref(),
-            created,
-            RunState::Rejected,
-            "declined",
-        )?;
-        println!("declined: {run}");
-        return Ok(Exit::Rejected);
+    let mut ends = Ends {
+        store,
+        config,
+        sub: sub.clone(),
+        pre: None,
+    };
+    // D33: a choices command runs only from definitions that passed the policy.
+    if let Some(fail) = crate::choices::needs_ref(project, pipeline) {
+        let reason = crate::choices::POLICY_DEFINITIONS;
+        let run = ends.end(created, RunState::Rejected, reason)?;
+        return Err(Fail::new(
+            fail.exit,
+            format!("{id} ({run}): {reason}: {}", fail.message),
+        ));
+    }
+    // D36: the run exists from the take, so the commands' results are recorded in it.
+    let commands = pipeline
+        .inputs
+        .keys()
+        .any(|n| ordo_config::inputs::is_command(pipeline, n));
+    if commands {
+        ends.pre = Some(PreRun::create(store, created.clone())?);
+    }
+    let mut form = Form {
+        project,
+        store,
+        pipeline,
+        pending,
+        choices,
+        checks: &mut *s.checks,
+    };
+    let inputs = match form.ask(given, ends.pre.as_mut(), term) {
+        Ok(inputs) => inputs,
+        Err(FormEnd::Declined) => {
+            let run = ends.end(created, RunState::Rejected, "declined")?;
+            println!("declined: {run}");
+            return Ok(Exit::Rejected);
+        }
+        Err(FormEnd::Invalid(message)) => {
+            let run = ends.end(created, RunState::Rejected, runs::INVALID)?;
+            return Err(Fail::new(
+                Exit::Invalid,
+                format!("{id} ({run}): {}: {message}", runs::INVALID),
+            ));
+        }
+        Err(FormEnd::Refused {
+            state,
+            reason,
+            exit,
+            message,
+        }) => {
+            let run = ends.end(created, state, &reason)?;
+            return Err(Fail::new(
+                exit,
+                format!("{id} ({run}): {reason}: {message}"),
+            ));
+        }
     };
     let tty = pipeline
         .stages
@@ -218,44 +302,33 @@ fn start_with(
         .filter_map(|st| st.as_run())
         .any(|r| r.tty);
     if let Some(message) = tty_refusal(tty, s.outer) {
-        let run = refuse(
-            store,
-            config,
-            sub.as_deref(),
-            created,
-            RunState::Rejected,
-            runs::NO_OUTER_JOB,
-        )?;
+        let run = ends.end(created, RunState::Rejected, runs::NO_OUTER_JOB)?;
         return Err(Fail::new(
             Exit::State,
             format!("{id} ({run}): {}: {message}", runs::NO_OUTER_JOB),
         ));
     }
     if let Err(fail) = redact_rules(config) {
-        let run = refuse(
-            store,
-            config,
-            sub.as_deref(),
-            created,
-            RunState::Rejected,
-            runs::INVALID,
-        )?;
+        let run = ends.end(created, RunState::Rejected, runs::INVALID)?;
         return Err(Fail::new(
             fail.exit,
             format!("{id} ({run}): {}", fail.message),
         ));
     }
-    let prepared = match pipeline::prepare(project, store, id, inputs, fixed, origin, s.checks) {
+    let prepared = pipeline::prepare(
+        project,
+        store,
+        id,
+        inputs,
+        fixed,
+        origin,
+        s.checks,
+        ends.pre.clone(),
+    );
+    let prepared = match prepared {
         Ok(p) => p,
         Err(r) => {
-            let run = refuse(
-                store,
-                config,
-                sub.as_deref(),
-                created,
-                RunState::Rejected,
-                &r.reason,
-            )?;
+            let run = ends.end(created, RunState::Rejected, &r.reason)?;
             return Err(Fail::new(
                 r.exit,
                 format!("{id} ({run}): {}: {}", r.reason, r.message),
@@ -264,12 +337,8 @@ fn start_with(
     };
     pipeline::show(&prepared, project);
     if !ask_hash(term, &prepared.doc_sha256) {
-        let created = prun::created_fields(&prepared);
-        let run = refuse(
-            store,
-            config,
-            sub.as_deref(),
-            created,
+        let run = ends.end(
+            prun::created_fields(&prepared),
             RunState::Rejected,
             "declined",
         )?;
@@ -295,23 +364,63 @@ pub fn ask_hash(term: &mut Term, sha: &str) -> bool {
 
 /// The input form (D35): asks for each input not given, in name order, until the value is
 /// valid; `None` when the human quits (empty line at a choice, Ctrl-C or end of input).
-fn ask_inputs(
-    pipeline: &Pipeline,
-    mut values: BTreeMap<String, String>,
-    choices: &BTreeMap<String, Vec<String>>,
-    term: &mut Term,
-) -> Option<BTreeMap<String, String>> {
-    let missing: Vec<String> = ordo_config::inputs::missing(pipeline, &values)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    for name in missing {
-        let spec = pipeline.inputs.get(&name)?;
-        let known = choices.get(&name).map(Vec::as_slice);
-        let value = ask_input(&name, spec, known, term)?;
-        values.insert(name, value);
+/// The input form (D35, D36): what it needs of the session and the request.
+struct Form<'a> {
+    project: &'a Project,
+    store: &'a ProjectStore,
+    pipeline: &'a Pipeline,
+    pending: &'a BTreeMap<String, InputValue>,
+    choices: &'a BTreeMap<String, Vec<String>>,
+    checks: &'a mut Checks,
+}
+
+impl Form<'_> {
+    /// Asks for each input not given, in name order, until the value is valid. A choices
+    /// command runs first, after its own `y`; a value the agent gave for it is checked against
+    /// its output (D35).
+    fn ask(
+        &mut self,
+        mut values: BTreeMap<String, String>,
+        mut pre: Option<&mut PreRun>,
+        term: &mut Term,
+    ) -> Result<BTreeMap<String, String>, FormEnd> {
+        for (name, spec) in &self.pipeline.inputs {
+            if values.contains_key(name) {
+                continue;
+            }
+            let command = spec.choices.as_ref().and_then(|c| c.command.as_ref());
+            let known: Option<Vec<String>> = match (command, pre.as_deref_mut()) {
+                (Some(cmd), Some(p)) => {
+                    let found = crate::choices::run(
+                        self.project,
+                        self.store,
+                        p,
+                        name,
+                        cmd,
+                        term,
+                        self.checks,
+                    )?;
+                    let found = ordo_config::inputs::checked_choices(name, spec, found)
+                        .map_err(FormEnd::Invalid)?;
+                    Some(found)
+                }
+                (Some(_), None) => {
+                    return Err(FormEnd::Invalid(format!(
+                        "inputs.{name}: no run for its choices command"
+                    )));
+                }
+                (None, _) => self.choices.get(name).cloned(),
+            };
+            let value = match self.pending.get(name) {
+                Some(given) => {
+                    validate(name, spec, given, known.as_deref()).map_err(FormEnd::Invalid)?
+                }
+                None => ask_input(name, spec, known.as_deref(), term).ok_or(FormEnd::Declined)?,
+            };
+            values.insert(name.clone(), value);
+        }
+        Ok(values)
     }
-    Some(values)
 }
 
 fn ask_input(
@@ -382,9 +491,10 @@ fn take_start(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
             let choices = discover(&loaded.pipeline, tree.as_ref())?;
             let given =
                 check_given(&loaded.pipeline, &r.inputs, &choices).map_err(|e| e.join("; "))?;
-            Ok((r, choices, given))
+            let pending = ordo_config::inputs::pending_commands(&loaded.pipeline, &r.inputs);
+            Ok((r, choices, given, pending))
         });
-    let (request, choices, given) = match checked {
+    let (request, choices, given, pending) = match checked {
         Ok(c) => c,
         Err(message) => {
             let created =
@@ -403,14 +513,22 @@ fn take_start(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
             ));
         }
     };
-    let fixed = given.keys().cloned().collect();
+    let fixed = given.keys().chain(pending.keys()).cloned().collect();
     let origin = Origin::Request {
         sub: sub.to_owned(),
         sha256,
         context: request.context.clone(),
         submitted_by: request.submitted_by.clone(),
     };
-    start_with(s, &request.pipeline, given, fixed, &choices, origin)
+    start_with(
+        s,
+        &request.pipeline,
+        given,
+        &pending,
+        fixed,
+        &choices,
+        origin,
+    )
 }
 
 fn choose(
