@@ -192,7 +192,9 @@ pub fn prepare(
     })
 }
 
-struct StepControl<'a> {
+/// What a running step or choices command asks the human: a cancel (and, for a step, shows its
+/// output).
+pub(crate) struct StepControl<'a> {
     human: &'a mut dyn Human,
     run: &'a str,
     echo: bool,
@@ -201,7 +203,7 @@ struct StepControl<'a> {
 }
 
 impl<'a> StepControl<'a> {
-    fn new(human: &'a mut dyn Human, run: &'a str, echo: bool) -> StepControl<'a> {
+    pub(crate) fn new(human: &'a mut dyn Human, run: &'a str, echo: bool) -> StepControl<'a> {
         StepControl {
             human,
             run,
