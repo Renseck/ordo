@@ -254,3 +254,41 @@ fn release_refuses_when_a_raw_file_no_longer_matches_d54() {
     let text = std::fs::read_to_string(dir.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
     assert!(text.contains("\"release\": null"), "{text}");
 }
+
+/// The bytes the console's Agent view shows for `run` (D101).
+fn agent_view(f: &Fixture, run: &str) -> String {
+    let store = ordo_store::ProjectStore::new(f.project_state());
+    let mut seen = ordo_store::view::seen(&store, run).unwrap_or_else(|e| panic!("{}", e.message));
+    seen.rehash(&store, run);
+    ordo_store::view::show_json(run, &seen).to_string()
+}
+
+#[test]
+fn show_json_and_the_agent_view_are_the_same_bytes_in_every_release_state_d101() {
+    let f = Fixture::new("agentview");
+    let (_, run, dir) = approved_run(&f);
+    let same = |state: &str, released: bool, mismatch: bool| {
+        let shown = out(&f.run(&["show", &run, "--json"], ""));
+        assert_eq!(shown, format!("{}\n", agent_view(&f, &run)), "{state}");
+        let v: serde_json::Value = serde_json::from_str(&shown).unwrap_or_default();
+        assert_eq!(v["released"], released, "{state}");
+        assert_eq!(v["release_mismatch"] == true, mismatch, "{state}");
+        assert_eq!(shown.contains("\"shown-2\""), released, "{state}: {shown}");
+    };
+    same("unreleased", false, false);
+    release(&f, &run);
+    same("released", true, false);
+    let raw = dir.join("steps").join("1").join("out.raw");
+    let bytes = std::fs::read(&raw).unwrap_or_default();
+    std::fs::write(&raw, "changed\n").unwrap_or_else(|e| panic!("{e}"));
+    same("raw file changed", false, true);
+    std::fs::write(&raw, bytes).unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.join("record.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(
+        &path,
+        text.replace("\"actual\": \"7\"", "\"actual\": \"9\""),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    same("record changed", false, true);
+}

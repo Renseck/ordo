@@ -23,7 +23,7 @@ use crate::term::Term;
 use crate::trees::Trees;
 
 /// The event in the interrupted run that names its recovery run: it is offered once (D91).
-pub const RECOVERED_BY: &str = "recovered-by";
+pub const RECOVERED_BY: &str = ordo_store::view::RECOVERED_BY;
 
 /// The interrupted runs to offer: pipeline runs ended `interrupted` by crash recovery, not
 /// offered before.
@@ -405,14 +405,4 @@ pub fn mark_recovered(store: &ProjectStore, p: &PPrepared) -> Result<(), Fail> {
             &event(RECOVERED_BY, Instant::now(), json!({ "run": p.run_id })),
         )
         .map_err(crate::driver::internal("journal"))
-}
-
-/// The recovery run that names `run` in its journal, for `status` (D91 `recovered_by`).
-pub fn recovered_by(events: &[Event]) -> Option<String> {
-    events
-        .iter()
-        .rev()
-        .find(|e| e.ev == RECOVERED_BY)
-        .and_then(|e| e.str_field("run"))
-        .map(str::to_owned)
 }

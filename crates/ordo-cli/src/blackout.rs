@@ -14,7 +14,7 @@ use crate::runs::now;
 use crate::term::{Line, Term};
 
 /// The journal event that ends a blackout wait (the window ended, or an override).
-pub const CLEARED: &str = "blackout-cleared";
+pub const CLEARED: &str = ordo_store::view::BLACKOUT_CLEARED;
 
 /// The tz database the record states (D94).
 pub fn tzdb() -> TzdbRecord {

@@ -9,7 +9,6 @@ mod choices;
 mod ctx;
 mod driver;
 mod echeck;
-mod exit;
 mod out;
 mod pipeline;
 mod prun;
@@ -26,6 +25,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+pub(crate) use ordo_store::exit;
 
 use exit::{CmdResult, Exit, Fail};
 

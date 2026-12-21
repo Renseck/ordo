@@ -10,56 +10,9 @@ use ordo_model::record::{
 use ordo_store::{Event, ProjectStore};
 use serde_json::Value;
 
-use crate::exit::Exit;
-
-/// The hash a release covers: sha256 over the record serialised as `release` writes it
-/// (`serde_json::to_vec_pretty`) with `release` set to null (spec 12.3).
-pub fn release_hash(record: &RunRecord) -> Result<String, serde_json::Error> {
-    let mut bare = record.clone();
-    bare.release = None;
-    let bytes = serde_json::to_vec_pretty(&bare)?;
-    Ok(ordo_exec::process::sha256_hex(&bytes))
-}
-
-/// D54: re-hashes every raw file the record has a sha256 for (`out.raw`, `err.raw` of main and
-/// finally steps) and names each that no longer matches, as `step <n> <stream>`.
-pub fn raw_mismatches(record: &RunRecord, run_dir: &std::path::Path) -> Vec<String> {
-    let mut bad = Vec::new();
-    for s in record.steps.iter().chain(&record.finally) {
-        let dir = run_dir.join("steps").join(s.n.to_string());
-        // D45, D54: a parser script's stored stderr is re-hashed like the step's streams.
-        for (i, p) in s.parsers.iter().enumerate() {
-            let Some(summary) = &p.stderr else { continue };
-            let k = i + 1;
-            let bytes = std::fs::read(dir.join(format!("parser-{k}.err.raw"))).unwrap_or_default();
-            if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
-                bad.push(format!("step {} parser {k} stderr", s.n));
-            }
-        }
-        let Some(output) = &s.output else {
-            continue;
-        };
-        for (stream, summary) in [("out", &output.out), ("err", &output.err)] {
-            if summary.sha256.is_empty() {
-                continue;
-            }
-            let bytes = std::fs::read(dir.join(format!("{stream}.raw"))).unwrap_or_default();
-            if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
-                bad.push(format!("step {} {stream}", s.n));
-            }
-        }
-    }
-    // D36, D54: a choices command's stored stderr too.
-    for c in &record.choices {
-        let Some(summary) = &c.stderr else { continue };
-        let path = run_dir.join("choices").join(&c.input).join("err.raw");
-        let bytes = std::fs::read(path).unwrap_or_default();
-        if ordo_exec::process::sha256_hex(&bytes) != summary.sha256 {
-            bad.push(format!("choices {} stderr", c.input));
-        }
-    }
-    bad
-}
+pub use ordo_store::view::{
+    INVALID, NO_OUTER_JOB, POLICY_PREFIX, ended, exit_for, raw_mismatches, release_hash, state_name,
+};
 
 /// A sensitive artifact that is not known to be deleted (spec 11.8, D85).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,29 +142,6 @@ pub fn all_leftovers(store: &ProjectStore) -> AllLeftovers {
     out
 }
 
-/// What a record's release says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleaseCheck {
-    /// Not released: no `release` in the record.
-    Absent,
-    /// Released, and the record still hashes to `release.sha256`.
-    Verified,
-    /// `release` is present but the record no longer hashes to its sha256: read as unreleased.
-    Mismatch,
-}
-
-/// Checks a record's release. Only the record decides; a journal `released` event alone never
-/// releases anything.
-pub fn check_release(record: &RunRecord) -> ReleaseCheck {
-    let Some(release) = &record.release else {
-        return ReleaseCheck::Absent;
-    };
-    match release_hash(record) {
-        Ok(hash) if hash == release.sha256 => ReleaseCheck::Verified,
-        _ => ReleaseCheck::Mismatch,
-    }
-}
-
 /// The record format this binary writes.
 pub const RECORD_SCHEMA: u32 = 1;
 
@@ -228,48 +158,6 @@ pub fn event(ev: &str, start: Instant, fields: Value) -> Event {
         ev: ev.into(),
         fields: fields.as_object().cloned().unwrap_or_default(),
     }
-}
-
-/// A run state's wire name.
-pub fn state_name(state: RunState) -> String {
-    serde_json::to_value(state)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
-/// The run reason of a block the policy refused when it was taken (dirty, forbid, filter):
-/// `policy-<kind>`; such a run ends rejected and exits 11 (spec 13.3).
-pub const POLICY_PREFIX: &str = "policy-";
-
-/// The run reason of a tty block refused because the operator client is not in its own job
-/// (D27): rejected, exit 13.
-pub const NO_OUTER_JOB: &str = "no-outer-job";
-
-/// The run reason of a block that was invalid when taken: rejected, exit 10.
-pub const INVALID: &str = "invalid";
-
-/// The exit code of a terminal run (spec 13.3), from its state, its step outcome and its reason.
-pub fn exit_for(state: RunState, outcome: Option<&str>, reason: Option<&str>) -> Exit {
-    let unknown = matches!(outcome, Some("unknown_on_target" | "interrupted"));
-    let policy = reason.is_some_and(|r| r.starts_with(POLICY_PREFIX));
-    match state {
-        _ if unknown => Exit::Interrupted,
-        RunState::Succeeded => Exit::Ok,
-        RunState::Failed => Exit::Failed,
-        RunState::Cancelled => Exit::Cancelled,
-        RunState::Interrupted => Exit::Interrupted,
-        RunState::Rejected if policy => Exit::Policy,
-        RunState::Rejected if reason == Some(INVALID) => Exit::Invalid,
-        RunState::Rejected if reason == Some(NO_OUTER_JOB) => Exit::State,
-        RunState::Rejected | RunState::Withdrawn => Exit::Rejected,
-        _ => Exit::Internal,
-    }
-}
-
-/// The `ended` event of a journal, if the run ended.
-pub fn ended(events: &[Event]) -> Option<&Event> {
-    events.iter().rev().find(|e| e.ev == "ended")
 }
 
 /// The steps started without a `step-ended` event (D91), by number.
@@ -663,40 +551,5 @@ mod tests {
         );
         assert!(crate::recovery::retry_leftovers(&store).is_err());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn terminal_states_map_to_the_documented_codes() {
-        let code = |state, outcome, reason| exit_for(state, outcome, reason);
-        assert_eq!(code(RunState::Succeeded, Some("passed"), None), Exit::Ok);
-        assert_eq!(
-            code(RunState::Failed, Some("failed"), Some("rc")),
-            Exit::Failed
-        );
-        assert_eq!(
-            code(RunState::Failed, Some("unknown_on_target"), None),
-            Exit::Interrupted
-        );
-        assert_eq!(code(RunState::Cancelled, None, None), Exit::Cancelled);
-        assert_eq!(code(RunState::Interrupted, None, None), Exit::Interrupted);
-        assert_eq!(
-            code(RunState::Rejected, None, Some("declined")),
-            Exit::Rejected
-        );
-        assert_eq!(
-            code(RunState::Rejected, None, Some("policy-forbid")),
-            Exit::Policy
-        );
-        assert_eq!(
-            code(RunState::Rejected, None, Some("policy-dirty")),
-            Exit::Policy
-        );
-        assert_eq!(code(RunState::Rejected, None, Some(INVALID)), Exit::Invalid);
-        assert_eq!(
-            code(RunState::Rejected, None, Some(NO_OUTER_JOB)),
-            Exit::State
-        );
-        assert_eq!(code(RunState::Withdrawn, None, None), Exit::Rejected);
-        assert_eq!(state_name(RunState::WaitingHuman), "waiting_human");
     }
 }
