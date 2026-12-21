@@ -137,7 +137,7 @@ Rejected:
 
 ## D9 Dependencies
 
-One line each; no other dependency without a new line here. (amended by D96)
+One line each; no other dependency without a new line here. (amended by D96, D116)
 
 - clap: CLI parsing, derive; `after_help` carries the agent mode.
 - serde, serde_json: the type model and JSON I/O.
@@ -478,7 +478,7 @@ Rejected:
 - A plain `y/N` at approve steps: no binding between what was shown and what was approved.
 - A new run state for a decline after steps ran: `rejected` with an explicit note keeps the state set closed.
 
-## D30 Trees are re-checked before every run step
+## D30 Trees are re-checked before every run step (amended by D123)
 
 Decision: HEAD and dirty status of every involved execution tree are re-checked before every run step (and before
 each finally step, D46), not only before the first. A change fails the run with reason `tree-changed`. (S11.1)
@@ -564,7 +564,7 @@ Rejected:
 - Letting the human edit agent-given inputs: the request the agent made would no longer be the one approved.
 - Defaults: implicit values.
 
-## D36 Running `choices.command` (amended by D98)
+## D36 Running `choices.command` (amended by D98, D124)
 
 Decision: the input form shows the executor and the script and asks `run choices command for <input>? [y/N]`; the
 answer is recorded as approval `choices:<input>`. Preamble: helpers, `init`, `ORDO_RUN_ID`; no inputs and no gates.
@@ -693,7 +693,7 @@ Rationale: the step's own hand-off name would collide, and the spec named no pla
 
 Rejected: none considered.
 
-## D46 Finally details
+## D46 Finally details (amended by D123)
 
 Decision: finally steps run in declared order; every `always` step runs even after an earlier finally step failed.
 There are no waiver stops in finally steps; failures are recorded. Finally steps run only if at least one run step was
@@ -1001,7 +1001,7 @@ Rejected:
 
 - Failing the step before spawn: later than necessary, and needs a new engine cause.
 
-## D70 `wait` reports an offered finally step
+## D70 `wait` reports an offered finally step (amended by D104)
 
 Decision: while the operator client asks about an offered finally step, `wait`'s `next` is `finally <step>`. (S13.4)
 
@@ -1201,7 +1201,7 @@ Rejected:
 - Allowing another executor whose `console_root` equals the producer's: two config strings naming one directory is
   inference ordo otherwise avoids.
 
-## D84 The run's artifact directory
+## D84 The run's artifact directory (amended by D120)
 
 Decision: ordo creates `<console_root>/<run-id>/` with `create_dir`, not `create_dir_all`, after approval and before
 the first step. `console_root` must exist and must not be a symlink; if `<run-id>` already exists, the run fails
@@ -1217,7 +1217,7 @@ Rejected:
 
 - Checking only below `<run-id>`: the directory itself can be the link.
 
-## D85 Deleted, already absent, and leftover sensitive artifacts
+## D85 Deleted, already absent, and leftover sensitive artifacts (amended by D112)
 
 Decision: a sensitive file already absent at deletion is `deleted: true` with detail `already-absent`. Every
 operator-client start retries every `deleted: false` file first, before anything else, and journals an
@@ -1257,7 +1257,7 @@ Rejected:
 
 - No artifacts in finally steps at all: a clean-up step that needs the plan file's path would have to guess it.
 
-## D87 Freshness of the executor check
+## D87 Freshness of the executor check (amended by D111)
 
 Decision: a check result is keyed by the sha256 of the executor snapshot it ran for. When a run is taken and its
 snapshot has no result for that key (the definitions moved since the operator client started), the check runs then,
@@ -1272,7 +1272,7 @@ Rejected:
 
 - One result per executor name for the client's lifetime: a run could show a result for an argv it does not carry.
 
-## D88 Where blackout windows apply
+## D88 Where blackout windows apply (amended by D123)
 
 Decision: blackout is checked before every run step, finally steps and blocks included. A `choices.command` is
 checked against its executor's locks: inside a window the input form stops and offers an override with a note,
@@ -1451,3 +1451,409 @@ Rejected:
 
 - A built-in default timeout: an implicit default (priorities).
 - Reusing `check_timeout`: a different command with a different cost.
+
+## D100 The operator flows in a library, behind a typed Human interface
+
+Decision: a new crate `ordo-operator` holds every operator flow that is in `ordo-cli` at `671925c` (take, approval
+documents, input form, choices commands, blackout waits, waivers, approve steps, finally offers, crash recovery and
+recovery offers, executor checks, release, dismiss, prune) and the cancel requests (D107). It talks to the human only
+through a typed `Human` interface (run approval by hash, approve step, y/N, required note, input value or choice, the
+passthrough cancel question) and writes through an output sink, never `println!`. Each question's acceptance rule is
+code in `ordo-operator`, once; line mode (`Term` in `ordo-cli`) and the console supply text and keys only. Line mode
+stays byte-identical: insta transcript snapshots of `approve`, `start`, `release`, `dismiss` and `prune`, taken
+through the existing PTY harness before the move, pass unchanged after it. Each line-mode change of P2 (D107, D110,
+D120, D122, D123, D124, the holder names of D103) is a commit of its own that names the snapshots it changes. (S3,
+S17)
+
+Rationale: the console must use the same paths and gates as line mode; at `671925c` those paths call `Term::ask` and
+`println!` directly in the binary crate, which no other crate can use.
+
+Rejected:
+
+- The console calling into `ordo-cli`: the binary would be a library for one consumer, and `ordo-cli` needs
+  `ordo-tui` for `ordo console` (a cycle).
+- A second implementation of the flows in the console: two copies of every gate.
+
+## D101 One withholding and observation module
+
+Decision: the record withholding (`visible`, `withhold_step`), the run observation (`Seen`, `seen`, `rehash`,
+`observe`), `declined_note`, `failed_gates` and `exit_for` move from `ordo-cli` to `ordo-store::view`. `show`, `log`,
+`wait`, `status`, the console's Agent view and the "agent sees" and exit columns of 3 Runs all call it. A test asserts
+that `show --json` and the Agent view give byte-identical JSON for released, unreleased and mismatched fixture
+records. (S12.4, S13.4, S17)
+
+Rationale: hard rule 4 depends on one implementation of what the agent may see.
+
+Rejected:
+
+- A copy of the rules in the console: copies drift.
+
+## D102 Concurrent runs in the console
+
+Decision: `ordo console` runs several runs at once, each with its own engine instance and its own per-run job or
+process group, on threads. There is one prompt line and one active question at a time; other questions wait in 1 Needs
+you, oldest first. An answer carries the question's id, the run id and the document sha256 it was asked for; switching
+the active question clears what was typed. At most one step owns the terminal. Line mode keeps one run per process.
+(S9.2, S11.2, S17)
+
+Rationale: the console's tabs presume several runs; an answer must never reach a question it was not typed for.
+
+Rejected:
+
+- One run at a time in the console: line mode in a frame.
+- One prompt line per run: an answer typed into the wrong run's line.
+
+## D103 Lock-order admission (closes O15)
+
+Decision: for a run R, P(R) is its pipeline locks and S(R) the union of its steps' step and executor locks, finally
+steps included, minus P(R) (as `own_locks`, `crates/ordo-store/src/locks.rs:121-134`), all rendered at prepare (D69).
+An active run is a run that holds its pipeline locks. An edge R → Q means S(R) ∩ P(Q) is not empty. A run takes its
+pipeline locks only when the graph of the active runs and itself is acyclic; otherwise it is `blocked`, reason
+`lock-order`, naming the runs on the cycle, and starts by itself when the graph allows it. The check and the
+acquisition are one atomic operation across the client's run threads; among waiting runs the one approved first is
+tried first. D48 is unchanged. Section 11.2 lists every wait of a run with its kind and the locks it holds, and the
+order inside a step; from that list only pipeline locks are held during a lock wait, so a cycle of lock waits needs
+exactly such edges. Choices commands and executor checks only try their locks
+(`crates/ordo-cli/src/choices.rs:242-246`, `crates/ordo-cli/src/echeck.rs:134-138`). The holder of a busy lock is
+named (O13). (S11.2)
+
+Rationale: only pipeline locks are held while a run waits for a lock (step and executor locks are all-or-nothing and
+released after each step; blocks have no pipeline locks), and every run's lock names are known at approval, so the
+rule is exact and deterministic.
+
+Rejected:
+
+- S(R) with the run's own pipeline locks in it: a lock already held is never waited for, so its edge refuses runs
+  that cannot deadlock.
+- Taking every lock at run start: holds step locks across approval waits and changes D48.
+- Detecting a deadlock at run time: it still happens and costs a cancel, possibly mid-run.
+
+## D104 A background tty step waits unspawned for the terminal (amends D70)
+
+Decision: in the console, a tty step of a run that does not own the terminal is not spawned until the human gives it
+the terminal (`f`). The run is `waiting_human` and `wait --json` reports `next: "terminal <step>"`. The terminal wait
+comes after the step's locks, its blackout check and its tree re-check, right before the spawn (section 11.2), so the
+terminal is held only while the step's process runs; the blackout check and the tree re-check are repeated once it is
+granted (D123). (S9.2, S11.2, S13.4)
+
+Rationale: a tty step spawned without the human's terminal would sit at its prompt while its timeout runs.
+
+Rejected:
+
+- Spawning it in the background: an unseen password prompt and a timeout nobody watches.
+- The terminal wait before the step's locks: the run would then wait for locks while holding the terminal, and a
+  run waiting for the terminal can hold a pipeline lock that the terminal's holder waits for: a cycle through the
+  terminal.
+
+## D105 Leaving an approval view that holds a take
+
+Decision: Esc, `q` and Ctrl-C in an approval view that holds a take ask `leave without approving? the run ends
+rejected, declined [y/N]`; `y` declines (`rejected`, `declined`), anything else stays in the view. (S11.5, S17)
+
+Rationale: a take is final (D23); line mode's only ways out of the hash prompt also decline.
+
+Rejected:
+
+- Esc returning to the queue with the take pending: neither run nor answered, and an orphaned take after a crash.
+- Esc doing nothing: a key with no visible meaning in the one place where the human may want out.
+
+## D106 Project switch in the console; the state dir at the next start
+
+Decision: 9 Settings switches the project in process. The switch is refused like a close (S11.5). A switch to another
+root of the same project id (a declared clone) keeps the `console.lock` it has, which is the same one, and runs the
+rest of the switch. Otherwise the console takes the new project's `console.lock` first and releases the old one only
+then, drops every per-project cache, and runs the new project's start sequence (crash recovery with sensitive deletion
+first, leftover retries, executor checks, recovery offers). The state dir never changes in a running console: a
+changed `state_dir` applies at the next start. The known-projects list comes from the state dir's
+`projects/*/project.json` roots only; there is no list of recent projects. Whether another project's console runs is
+read with `console_lock_free`, once when 9 Settings opens and on an explicit refresh, never in a loop (D122). (S11.5,
+S17)
+
+Rationale: releasing first can leave the console without a project; a state dir switched at run time would be a fourth
+resolution source next to D5's three, and moves the console between lock domains.
+
+Rejected:
+
+- The Restart Manager (Windows) or `/proc/locks` (Linux) as a probe that takes no lock (V45): the Restart Manager made
+  a concurrent open of the file fail with os error 32 and lists every process that has the file open, not the holder.
+- No switch at all: a restart for a common action.
+- A state-dir switch in process: a resolution source D5 does not have.
+- Recent projects in a config file: a write nobody asked for.
+
+## D107 Cancel from outside the operator client
+
+Decision: `ordo cancel <id> [--timeout <dur>]` asks its own `cancel the run <id>? [y/N]` and writes a request,
+`projects/<project-id>/cancel/<id>.json`, atomically. Both operator clients poll for requests. A request is read with
+a size bound, unknown fields refused, `id` checked with `is_id` and against the file name, every field rendered
+through D110. A valid request for a run the client runs is journaled (`cancel-requested`), removed, and then does
+exactly what the client's own cancel does at that point, without a y/N; section 11.5 derives each point from line
+mode's code (a request at the run-approval hash prompt declines, exit 5, as Ctrl-C there does). A request is never
+applied at a finally offer: the journal event says so, `ordo cancel` prints it and keeps waiting. A second request for
+the same run does nothing new. At start a client removes and journals every request for a run it does not run. The
+record states `cancel.source` (`console` or `request`) and, for a request, the requester's labels (`by`, `pid`, `tty`)
+as unverified. `ordo cancel` exits 14 in an agent context, 13 in WSL with a non-local state dir, 4 when `console.lock`
+is free, 12 for an unknown id, 6 on `--timeout`, else with the run's code once it ended. (S3, S11.5, S13.1, S13.4)
+
+Rationale: a run must be cancellable from outside the terminal that runs it; only the client that runs it holds its
+processes and its engine, so only it can make the record, the finally phase and the exit code come out as for its own
+cancel (D46, D66, D95).
+
+Rejected:
+
+- The CLI killing the process tree: the client sees an rc, not a cancel, so the record says `failed`, D46 and D95 do
+  not apply, and a remote step does not become `unknown_on_target`; per-run jobs are unnamed.
+- A local listener: D3's reasons hold; the journal is the acknowledgement, and a peer's identity is the same OS user.
+- A request, then a direct kill when the client does not act: a hidden second behaviour.
+- A console-only key: no cancel when the console's terminal is out of reach.
+
+## D108 console.toml for the console's view defaults
+
+Decision: the console's view defaults live in `console.toml` next to `config.toml`, with its own type
+(`deny_unknown_fields`, `schema = 1`). It holds view keys only (`log_stream`, `log_mode`, `log_follow`, `log_tail`,
+`runs_state`, `runs_limit`, `time`, `colour`, `glyphs`, `agent_view`); none changes a gate or behaviour. It is written
+only by `S` in 9 Settings, after a diff and a y/N, atomically. An invalid `console.toml` refuses the console at start
+as an invalid user config refuses every command (`crates/ordo-cli/src/ctx.rs:308-316`: unreadable exit 13, invalid
+exit 10). `time` defaults to `local`: the system zone (jiff's `TimeZone::try_system`) with its numeric UTC offset, UTC
+labelled as such when that fails; records stay UTC. Only the console reads it. `config.toml` and section 5 are
+unchanged. (S17)
+
+Rationale: operators pin different ordo versions through their tool manager; a `[console]` table in `config.toml`
+would make an older pinned binary refuse the whole user config, since it is read with `deny_unknown_fields`.
+
+Rejected:
+
+- A `[console]` table in `config.toml`: breaks older pinned binaries, and the `toml` crate drops the human's comments
+  on a rewrite.
+- No persisted defaults: every console start back at the defaults.
+
+## D109 The too-small screen
+
+Decision: below 100×30 the console shows one screen with the size, the minimum, the number of active runs and of items
+that need the human. Keys are discarded, not buffered, and a half-typed prompt is cleared. Runs go on; passthrough is
+not affected. (S17)
+
+Rationale: nothing may be typed blind into a hash or a note.
+
+Rejected:
+
+- A degraded layout: a second layout for little gain.
+- Keeping keys for later: typed without seeing the question.
+
+## D110 Untrusted text on a terminal
+
+Decision: one function shows untrusted text with every control and invisible character as a visible escape, in both
+operator clients and in the human-readable text of the agent commands, whether or not stdout is a terminal. JSON
+output and `log --raw` stay byte-identical. It covers C0, C1 and DEL (so ESC and every CSI, OSC and DCS sequence),
+U+00AD, U+061C, U+200B-U+200F, U+2028-U+202E, U+2060, U+2066-U+2069, U+FEFF and U+E0000-U+E007F. `\n` is line
+structure, and is shown as `\n` in a one-line field; `\t` is expanded to a multiple of 8 columns; `\r` is always
+shown. Nothing is dropped. Line mode's live echo of a pipe step passes SGR sequences only and shows the rest the same
+way (there `\r\n` is a line end); the filter keeps its state across chunks, per stream, and the style is reset before
+every prompt and when the step ends, when one may be set. Passthrough is the only exception. Every hash is computed
+over the in-memory document. (S9.2)
+
+Rationale: agent-written and step-produced text reached the operator's terminal unescaped: an escape sequence can move
+the cursor, rewrite what the human reads or set the clipboard; a bidi control makes a script read differently from
+what runs; a newline in a title draws a line that looks like ordo's own.
+
+Rejected:
+
+- Escaping only in the console: line mode has the same exposure.
+- Escaping only when stdout is a terminal: a pager or a captured log shows the same text to a human later.
+- The live echo as it is: a step's output can rewrite the prompt that follows it. No colours at all: SGR cannot move
+  the cursor or write outside its text.
+- Stripping instead of showing: the human would not see that the text carried them.
+
+## D111 Running executor checks again (amends D87)
+
+Decision: `c` in 6 Project runs the checks again after `run the check of <executors> again? [y/N]`; it is refused
+while an active run uses the executor. A record keeps the check result its run was approved under; a new result
+applies only to takes after the re-run. (S17)
+
+Rationale: a check executes on the executor (D34), so it needs a human action; a result must not change under a run
+that was approved with another.
+
+Rejected:
+
+- A CLI form (`ordo check`): every operator-client start already runs the checks.
+- Re-running without a question: an execution without a human action.
+
+## D112 Retrying sensitive deletion now (amends D85)
+
+Decision: `x` in 7 Health retries every `deleted: false` file after `retry deleting <n> sensitive files now? [y/N]`,
+through the same code, targets and journal events as the start-up retry (D85). (S17)
+
+Rationale: a leftover would otherwise wait for the next operator-client start.
+
+Rejected:
+
+- A CLI form: any operator-client start retries.
+
+## D113 The foreground in the console
+
+Decision: `f` gives the terminal to a run whose tty step waits for it (D104). The console leaves the alternate screen,
+runs line mode's passthrough code with D24's keys, and returns after the step ends. One step at a time owns the
+terminal. (S9.2, S17)
+
+Rationale: passthrough needs the operator's real terminal; with several runs the human chooses which one gets it.
+
+Rejected:
+
+- An embedded terminal emulator: O8, not v1.
+
+## D114 What the console's panes show
+
+Decision: log panes, approve-step output and the Output tab render the stored bytes, which are redacted before disk;
+the console never shows a pipe step's live unredacted bytes. Passthrough stays unredacted. Line mode keeps its live
+pipe output. (S9.2, S9.4, S17)
+
+Rationale: section 9.4 leaves the screen unredacted only where the step owns it; a pane that re-renders from disk can
+show the redacted form without extra code.
+
+Rejected:
+
+- Panes from the live stream: unredacted secrets in a pane that stays on screen.
+
+## D115 The command palette as the parity index
+
+Decision: the palette's table (command and flag → tab and key, or "agent only: effect shown in ...", or "CLI only")
+lives in `ordo-tui`. `ordo-cli` passes `Cli::command()` (clap) to `ordo-tui` when it starts the console, so the
+palette shows every command's long help without `ordo-tui` depending on `ordo-cli`. Tests in `ordo-cli`: every
+subcommand and argument of `Cli::command()` has a palette entry and every entry a command; `docs/console.md`'s command
+table lists exactly the palette's entries (as `tests/docs.rs` does for `docs/cli.md`); every `record.json` schema path
+has a rendered place or a "JSON tab only" entry; every `doctor --json` and `status --json` field has a place. (S17)
+
+Rationale: a CLI command or field without a console place fails a test; the table needs the tab and key, which clap
+does not know; the dependency runs `ordo-cli` → `ordo-tui` only.
+
+Rejected:
+
+- `Cli` in a crate of its own: a crate for one type, when passing the command in serves the same purpose.
+- Deriving the palette from clap alone: clap does not know the console's places.
+
+## D116 ratatui (amends D9)
+
+Decision: `ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }`, so ratatui uses
+the crossterm 0.29 already in `Cargo.lock`. The feature name resolves (ratatui 0.30.2 with crossterm 0.29.0); the task
+that adds it prints the repository's `cargo tree`. insta (D9, dev) gets its workspace line with the first snapshot
+test. (S3)
+
+Rationale: D9 named ratatui for P2 without a version; one crossterm in the build.
+
+Rejected:
+
+- ratatui's default features: the calendar widget and its `time` dependency, macros and a layout cache the console
+  does not need.
+
+## D117 `ordo schema --write` has no console place
+
+Decision: the console lists `schema --write` as CLI only; 8 Tools shows the schemas as `ordo schema <name>` prints
+them. (S17)
+
+Rationale: it writes `schema/v1` under the current directory, a build step of ordo's own repository; from a console
+started in a consuming repo it would write there (hard rule 2).
+
+Rejected:
+
+- A console form with a path picker: an operator action that is a build step.
+
+## D118 Prompt keys map onto line-mode answers
+
+Decision: each console prompt's keys are defined as line-mode answers: typed text and Enter, `n`, an empty Enter,
+Ctrl-C (interrupt), end of input. Esc is mapped per prompt in section 17.5: at a waiver Esc is an empty note (not
+waived) and Ctrl-C cancels; at a dismissal note and a choices-command override note Esc is an empty note; in an
+approval view that holds a take Esc asks D105's question. (S17)
+
+Rationale: the console's gates are exactly as strong as line mode's only if every key means a line-mode answer.
+
+Rejected:
+
+- Esc as "stop the run" at a waiver: matches neither the empty note (step fails) nor Ctrl-C (run cancelled).
+
+## D119 Queue entries show no withdrawal or take time
+
+Decision: the console shows no time for a withdrawal or a take. (S17)
+
+Rationale: nothing records one (D23: the state is the file name); a file's mtime would be inference.
+
+Rejected:
+
+- The file's mtime, labelled: a filesystem fact shown next to recorded ones.
+
+## D120 `ordo prune` deletes the run's artifact directories (amends D84)
+
+Decision: for each run it offers, `ordo prune` deletes `<console_root>/<run-id>/` of every executor with `[artifacts]`
+in the run's stored `approval.json` (after its sha256 matches the `approved` event), then `runs/<id>/`. The directory
+is walked with `symlink_metadata` per component, `console_root` and `<run-id>` included; a symlink is never descended
+into. Files and symlinks are removed (a symlink with `rm -f --` through `argv_prefix` when the executor has one, D59,
+within D99's timeout), then the directories, bottom-up. Files no step declared go too. Nothing outside `<run-id>` is
+touched. A failure is reported and keeps `runs/<id>/`; the other runs go on, and prune exits 13. A run whose
+`approval.json` does not match is kept. A run without one is pruned unless its record names artifacts. One `delete
+these N runs? [y/N]` over the whole list stays. (S11.8, S12.5, S13.1)
+
+Rationale: D84 and section 11.8 already say prune deletes `<console_root>/<run-id>/`; at `671925c` it removes
+`runs/<id>/` only (`crates/ordo-cli/src/approve.rs:1014-1016`).
+
+Rejected:
+
+- Deleting only declared files: one undeclared file would keep the run for ever.
+- `rm -r` through the prefix, or `remove_dir_all`: neither checks each component for a symlink where D59 needs it.
+- `runs/<id>/` first: a failure would lose the record that says what is left.
+- A question per run: line mode asks once over the list, and the console follows line mode.
+- Targets from the current project config: it may have changed since the run (D85).
+
+## D121 doctor reports executors and definitions
+
+Decision: `ordo doctor [--json]` also reports, per executor, whether its program resolves and whether it can be
+verified (a `check` declared, definitions passing the policy, D33), and the definitions source (ref and commit, or the
+working tree) with the policy result of loading them. doctor runs no check and stays non-mutating; `mode` stays
+`read-write (not probed)`. The console shows its own write probe next to doctor's mode, each labelled. (S13.1, S14.4)
+
+Rationale: section 14.4 lists executors and the definitions source and policy result; at `671925c` doctor reports
+neither.
+
+Rejected:
+
+- doctor running the checks: a check executes (D34).
+- doctor probing writability: doctor changes nothing.
+
+## D122 A busy `console.lock` is retried for 250 ms (amends D4)
+
+Decision: an operator client that finds `console.lock` busy tries again for at most 250 ms before it refuses with exit
+13. (S4.4)
+
+Rationale: `console_lock_free` takes the lock shared for an instant, and `ordo wait` calls it every 500 ms
+(`crates/ordo-cli/src/read.rs:572`), so `crates/ordo-cli/src/approve.rs:63` could refuse when no other operator client
+ran. Measured (V45): 1303 of 40103 exclusive attempts met a looping shared probe on Windows, 43107 of 550067 on Linux.
+
+Rejected:
+
+- A probe that takes no lock: V45's candidates each fail (D106).
+- Waiting without a bound: a second operator client must be refused, not queued.
+
+## D123 Checks are repeated after a human or terminal wait (amends D30, D46, D88)
+
+Decision: after an accepted finally offer, and after the console grants a tty step the terminal, the blackout check
+and the tree re-check run again before the spawn, with the step's locks still held. A blackout window gives the
+terminal back first and waits `blocked`, then the terminal is asked for again. A changed tree fails a main step
+(`tree-changed`) and offers a finally step again. An accepted offer covers the tree state that offer showed: the
+re-check after it compares with that state, so an unchanged tree is not offered twice. (S9.2, S11.2)
+
+Rationale: an offer or a terminal wait can last hours; the checks before it say nothing about the moment of the spawn.
+
+Rejected:
+
+- Checking only after the wait: a window or a changed tree would first be told to the human after the answer.
+- Comparing with the approval after an accepted offer: a tree the human accepted as changed would be offered for ever.
+
+## D124 A running choices command can be cancelled (amends D36)
+
+Decision: in both operator clients Ctrl-C then `y`, or a cancel request (D107), kills the process tree of a running
+choices command. Its result is recorded with reason `cancelled`, and the form ends `rejected`, `declined`, exit 5.
+(S7.5, S11.5)
+
+Rationale: it ran with no cancel at all, so a hanging command held the terminal and the executor's locks until its
+timeout.
+
+Rejected:
+
+- The run ending `cancelled`: nothing was approved yet, and every other way out of the form declines.
