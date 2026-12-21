@@ -3,6 +3,8 @@
 //! the run executes is prepared here, in memory, before the human approves: the step texts are
 //! templates whose only open lines are the nonce and the `::set` values of earlier steps (D28).
 
+use crate::out::{put, say};
+use ordo_exec::visible::field;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -760,14 +762,14 @@ fn step_json(s: &PStep) -> Value {
 /// readable form, ending with the document sha256.
 pub fn show(p: &PPrepared, project: &Project) {
     let rule = "-".repeat(72);
-    println!("{rule}\n{}: {}", p.pipeline.id, p.title);
+    say!("{rule}\n{}: {}", p.pipeline.id, field(&p.title));
     if let Some(r) = &p.recovery {
         show_recovery(r, p);
     }
-    println!("pipeline file: {}", p.path);
+    say!("pipeline file: {}", field(&p.path));
     match &project.source {
-        Source::Ref { name, commit, .. } => println!("definitions: {name} at {commit}"),
-        Source::Worktree => println!("definitions: the working tree (no ref)"),
+        Source::Ref { name, commit, .. } => say!("definitions: {name} at {commit}"),
+        Source::Worktree => say!("definitions: the working tree (no ref)"),
     }
     if let Origin::Request {
         sub,
@@ -776,12 +778,12 @@ pub fn show(p: &PPrepared, project: &Project) {
         ..
     } = &p.origin
     {
-        println!("request: {sub}");
+        say!("request: {sub}");
         if let Some(c) = context {
-            println!("context: {c}");
+            say!("context: {}", field(c));
         }
         if let Some(by) = submitted_by {
-            println!("submitted by: {by}");
+            say!("submitted by: {}", field(by));
         }
     }
     for (name, value) in &p.inputs {
@@ -790,22 +792,25 @@ pub fn show(p: &PPrepared, project: &Project) {
         } else {
             ""
         };
-        println!("input {name} = {value:?}{fixed}");
+        say!("input {name} = {value:?}{fixed}");
     }
     for (name, e) in &p.executors {
         let program = e.program.as_ref().map_or_else(
             || "DOES NOT RESOLVE".to_owned(),
-            |x| x.display().to_string(),
+            |x| field(&x.display().to_string()),
         );
         let x = &e.executor;
-        println!(
+        say!(
             "executor: {name} ({:?}, {:?}, {:?}, {:?} hand-off) program {program}",
-            x.dialect, x.os, x.target, x.handoff
+            x.dialect,
+            x.os,
+            x.target,
+            x.handoff
         );
-        println!("{}", e.check.line(name));
+        say!("{}", e.check.line(name));
     }
     print_trees(&p.trees);
-    println!(
+    say!(
         "run locks: {}",
         if p.run_locks.is_empty() {
             "none".into()
@@ -821,9 +826,13 @@ pub fn show(p: &PPrepared, project: &Project) {
             .line
             .map(|n| format!(" (script line {n})"))
             .unwrap_or_default();
-        println!("LINT {}: {}{at}", l.severity.to_uppercase(), l.message);
+        say!(
+            "LINT {}: {}{at}",
+            l.severity.to_uppercase(),
+            field(&l.message)
+        );
     }
-    println!(
+    say!(
         "release: {}",
         if p.release_required {
             "required before the agent reads output"
@@ -831,31 +840,31 @@ pub fn show(p: &PPrepared, project: &Project) {
             "none"
         }
     );
-    println!("{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!("{rule}\ndocument sha256: {}", p.doc_sha256);
 }
 
 /// What a recovery document adds to the view (spec 11.6, D47, D91, D92).
 fn show_recovery(r: &Recovery, p: &PPrepared) {
-    println!(
+    say!(
         "RECOVERY of interrupted run {}: its finally steps, from its stored approval document",
         r.run
     );
     if let (Some(commit), Some(head)) = (&p.commit, p.trees.iter().find_map(|t| t.head.as_ref()))
         && commit != head
     {
-        println!("!!! HEAD {head} differs from the original definitions commit {commit}");
+        say!("!!! HEAD {head} differs from the original definitions commit {commit}");
     }
     for (id, outcome) in &r.already_ran {
-        println!("already ran: {id}: {outcome} (left out)");
+        say!("already ran: {id}: {outcome} (left out)");
     }
     for id in &r.in_flight {
-        println!("!!! IN FLIGHT when the operator client died: {id} (included)");
+        say!("!!! IN FLIGHT when the operator client died: {id} (included)");
     }
     for ((step, name), v) in &r.vars {
         match v {
-            RecoveredVar::Value(v) => println!("var {step}.{name} = {v:?}"),
+            RecoveredVar::Value(v) => say!("var {step}.{name} = {v:?}"),
             RecoveredVar::Redacted => {
-                println!("var {step}.{name}: value redacted in the journal; not exported");
+                say!("var {step}.{name}: value redacted in the journal; not exported");
             }
         }
     }
@@ -869,9 +878,11 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
     };
     let r = match &s.kind {
         Kind::Approve(a) => {
-            println!(
+            say!(
                 "{rule}\nstep {} {} ({place}): approve; shows {:?}",
-                s.n, s.id, a.show
+                s.n,
+                s.id,
+                a.show
             );
             return;
         }
@@ -882,7 +893,7 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
     if let Some(e) = p.executors.get(&st.executor) {
         locks.extend(e.executor.locks.iter().cloned());
     }
-    println!(
+    say!(
         "{rule}\nstep {} {} ({place}): run on {}{}; timeout {}; rc expected {}",
         s.n,
         s.id,
@@ -892,28 +903,28 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
         st.rc
     );
     if !locks.is_empty() {
-        println!("step locks: {}", locks.join(", "));
+        say!("step locks: {}", locks.join(", "));
     }
     if !st.sets.is_empty() {
-        println!("sets: {}", st.sets.join(", "));
+        say!("sets: {}", st.sets.join(", "));
     }
     for g in &st.gates {
         let spec = serde_json::to_string(g).unwrap_or_default();
         let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
-        println!("gate: {spec}{waivable}");
+        say!("gate: {spec}{waivable}");
     }
     if let Some(n) = &st.no_gates {
-        println!("no gates: {n}");
+        say!("no gates: {}", field(n));
     }
-    println!("step text:\n{rule}");
-    print!("{}", r.text);
+    say!("step text:\n{rule}");
+    put!("{}", r.text);
     for (i, (p, text)) in st.parsers.iter().zip(&r.parser_texts).enumerate() {
         let artifact = p
             .artifact
             .as_deref()
             .map(|a| format!(" on artifact {a}"))
             .unwrap_or_default();
-        println!(
+        say!(
             "{rule}\nparser {} {}{artifact}; timeout {}",
             i + 1,
             p.parser.as_str(),
@@ -922,11 +933,11 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
         for g in &p.gates {
             let spec = serde_json::to_string(g).unwrap_or_default();
             let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
-            println!("parser gate: {spec}{waivable}");
+            say!("parser gate: {spec}{waivable}");
         }
         if let Some(text) = text {
-            println!("parser script text:\n{rule}");
-            print!("{text}");
+            say!("parser script text:\n{rule}");
+            put!("{text}");
         }
     }
 }
@@ -994,28 +1005,28 @@ pub fn output_changed(doc: &Value) -> bool {
 /// its sha256.
 pub fn show_step_document(doc: &Value) -> String {
     let rule = "-".repeat(72);
-    println!(
+    say!(
         "{rule}\napprove step {}",
         doc["step"].as_str().unwrap_or_default()
     );
     for item in doc["show"].as_array().into_iter().flatten() {
         let name = item["item"].as_str().unwrap_or_default();
         if let Some(m) = item["missing"].as_str().or(item["changed"].as_str()) {
-            println!("{name}: {m}");
+            say!("{name}: {m}");
             continue;
         }
         let value = &item["value"];
         if let Some(text) = value["text"].as_str() {
-            println!(
+            say!(
                 "{name} (sha256 {}):\n{text}",
                 value["sha256"].as_str().unwrap_or_default()
             );
             continue;
         }
-        println!("{name}: {value}");
+        say!("{name}: {value}");
     }
     let sha = sha256_hex(doc.to_string().as_bytes());
-    println!("{rule}\nstep document sha256: {sha}");
+    say!("{rule}\nstep document sha256: {sha}");
     sha
 }
 

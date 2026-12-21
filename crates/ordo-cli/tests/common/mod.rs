@@ -295,14 +295,19 @@ impl Fixture {
 }
 
 impl Pty {
-    /// The output so far, normalised.
-    pub fn text(&self) -> String {
-        let bytes = self
-            .output
+    /// The output so far, as the terminal got it.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.output
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        ordo_exec::normalise::normalise(&bytes).lines.join("\n")
+            .clone()
+    }
+
+    /// The output so far, normalised.
+    pub fn text(&self) -> String {
+        ordo_exec::normalise::normalise(&self.bytes())
+            .lines
+            .join("\n")
     }
 
     /// Waits until the output contains `needle` (30 s at most).

@@ -10,6 +10,7 @@ mod ctx;
 mod driver;
 mod echeck;
 mod exit;
+mod out;
 mod pipeline;
 mod prun;
 mod read;
@@ -19,6 +20,7 @@ mod runs;
 mod term;
 mod trees;
 
+use crate::out::{note, say};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -279,7 +281,7 @@ fn main() -> ExitCode {
     match result {
         Ok(exit) => exit.into(),
         Err(fail) => {
-            eprintln!("ordo: {}", fail.message);
+            note!("ordo: {}", fail.message);
             fail.exit.into()
         }
     }
@@ -290,9 +292,9 @@ fn help(topic: Option<&str>) -> CmdResult {
     match topic {
         Some("exit-codes") => {
             for (exit, meaning) in Exit::TABLE {
-                println!("{:>3}  {meaning}", exit.code());
+                say!("{:>3}  {meaning}", exit.code());
             }
-            println!("Gaps (7, 9, 15-69, 71 and up) are reserved; codes are never reused.");
+            say!("Gaps (7, 9, 15-69, 71 and up) are reserved; codes are never reused.");
             Ok(Exit::Ok)
         }
         Some(other) => Err(Fail::new(
@@ -337,7 +339,7 @@ fn schema(name: Option<&str>, write: bool) -> CmdResult {
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&path, text))
             .map_err(|e| Fail::new(Exit::Internal, format!("{}: {e}", path.display())))?;
-        println!("wrote {}", path.display());
+        say!("wrote {}", path.display());
     }
     Ok(Exit::Ok)
 }

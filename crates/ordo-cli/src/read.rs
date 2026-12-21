@@ -2,6 +2,8 @@
 //! `doctor`. Before release (when required) they show state, rc and gate pass/fail only: no
 //! output, actual values, parsed values, vars or infos (hard rule 4).
 
+use crate::out::{note, say};
+use ordo_exec::visible::field;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -174,10 +176,10 @@ impl Seen {
     /// Prints the mismatch warning on stderr, when there is one.
     fn warn(&self, run: &str) {
         if self.release_mismatch && self.raw_mismatch.is_empty() {
-            eprintln!("ordo: release hash mismatch for {run}");
+            note!("ordo: release hash mismatch for {run}");
         }
         for m in &self.raw_mismatch {
-            eprintln!("ordo: output hash mismatch for {run} {m}");
+            note!("ordo: output hash mismatch for {run} {m}");
         }
     }
 
@@ -303,13 +305,15 @@ fn print_step(s: &ordo_model::record::StepRecord, finally: bool, withheld: bool)
         (None, false) => String::new(),
     };
     if s.step_type == ordo_model::record::StepType::Approve {
-        println!("step {} {}{place}: approve, {outcome}", s.n, s.id);
+        say!("step {} {}{place}: approve, {outcome}", s.n, s.id);
         return;
     }
     let rc = s.rc.map_or_else(|| "-".into(), |r| r.to_string());
-    println!(
+    say!(
         "step {} {}{place}: {outcome} rc {rc} (expected {})",
-        s.n, s.id, s.rc_expected
+        s.n,
+        s.id,
+        s.rc_expected
     );
     for g in &s.gates {
         let expected = serde_json::to_value(&g.declared)
@@ -320,21 +324,26 @@ fn print_step(s: &ordo_model::record::StepRecord, finally: bool, withheld: bool)
         } else {
             g.actual
                 .as_ref()
-                .map_or("-".to_owned(), ToString::to_string)
+                .map_or("-".to_owned(), |a| field(&a.to_string()))
         };
-        println!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
+        say!("  {} | {expected} | {actual} | {:?}", g.name, g.result);
         if let Some(w) = &g.waiver {
-            println!("  waived by {} at {}: {}", w.by, w.at, w.note);
+            say!(
+                "  waived by {} at {}: {}",
+                field(&w.by),
+                w.at,
+                field(&w.note)
+            );
         }
     }
     if withheld {
         return;
     }
     for i in &s.infos {
-        println!("  info {} = {}", i.name, i.value);
+        say!("  info {} = {}", i.name, field(&i.value));
     }
     for w in &s.warnings {
-        println!("  warning {}: {}", w.code, w.detail);
+        say!("  warning {}: {}", w.code, field(&w.detail));
     }
 }
 
@@ -356,7 +365,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
                     json!({ "schema": 1, "id": id, "state": s, "released": false })
                 );
             } else {
-                println!("{id}: {s}");
+                say!("{id}: {s}");
             }
             return if output {
                 Err(Fail::new(Exit::Withheld, "output withheld: no run yet"))
@@ -385,9 +394,9 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         println!("{v}");
         return Ok(Exit::Ok);
     }
-    println!(
+    say!(
         "{run}: {} — {}{}",
-        seen.title,
+        field(&seen.title),
         state_name(seen.state),
         seen.reason
             .as_deref()
@@ -398,24 +407,24 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         return Ok(Exit::Ok);
     };
     if let Some(note) = declined_note(Some(record)) {
-        println!("{note}");
+        say!("{note}");
     }
     for t in &record.trees {
         if let Some(head) = &t.head {
-            println!("tree {}: HEAD {head}", t.executor);
+            say!("tree {}: HEAD {head}", t.executor);
         }
     }
     for a in &record.approvals {
-        println!("approved {} by {} at {}", a.what, a.by, a.at);
+        say!("approved {} by {} at {}", a.what, field(&a.by), a.at);
     }
     if let Some(commit) = &record.definition.commit {
-        println!(
+        say!(
             "definitions: {} at {commit}",
             record.definition.git_ref.as_deref().unwrap_or("?")
         );
     }
     for (name, value) in &record.inputs {
-        println!("input {name} = {value:?}");
+        say!("input {name} = {value:?}");
     }
     for s in &record.steps {
         print_step(s, false, seen.withheld());
@@ -424,7 +433,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         print_step(s, true, seen.withheld());
     }
     if seen.withheld() {
-        println!("output withheld until release");
+        say!("output withheld until release");
         return Ok(Exit::Ok);
     }
     if output {
@@ -438,9 +447,9 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
                     .join("out.raw"),
             )
             .unwrap_or_default();
-            println!("--- step {} output ---", s.n);
+            say!("--- step {} output ---", s.n);
             for line in ordo_exec::normalise::normalise(&raw).lines {
-                println!("{line}");
+                say!("{line}");
             }
         }
     }
@@ -492,10 +501,10 @@ pub fn log(
     let lines = ordo_exec::normalise::normalise(&bytes).lines;
     let skip = tail.map_or(0, |n| lines.len().saturating_sub(n));
     if skip > 0 {
-        println!("-- {skip} earlier lines omitted --");
+        say!("-- {skip} earlier lines omitted --");
     }
     for line in &lines[skip..] {
-        println!("{line}");
+        say!("{line}");
     }
     Ok(Exit::Ok)
 }
@@ -549,11 +558,11 @@ pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool
         return Ok(Exit::Ok);
     }
     for r in &rows {
-        println!(
+        say!(
             "{}  {:<14} {}",
             r["run"].as_str().unwrap_or(""),
             r["state"].as_str().unwrap_or(""),
-            r["title"].as_str().unwrap_or("")
+            field(r["title"].as_str().unwrap_or(""))
         );
     }
     Ok(Exit::Ok)
@@ -669,11 +678,11 @@ pub fn wait(
     loop {
         let o = observe(&state, id, until_released)?;
         if let Some(note) = o.note_once.filter(|_| !said) {
-            eprintln!("ordo: {note}");
+            note!("ordo: {note}");
             said = true;
         }
         if o.json["release_mismatch"] == Value::Bool(true) && !warned {
-            eprintln!(
+            note!(
                 "ordo: release hash mismatch for {}",
                 o.json["run"].as_str().unwrap_or(id)
             );
@@ -695,7 +704,7 @@ fn print_observed(v: &Value, as_json: bool) {
         return;
     }
     let s = |k: &str| v[k].as_str().unwrap_or("-").to_owned();
-    println!(
+    say!(
         "{} {} state {} outcome {} next {}",
         s("id"),
         s("run"),
@@ -704,10 +713,10 @@ fn print_observed(v: &Value, as_json: bool) {
         s("next")
     );
     if let Some(n) = v["note"].as_str() {
-        println!("note: {n}");
+        say!("note: {}", field(n));
     }
     if let Some(r) = v["recovered_by"].as_str() {
-        println!("recovered by: {r}");
+        say!("recovered by: {r}");
     }
 }
 
@@ -751,8 +760,8 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         );
         return Ok(Exit::Ok);
     }
-    println!("project {}: operator client {console}", project.config.id);
-    println!(
+    say!("project {}: operator client {console}", project.config.id);
+    say!(
         "queued: {}",
         if queued.is_empty() {
             "none".into()
@@ -761,20 +770,20 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         }
     );
     for a in &active {
-        println!(
+        say!(
             "active: {} {} {}",
             a["run"].as_str().unwrap_or(""),
             a["state"].as_str().unwrap_or(""),
-            a["title"].as_str().unwrap_or("")
+            field(a["title"].as_str().unwrap_or(""))
         );
         if let Some(u) = a["blackout_until"].as_str() {
-            println!("  !!! BLOCKED BY BLACKOUT until {u}");
+            say!("  !!! BLOCKED BY BLACKOUT until {u}");
         }
     }
     print_leftovers(&leftovers);
     for (run, why) in &unverified {
         let run = run.as_deref().unwrap_or("(runs directory)");
-        println!("run {run}: sensitive artifacts and hand-off files not deleted: {why}");
+        say!("run {run}: sensitive artifacts and hand-off files not deleted: {why}");
     }
     print_obligations(&obligations);
     Ok(Exit::Ok)
@@ -798,11 +807,11 @@ fn open_obligations(store: &ProjectStore) -> Value {
 /// Prints the open obligations, highlighted: they never run anything (section 11.7).
 fn print_obligations(obligations: &Value) {
     if let Some(e) = obligations["error"].as_str() {
-        println!("obligations: unreadable ({e})");
+        say!("obligations: unreadable ({e})");
         return;
     }
     for o in obligations.as_array().into_iter().flatten() {
-        println!(
+        say!(
             "OBLIGATION OPEN: {} (run {} step {} at {})",
             o["name"].as_str().unwrap_or(""),
             o["run"].as_str().unwrap_or(""),
@@ -823,17 +832,17 @@ fn unverified_json(list: &[(Option<String>, String)]) -> Value {
 /// Lists sensitive artifacts not known to be deleted (spec 11.8).
 fn print_leftovers(leftovers: &runs::AllLeftovers) {
     for u in &leftovers.unreadable {
-        println!("{}", u.line());
+        say!("{}", u.line());
     }
     for l in &leftovers.files {
-        println!(
+        say!(
             "sensitive artifact not deleted: run {} step {} {}{}",
             l.run,
             l.n,
             l.name,
             l.detail
                 .as_deref()
-                .map(|d| format!(" ({d})"))
+                .map(|d| format!(" ({})", field(d)))
                 .unwrap_or_default()
         );
     }
@@ -909,7 +918,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
         return Ok(Exit::Ok);
     }
     for (k, v) in checks.as_object().into_iter().flatten() {
-        println!("{k}: {v}");
+        say!("{k}: {v}");
     }
     Ok(Exit::Ok)
 }

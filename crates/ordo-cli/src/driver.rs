@@ -3,6 +3,8 @@
 //! the record. Only the operator client calls it, after the human approved (hard rule 3); the
 //! executed text is the in-memory approved copy.
 
+use crate::out::{note, say};
+use ordo_exec::visible::{LiveEcho, RESET, field};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -191,6 +193,50 @@ pub fn prepare(
 struct StepControl<'a> {
     term: &'a mut Term,
     echo: bool,
+    out: LiveEcho,
+    err: LiveEcho,
+}
+
+impl<'a> StepControl<'a> {
+    fn new(term: &'a mut Term, echo: bool) -> StepControl<'a> {
+        StepControl {
+            term,
+            echo,
+            out: LiveEcho::default(),
+            err: LiveEcho::default(),
+        }
+    }
+
+    /// Resets the style when the step's output may have set one (D110): before a prompt and at
+    /// the end of the step.
+    fn reset_style(&mut self) {
+        if self.out.take_styled() | self.err.take_styled() {
+            write_live(Stream::Out, RESET);
+        }
+    }
+}
+
+/// The step ended: what the filters still held is shown, and the style is reset.
+impl Drop for StepControl<'_> {
+    fn drop(&mut self) {
+        let (out, err) = (self.out.finish(), self.err.finish());
+        write_live(Stream::Out, &out);
+        write_live(Stream::Err, &err);
+        self.reset_style();
+    }
+}
+
+fn write_live(stream: Stream, text: &str) {
+    use std::io::Write;
+    if text.is_empty() {
+        return;
+    }
+    let _ = match stream {
+        Stream::Err => std::io::stderr().write_all(text.as_bytes()),
+        _ => std::io::stdout()
+            .write_all(text.as_bytes())
+            .and_then(|()| std::io::stdout().flush()),
+    };
 }
 
 impl Control for StepControl<'_> {
@@ -198,6 +244,7 @@ impl Control for StepControl<'_> {
         if !self.term.interrupted() {
             return false;
         }
+        self.reset_style();
         self.term.yes("\r\ncancel the run? [y/N] ")
     }
 
@@ -206,14 +253,14 @@ impl Control for StepControl<'_> {
     }
 
     fn output(&mut self, stream: Stream, bytes: &[u8]) {
-        use std::io::Write;
         if !self.echo {
             return;
         }
-        let _ = match stream {
-            Stream::Err => std::io::stderr().write_all(bytes),
-            _ => std::io::stdout().write_all(bytes),
+        let echo = match stream {
+            Stream::Err => &mut self.err,
+            _ => &mut self.out,
         };
+        write_live(stream, &echo.push(bytes));
     }
 }
 
@@ -351,7 +398,7 @@ pub fn run_job(
         drop(screen);
         (run, io)
     } else {
-        let mut control = StepControl { term, echo: true };
+        let mut control = StepControl::new(term, true);
         (run_step(&spec, &mut streams, &mut control), Io::Pipe)
     };
     let ended = now();
@@ -494,7 +541,7 @@ pub fn run_job(
             code: cause_code(cause).into(),
             detail: m.clone(),
         });
-        eprintln!("ordo: {m}");
+        note!("ordo: {m}");
     }
     for (code, name) in eval.bad_value.iter().chain(&eval.set_failure) {
         warnings.push(Warning {
@@ -619,7 +666,7 @@ fn run_parser_script(
     let timeout = step_timeout(p.timeout.as_deref())?;
     let spec = spec_with(job, text.clone(), timeout, Some(k));
     let mut streams = StepStreams::parser(dir, k, rules).map_err(internal("parser streams"))?;
-    let mut control = StepControl { term, echo: false };
+    let mut control = StepControl::new(term, false);
     let run = run_step(&spec, &mut streams, &mut control);
     let result = match &run.end {
         End::Exited if run.rc == Some(0) => parsers::run_script_parser(p.parser, streams.stdout()),
@@ -751,7 +798,7 @@ pub fn unspawned(
         artifacts: Vec::new(),
         output: None,
     };
-    eprintln!("ordo: step {}: {}: {detail}", job.id, cause_code(cause));
+    note!("ordo: step {}: {}: {detail}", job.id, cause_code(cause));
     Ok(Ran {
         record,
         end: StepEnd {
@@ -863,7 +910,7 @@ pub fn print_gates(record: &StepRecord) {
     if record.gates.is_empty() {
         return;
     }
-    println!("{:<24} {:<28} {:<24} result", "gate", "expected", "actual");
+    say!("{:<24} {:<28} {:<24} result", "gate", "expected", "actual");
     for g in &record.gates {
         let expected = serde_json::to_value(&g.declared)
             .ok()
@@ -879,13 +926,13 @@ pub fn print_gates(record: &StepRecord) {
             GateResult::Fail => format!("FAIL ({})", g.reason.as_deref().unwrap_or("?")),
             GateResult::Waived => "waived".to_owned(),
         };
-        println!(
+        say!(
             "{:<24} {:<28} {:<24} {result}",
             g.name,
             expected,
             g.actual
                 .as_ref()
-                .map_or("-".to_owned(), ToString::to_string)
+                .map_or("-".to_owned(), |a| field(&a.to_string()))
         );
     }
 }
@@ -937,7 +984,7 @@ pub fn execute(
     if let Err((reason, message)) =
         crate::artifacts::create_dirs(std::iter::once(&p.executor), &p.run_id)
     {
-        eprintln!("ordo: {message}");
+        note!("ordo: {message}");
         actions.clear();
         ended = Some((RunState::Failed, Some(reason)));
     }
@@ -954,9 +1001,7 @@ pub fn execute(
             },
             Action::WaitForLocks { holder } => {
                 let _ = journal("blocked", json!({ "lock": holder }));
-                println!(
-                    "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
-                );
+                say!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
                 Some(wait_for_locks(store, &locks, &mut held, term))
             }
             Action::CheckBlackout => {
@@ -1105,14 +1150,14 @@ pub fn execute(
         json!({ "state": runs::state_name(state), "reason": reason, "outcome": outcome.map(StepOutcome::as_str) }),
     )
     .map_err(internal("journal"))?;
-    println!(
+    say!(
         "{}: {}{}",
         p.run_id,
         runs::state_name(state),
         reason.map(|r| format!(" ({r})")).unwrap_or_default()
     );
     if p.release_required {
-        println!("the agent sees output after `ordo release {}`", p.run_id);
+        say!("the agent sees output after `ordo release {}`", p.run_id);
     }
     Ok(exit_for(state, outcome.map(StepOutcome::as_str), reason))
 }

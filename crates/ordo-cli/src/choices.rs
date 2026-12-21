@@ -2,6 +2,7 @@
 //! input form, after its own `y`, from definitions that passed the policy. The run exists from
 //! the take, so the command's rc, output and values are recorded even when the run is declined.
 
+use crate::out::say;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -193,7 +194,7 @@ pub fn run(
         executor,
         &sha256_hex(table.to_string().as_bytes()),
     );
-    println!("{}", check.line(&cmd.executor));
+    say!("{}", check.line(&cmd.executor));
     if check.state == CheckState::Failed {
         return Err(FormEnd::Refused {
             state: RunState::Rejected,
@@ -215,9 +216,10 @@ pub fn run(
                       "timeout": cmd.timeout, "text": text })
     .to_string();
     let rule = "-".repeat(72);
-    println!(
+    say!(
         "{rule}\nchoices command for input {name}, on executor {} (timeout {}):\n{rule}\n{text}{rule}",
-        cmd.executor, cmd.timeout
+        cmd.executor,
+        cmd.timeout
     );
     if !term.yes(&format!("run choices command for {name}? [y/N] ")) {
         return Err(FormEnd::Declined);

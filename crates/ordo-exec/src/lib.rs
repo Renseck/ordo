@@ -1,5 +1,6 @@
 //! ordo-exec: executors, the preamble and quoting, spawning, streaming, the normaliser and
-//! redaction, the kill-tree and the hardened git module (spec sections 6.3, 8, 9).
+//! redaction, untrusted text on a terminal, the kill-tree and the hardened git module (spec
+//! sections 6.3, 8, 9).
 
 pub mod artifacts;
 pub mod dirty;
@@ -15,6 +16,7 @@ pub mod redact;
 pub mod shells;
 pub mod stream;
 pub mod template;
+pub mod visible;
 
 /// Installs the interrupt handling of the operator client: call once, from the main thread.
 pub fn install_interrupts() {

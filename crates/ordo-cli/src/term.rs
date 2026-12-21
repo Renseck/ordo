@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use ordo_exec::pty::Screen;
+use ordo_exec::visible::RESET;
 
 /// Whether this process runs in an agent context: stdin or stdout is not a terminal, or
 /// `CLAUDECODE` is set (spec 13.1; not enforcement, section 14.3).
@@ -167,7 +168,12 @@ impl Term {
 
     /// Prints `prompt` and reads one line.
     pub fn ask(&mut self, prompt: &str) -> Line {
-        write_out(prompt.as_bytes());
+        // The leading line break is ordo's own; the rest may name something untrusted (D110).
+        let (lead, rest) = match prompt.strip_prefix("\r\n") {
+            Some(rest) => ("\r\n", rest),
+            None => ("", prompt),
+        };
+        write_out(format!("{lead}{}", ordo_exec::visible::field(rest)).as_bytes());
         let mut line = Vec::new();
         loop {
             while !self.pending.is_empty() {
@@ -252,6 +258,8 @@ impl<'a> Passthrough<'a> {
 
 impl Drop for Passthrough<'_> {
     fn drop(&mut self) {
+        // The program owned the terminal and may have left a style set (D110).
+        write_out(RESET.as_bytes());
         if self.raw {
             let _ = crossterm::terminal::disable_raw_mode();
         }
@@ -280,6 +288,7 @@ impl Screen for Passthrough<'_> {
             }
             if key == CANCEL_KEY {
                 self.asking = true;
+                write_out(RESET.as_bytes());
                 write_out(b"\r\nordo: cancel the run? [y/N] ");
                 continue;
             }

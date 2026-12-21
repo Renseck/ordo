@@ -3,6 +3,8 @@
 //! executes, and only after the human typed the hash (hard rule 3); the executed text is the
 //! in-memory approved copy.
 
+use crate::out::{note, put, say};
+use ordo_exec::visible::field;
 use std::time::Instant;
 
 use ordo_config::check::{BlockError, check_block};
@@ -72,7 +74,7 @@ fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> 
     // through the suspended spawn.
     let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
-        eprintln!("ordo: {line}");
+        note!("ordo: {line}");
     }
     let mut term = Term::start();
     // D34: every executor with a check, once per operator-client start.
@@ -271,7 +273,7 @@ fn start_with(
         Ok(inputs) => inputs,
         Err(FormEnd::Declined) => {
             let run = ends.end(created, RunState::Rejected, "declined")?;
-            println!("declined: {run}");
+            say!("declined: {run}");
             return Ok(Exit::Rejected);
         }
         Err(FormEnd::Invalid(message)) => {
@@ -342,7 +344,7 @@ fn start_with(
             RunState::Rejected,
             "declined",
         )?;
-        println!("declined: {run}");
+        say!("declined: {run}");
         return Ok(Exit::Rejected);
     }
     prun::execute(project, store, &prepared, term)
@@ -355,7 +357,7 @@ pub fn ask_hash(term: &mut Term, sha: &str) -> bool {
         match term.ask(prompt) {
             Line::Text(t) if t.trim() == &sha[..8] => return true,
             Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                println!("that is not the document's hash");
+                say!("that is not the document's hash");
             }
             _ => return false,
         }
@@ -430,7 +432,7 @@ fn ask_input(
     term: &mut Term,
 ) -> Option<String> {
     for (i, c) in known.unwrap_or_default().iter().enumerate() {
-        println!("{:>3}  {c}", i + 1);
+        say!("{:>3}  {}", i + 1, field(c));
     }
     let hint = match spec.input_type {
         InputType::Choice if spec.multi => {
@@ -467,7 +469,7 @@ fn ask_input(
         };
         match validate(name, spec, &value, known) {
             Ok(v) => return Some(v),
-            Err(e) => println!("{e}"),
+            Err(e) => say!("{e}"),
         }
     }
 }
@@ -544,7 +546,7 @@ fn choose(
         return Ok(Some(id.to_owned()));
     }
     if queued.is_empty() {
-        println!("the queue is empty");
+        say!("the queue is empty");
         return Ok(None);
     }
     for (i, id) in queued.iter().enumerate() {
@@ -554,7 +556,7 @@ fn choose(
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v["title"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        println!("{:>3}  {id}  {title}", i + 1);
+        say!("{:>3}  {id}  {}", i + 1, field(&title));
     }
     loop {
         match term.ask("number (empty to quit): ") {
@@ -722,7 +724,7 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
         match term.ask(prompt) {
             Line::Text(t) if t.trim() == &prepared.doc_sha256[..8] => break,
             Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                println!("that is not the document's hash");
+                say!("that is not the document's hash");
             }
             _ => {
                 let created = created_fields(&prepared, sub);
@@ -734,7 +736,7 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
                     RunState::Rejected,
                     "declined",
                 )?;
-                println!("declined: {run}");
+                say!("declined: {run}");
                 return Ok(Exit::Rejected);
             }
         }
@@ -768,19 +770,19 @@ fn take_refusal(e: BlockError) -> (Exit, String, String) {
 fn show(p: &Prepared, sub: &str, project: &Project) {
     let b = &p.block;
     let rule = "-".repeat(72);
-    println!("{rule}\n{sub}: {}", b.title);
+    say!("{rule}\n{sub}: {}", field(&b.title));
     if let Some(c) = &b.context {
-        println!("context: {c}");
+        say!("context: {}", field(c));
     }
     if let Some(by) = &b.submitted_by {
-        println!("submitted by: {by}");
+        say!("submitted by: {}", field(by));
     }
     let e = &p.executor;
     let program = p.program.as_ref().map_or_else(
         || "DOES NOT RESOLVE".to_owned(),
-        |x| x.display().to_string(),
+        |x| field(&x.display().to_string()),
     );
-    println!(
+    say!(
         "executor: {} ({:?}, {:?}, {:?}, {:?} hand-off{}) program {program}",
         p.name,
         e.dialect,
@@ -790,12 +792,12 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
         if b.tty { ", tty" } else { "" }
     );
     if let Source::Ref { name, commit, .. } = &project.source {
-        println!("definitions: {name} at {commit}");
+        say!("definitions: {name} at {commit}");
     }
     print_trees(&p.trees);
     let mut locks = b.locks.clone();
     locks.extend(e.locks.iter().cloned());
-    println!(
+    say!(
         "locks: {}",
         if locks.is_empty() {
             "none".into()
@@ -803,42 +805,46 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
             locks.join(", ")
         }
     );
-    println!(
+    say!(
         "timeout: {}  rc expected: {}",
         b.timeout.as_deref().unwrap_or("none"),
         b.rc
     );
     for g in &b.gates {
         let spec = serde_json::to_string(g).unwrap_or_default();
-        println!(
+        say!(
             "gate: {spec}{}",
             if g.is_waivable() { "  (waivable)" } else { "" }
         );
     }
     for (i, parser) in b.parsers.iter().enumerate() {
-        println!("parser {} {}", i + 1, parser.parser.as_str());
+        say!("parser {} {}", i + 1, parser.parser.as_str());
         for g in &parser.gates {
             let spec = serde_json::to_string(g).unwrap_or_default();
-            println!(
+            say!(
                 "parser gate: {spec}{}",
                 if g.is_waivable() { "  (waivable)" } else { "" }
             );
         }
     }
     if let Some(n) = &b.no_gates {
-        println!("no gates: {n}");
+        say!("no gates: {}", field(n));
     }
     for o in &b.outcomes {
-        println!("outcome: when {} -> {}", o.when, o.action);
+        say!("outcome: when {} -> {}", field(&o.when), field(&o.action));
     }
     for l in &p.lints {
         let at = l
             .line
             .map(|n| format!(" (script line {n})"))
             .unwrap_or_default();
-        println!("LINT {}: {}{at}", l.severity.to_uppercase(), l.message);
+        say!(
+            "LINT {}: {}{at}",
+            l.severity.to_uppercase(),
+            field(&l.message)
+        );
     }
-    println!(
+    say!(
         "release: {}",
         if p.release_required {
             "required before the agent reads output"
@@ -846,9 +852,9 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
             "none"
         }
     );
-    println!("{rule}\nstep text:\n{rule}");
-    print!("{}", p.text);
-    println!("{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!("{rule}\nstep text:\n{rule}");
+    put!("{}", p.text);
+    say!("{rule}\ndocument sha256: {}", p.doc_sha256);
 }
 
 /// `ordo release <run>`: the human releases a record to the agent (spec 12.4).
@@ -867,7 +873,7 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
         .map_err(internal("record"))?
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("{run} has no record yet")))?;
     if record.release.is_some() {
-        println!("{run} is already released");
+        say!("{run} is already released");
         return Ok(Exit::Ok);
     }
     let bad = runs::raw_mismatches(&record, &store.run_dir(run));
@@ -880,9 +886,9 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
             ),
         ));
     }
-    println!(
+    say!(
         "{run}: {} — {}",
-        record.title,
+        field(&record.title),
         runs::state_name(record.state)
     );
     for s in record.steps.iter().chain(&record.finally) {
@@ -908,7 +914,7 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
             &event("released", start, json!({ "sha256": sha256, "by": by })),
         )
         .map_err(internal("journal"))?;
-    println!("released {run}");
+    say!("released {run}");
     Ok(Exit::Ok)
 }
 
@@ -930,7 +936,7 @@ pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
         .obligation(name)
         .map_err(internal("obligation"))?
         .ok_or_else(not_open)?;
-    println!(
+    say!(
         "obligation {name}: opened by run {} step {} at {}",
         open["run"].as_str().unwrap_or(""),
         open["step"].as_str().unwrap_or(""),
@@ -940,7 +946,7 @@ pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
     let note = match term.ask("dismissal note (empty: dismiss nothing): ") {
         Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),
         _ => {
-            println!("nothing dismissed");
+            say!("nothing dismissed");
             return Ok(Exit::Rejected);
         }
     };
@@ -950,7 +956,7 @@ pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
     if !dismissed {
         return Err(not_open());
     }
-    println!("dismissed {name}");
+    say!("dismissed {name}");
     Ok(Exit::Ok)
 }
 
@@ -965,7 +971,7 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
     }
     let project = ctx::load_project(flag)?;
     let Some(retention) = project.config.retention.clone() else {
-        println!("no [retention] in the project config: nothing is offered for pruning");
+        say!("no [retention] in the project config: nothing is offered for pruning");
         return Ok(Exit::Ok);
     };
     let state = ctx::state(&project, true)?;
@@ -1001,11 +1007,11 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
         }
     }
     if offer.is_empty() {
-        println!("nothing to prune");
+        say!("nothing to prune");
         return Ok(Exit::Ok);
     }
     for r in &offer {
-        println!("{r}");
+        say!("{r}");
     }
     let mut term = Term::start();
     if !term.yes(&format!("delete these {} runs? [y/N] ", offer.len())) {
@@ -1014,7 +1020,7 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
     for r in &offer {
         std::fs::remove_dir_all(store.run_dir(r)).map_err(internal(r))?;
     }
-    println!("pruned {}", offer.len());
+    say!("pruned {}", offer.len());
     Ok(Exit::Ok)
 }
 

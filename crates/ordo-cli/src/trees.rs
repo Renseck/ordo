@@ -2,9 +2,11 @@
 //! run involves, checked at approval and re-checked before every run step. A pipeline run with
 //! a definitions ref also requires each tree's HEAD to equal the commit the ref resolved to.
 
+use crate::out::say;
 use ordo_exec::dirty::{self, CopyPlace, Policy};
 use ordo_exec::env::{child_env, os_minimum, resolve_program};
 use ordo_exec::git::{Git, Global, Place, native};
+use ordo_exec::visible::field;
 use ordo_model::ProjectConfig;
 use ordo_model::project::{Executor, TreePolicy};
 use ordo_model::record::{PolicyOutcome, TreeKind, TreeRecord};
@@ -144,15 +146,15 @@ struct Involved {
 pub fn print_trees(trees: &[TreeRecord]) {
     for t in trees {
         match t.tree {
-            TreeKind::None => println!("tree: none; only the step text is pinned"),
-            TreeKind::Git => println!(
+            TreeKind::None => say!("tree: none; only the step text is pinned"),
+            TreeKind::Git => say!(
                 "tree: {} HEAD {} policy {:?}{}{}",
-                t.workdir.as_deref().unwrap_or("?"),
+                field(t.workdir.as_deref().unwrap_or("?")),
                 t.head.as_deref().unwrap_or("?"),
                 t.policy.unwrap_or(PolicyOutcome::Refuse),
                 t.error
                     .as_deref()
-                    .map(|e| format!("; {e}"))
+                    .map(|e| format!("; {}", field(e)))
                     .unwrap_or_default(),
                 if t.dirty_ignore.is_empty() {
                     String::new()
@@ -163,10 +165,10 @@ pub fn print_trees(trees: &[TreeRecord]) {
         }
     }
     for t in trees.iter().filter(|t| !t.gitlinks.is_empty()) {
-        println!(
+        say!(
             "gitlinks of {} (submodules are not pinned, D61): {}",
             t.executor,
-            t.gitlinks.join(", ")
+            field(&t.gitlinks.join(", "))
         );
     }
 }

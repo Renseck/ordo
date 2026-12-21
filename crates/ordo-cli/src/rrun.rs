@@ -3,6 +3,7 @@
 //! document. The stored document is history; the human's new approval of the recovery
 //! document is the authority (hard rule 3).
 
+use crate::out::{note, say};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -349,7 +350,7 @@ pub fn offer_all(
             Ok(Some(p)) => p,
             Ok(None) => continue,
             Err(why) => {
-                eprintln!("ordo: {run}: no recovery offered: {why}");
+                note!("ordo: {run}: no recovery offered: {why}");
                 continue;
             }
         };
@@ -358,7 +359,7 @@ pub fn offer_all(
         // the offer leaves the run to be offered again.
         let result = approve_and_run(project, store, &p, term);
         if let Err(f) = result {
-            eprintln!("ordo: recovery {}: {}", p.run_id, f.message);
+            note!("ordo: recovery {}: {}", p.run_id, f.message);
         }
     }
     Ok(())
@@ -388,7 +389,7 @@ fn approve_and_run(
         "declined",
     )?;
     mark_recovered(store, p)?;
-    println!("declined: {}", p.run_id);
+    say!("declined: {}", p.run_id);
     Ok(Exit::Rejected)
 }
 
