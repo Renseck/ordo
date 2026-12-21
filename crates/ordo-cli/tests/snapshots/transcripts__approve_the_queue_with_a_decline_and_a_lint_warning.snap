@@ -1,0 +1,39 @@
+---
+source: crates/ordo-cli/tests/transcripts.rs
+expression: "transcript(&f, &mut pty)"
+---
+ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
+  1  s-<id1>  warned
+number (empty to quit): 1
+------------------------------------------------------------------------
+s-<id1>: warned
+executor: sh (Sh, <os>, Local, Stdin hand-off) program <sh>
+tree: none; only the step text is pinned
+locks: none
+timeout: none  rc expected: 0
+no gates: demo
+LINT WARN: '|| true' hides failures (script line 1)
+release: required before the agent reads output
+------------------------------------------------------------------------
+step text:
+------------------------------------------------------------------------
+export ORDO_RUN_ID='r-<id2>'
+export ORDO_STEP_ID='block'
+export ORDO_NONCE='<nonce>'
+export ORDO_ARTIFACTS='<root>/artifacts/r-<id2>'
+ordo__emit() { case "$2" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  case "$3" in (*'
+'*) printf 'ordo: newline in value of %s\n' "$2" >&2; return 2;; esac
+  case "$2" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  printf '::%s %s %s=%s\n' "$1" "$ORDO_NONCE" "$2" "$3"; }
+ordo_gate() { ordo__emit gate "$1" "$2"; }
+ordo_info() { ordo__emit info "$1" "$2"; }
+ordo_set()  { ordo__emit set  "$1" "$2"; }
+# --- step script ---
+echo one; false || true
+echo two >&2
+------------------------------------------------------------------------
+document sha256: <sha256>
+approve: type the first 8 hex digits of the document sha256, or n to decline: n
+declined: r-<id3>
+[exit 5]

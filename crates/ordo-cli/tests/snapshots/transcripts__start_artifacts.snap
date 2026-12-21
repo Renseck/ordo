@@ -1,0 +1,42 @@
+---
+source: crates/ordo-cli/tests/transcripts.rs
+expression: "transcript(&f, &mut pty)"
+---
+ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
+------------------------------------------------------------------------
+art: artifacts
+pipeline file: .ordo/pipelines/art.toml
+definitions: the working tree (no ref)
+executor: sh (Sh, <os>, Local, Stdin hand-off) program <sh>
+executor sh: unverified (no check ran)
+tree: none; only the step text is pinned
+run locks: none
+------------------------------------------------------------------------
+step 1 make (stage only): run on sh; timeout none; rc expected 0
+no gates: writes the plan
+step text:
+------------------------------------------------------------------------
+export ORDO_RUN_ID='r-<id1>'
+export ORDO_STEP_ID='make'
+# ORDO_NONCE: assigned at step start
+export ORDO_ARTIFACTS='<root>/artifacts/r-<id1>'
+export ORDO_ARTIFACT_PLAN='<root>/artifacts/r-<id1>/plan.bin'
+export ORDO_ARTIFACT_KEY='<root>/artifacts/r-<id1>/key'
+ordo__emit() { case "$2" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  case "$3" in (*'
+'*) printf 'ordo: newline in value of %s\n' "$2" >&2; return 2;; esac
+  case "$2" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  printf '::%s %s %s=%s\n' "$1" "$ORDO_NONCE" "$2" "$3"; }
+ordo_gate() { ordo__emit gate "$1" "$2"; }
+ordo_info() { ordo__emit info "$1" "$2"; }
+ordo_set()  { ordo__emit set  "$1" "$2"; }
+# --- step script ---
+printf 'abc\n' > "$ORDO_ARTIFACT_PLAN"; printf 'key\n' > "$ORDO_ARTIFACT_KEY"
+release: required before the agent reads output
+------------------------------------------------------------------------
+document sha256: <sha256>
+approve: type the first 8 hex digits of the document sha256, or n to decline: <short>
+--- step 1 make
+r-<id1>: succeeded
+the agent sees output after `ordo release r-<id1>`
+[exit 0]

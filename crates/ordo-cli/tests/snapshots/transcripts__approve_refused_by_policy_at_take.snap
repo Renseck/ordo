@@ -1,0 +1,7 @@
+---
+source: crates/ordo-cli/tests/transcripts.rs
+expression: "transcript(&f, &mut pty)"
+---
+ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
+ordo: s-<id1> (r-<id2>): policy-forbid: forbid: line 1: no decryption in ordo (echo hello)
+[exit 11]
