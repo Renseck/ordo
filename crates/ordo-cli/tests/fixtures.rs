@@ -200,6 +200,43 @@ fn a_tree_that_changes_while_the_run_waits_fails_it_and_offers_finally_steps_d30
 }
 
 #[test]
+fn an_accepted_finally_offer_is_offered_again_when_the_tree_moved_meanwhile_d123() {
+    let f = Fixture::new("fx-again");
+    let there = two_clones(&f);
+    let mut pty = f.pty(&["start", "change", "--input", "target=alpha"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    let text = pty.expect("approve step review: type");
+    let move_tree = |m: &str| f.git_at(&there, &["commit", "-q", "--allow-empty", "-m", m]);
+    move_tree("one");
+    pty.type_line(&last_hash(&text, "step document sha256: ")[..8]);
+    pty.expect("TREE CHANGED since approval: finally step report");
+    pty.expect("run finally step report");
+    // The offer names the tree it covers; then the tree moves while it is open.
+    let shown = head(&f, &there);
+    assert!(pty.text().contains(&format!("HEAD {shown}")));
+    move_tree("two");
+    pty.type_line("y");
+    pty.expect("TREE CHANGED since you accepted: finally step report is offered again");
+    pty.expect(&format!("HEAD {}", head(&f, &there)));
+    pty.type_line("y");
+    // Unchanged since the second offer: it runs, although it still differs from the approval.
+    assert_eq!(pty.wait(), 1, "{}", pty.text());
+    assert_eq!(pty.text().matches("run finally step report").count(), 2);
+    let r = record(&f);
+    assert_eq!(r["reason"], "tree-changed");
+    assert_eq!(r["finally"][0]["outcome"], "passed", "{r}");
+    let whats: Vec<&str> = r["approvals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["what"].as_str())
+        .filter(|w| w.starts_with("finally:"))
+        .collect();
+    assert_eq!(whats, ["finally:report", "finally:report"]);
+}
+
+#[test]
 fn a_gate_that_refers_to_a_waived_value_is_marked_input_waived_d39() {
     let f = Fixture::new("fx-waivers");
     two_clones(&f);

@@ -17,7 +17,7 @@ use ordo_exec::template::Fill;
 use ordo_gate::refs::{RunRefs, StepValues};
 use ordo_model::record::{
     Approval, Definition, DefinitionSource, GateResult, ObligationsRecord, RunKind, RunRecord,
-    RunState, StepOutcome, StepRecord, StepType, Warning,
+    RunState, StepOutcome, StepRecord, StepType, TreeRecord, Warning,
 };
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
@@ -255,6 +255,12 @@ struct Driver<'a> {
     blackout: Option<ordo_config::blackout::Hit>,
     /// The finally step last journaled as the current one (D107).
     finally_at: Option<usize>,
+    /// The window the human overrode with a note, and for which step: the repeated check does
+    /// not ask for that note again (D123).
+    overridden: Option<(usize, ordo_config::blackout::Hit)>,
+    /// The trees at the last re-check: what a finally offer shows, and an accepted one covers
+    /// (D123).
+    trees_now: Vec<TreeRecord>,
     /// The obligations this run opened and closed (section 11.7).
     obligations: ObligationsRecord,
 }
@@ -467,19 +473,26 @@ impl<'a> Driver<'a> {
         failed.map_or(Ok(input), Err)
     }
 
-    fn check_trees(&mut self) -> Input {
+    /// The tree re-check before a run step: against the approval and the definitions commit
+    /// (D30, D31), or against what the accepted offer showed (D123).
+    fn check_trees(&mut self, since_offer: bool) -> Input {
         if self.started_at.is_none() {
             self.started_at = Some(now());
         }
         let config = &self.project.config;
-        let (changed, _) =
-            self.p
-                .checked
-                .recheck(config, &config.policy.definitions, self.p.commit.as_deref());
-        let _ = self.journal(
-            "tree-checked",
-            json!({ "n": self.step().map(|s| s.n).ok(), "changed": changed }),
-        );
+        let policy = &config.policy.definitions;
+        let checked = &self.p.checked;
+        let (changed, now) = if since_offer {
+            checked.recheck_since(&self.trees_now, config, policy, None)
+        } else {
+            checked.recheck(config, policy, self.p.commit.as_deref())
+        };
+        self.trees_now = now;
+        let mut fields = json!({ "n": self.step().map(|s| s.n).ok(), "changed": changed });
+        if since_offer {
+            fields["since"] = json!("offer");
+        }
+        let _ = self.journal("tree-checked", fields);
         Input::TreesChecked { changed }
     }
 
@@ -674,15 +687,30 @@ impl<'a> Driver<'a> {
         Ok(answer)
     }
 
-    fn ask_finally(&mut self, tree_changed: bool, human: &mut dyn Human) -> Result<Input, Fail> {
+    fn ask_finally(
+        &mut self,
+        tree_changed: bool,
+        again: bool,
+        human: &mut dyn Human,
+    ) -> Result<Input, Fail> {
         let s = self.step()?;
         let _ = self.journal("waiting", json!({ "next": format!("finally {}", s.id) }));
-        if tree_changed {
+        if again {
+            say!(
+                human,
+                "TREE CHANGED since you accepted: finally step {} is offered again",
+                s.id
+            );
+        } else if tree_changed {
             say!(
                 human,
                 "TREE CHANGED since approval: finally step {} is not run automatically",
                 s.id
             );
+        }
+        // An accepted offer covers the trees as they are shown here.
+        if tree_changed {
+            crate::trees::print_trees(&self.trees_now, human);
         }
         let always = s.finally == Some(ordo_model::pipeline::FinallyWhen::Always);
         if always {
@@ -739,6 +767,14 @@ impl<'a> Driver<'a> {
         let Some(hit) = hit else {
             return Ok(Input::BlackoutClear);
         };
+        let same = |(step, known): &(usize, ordo_config::blackout::Hit)| {
+            *step == self.engine.current()
+                && (&known.resource, &known.lock, known.until)
+                    == (&hit.resource, &hit.lock, hit.until)
+        };
+        if self.overridden.as_ref().is_some_and(same) {
+            return Ok(Input::BlackoutClear);
+        }
         let until = hit.until.to_string();
         self.blackout = Some(hit);
         Ok(Input::BlackoutBlocked { until })
@@ -747,7 +783,7 @@ impl<'a> Driver<'a> {
     fn wait_blackout(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
         let (locks, expected) = self.step_resources()?;
         let id = self.step()?.id.clone();
-        let Some(hit) = self.blackout.take() else {
+        let Some(mut hit) = self.blackout.take() else {
             return Ok(Input::BlackoutClear);
         };
         let store = self.store;
@@ -761,15 +797,20 @@ impl<'a> Driver<'a> {
             expected,
             by: &self.by,
         };
-        Ok(crate::blackout::wait(
+        let given = self.approvals.len();
+        let input = crate::blackout::wait(
             &self.project.config,
             &w,
-            hit,
+            &mut hit,
             &self.p.run_id,
             &mut self.approvals,
             &journal,
             human,
-        ))
+        );
+        if self.approvals.len() > given {
+            self.overridden = Some((self.engine.current(), hit));
+        }
+        Ok(input)
     }
 
     fn waivers(&mut self, gates: &[String], human: &mut dyn Human) -> Result<Vec<Input>, Fail> {
@@ -807,7 +848,8 @@ impl<'a> Driver<'a> {
             Action::WaitForLocks { holder } => Some(self.wait(holder, human)?),
             Action::CheckBlackout => Some(self.check_blackout()?),
             Action::WaitForBlackout { .. } => Some(self.wait_blackout(human)?),
-            Action::CheckTrees => Some(self.check_trees()),
+            Action::CheckTrees => Some(self.check_trees(false)),
+            Action::CheckTreesSinceOffer => Some(self.check_trees(true)),
             Action::StartStep => Some(self.start_step(human)?),
             Action::KillStep => None,
             Action::AskWaiver { gates } => {
@@ -819,7 +861,10 @@ impl<'a> Driver<'a> {
                 last
             }
             Action::AskApproval => Some(self.ask_approval(human)?),
-            Action::AskFinally { tree_changed } => Some(self.ask_finally(tree_changed, human)?),
+            Action::AskFinally {
+                tree_changed,
+                again,
+            } => Some(self.ask_finally(tree_changed, again, human)?),
             Action::ReleaseStepLocks => {
                 self.step_held = None;
                 self.table.released(&self.p.run_id, &self.step_locks);
@@ -901,6 +946,8 @@ pub fn execute(
         journal_failed: vec![None; p.steps.len()],
         blackout: None,
         finally_at: None,
+        overridden: None,
+        trees_now: Vec::new(),
         obligations: ObligationsRecord::default(),
     };
     if p.pre.is_none() {

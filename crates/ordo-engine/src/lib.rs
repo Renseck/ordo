@@ -127,8 +127,10 @@ pub enum Action {
         /// When the window ends (RFC 3339 UTC).
         until: String,
     },
-    /// Re-check HEAD and dirty status of every execution tree.
+    /// Re-check HEAD and dirty status of every execution tree against the approval.
     CheckTrees,
+    /// Re-check them against what the finally offer just accepted showed (D123).
+    CheckTreesSinceOffer,
     /// Start the step.
     StartStep,
     /// Kill the running step's tree.
@@ -151,6 +153,8 @@ pub enum Action {
     AskFinally {
         /// Whether the tree re-check before it found a change (highlighted).
         tree_changed: bool,
+        /// Whether it was accepted before, and the trees changed since (D123).
+        again: bool,
     },
     /// The run is over.
     End {

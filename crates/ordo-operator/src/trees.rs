@@ -244,9 +244,21 @@ impl Trees {
         tree: &TreePolicy,
         commit: Option<&str>,
     ) -> (bool, Vec<TreeRecord>) {
+        self.recheck_since(&self.records, config, tree, commit)
+    }
+
+    /// Re-checks every tree like [`Trees::recheck`], against `since`, the records of an earlier
+    /// check of this run (D123).
+    pub fn recheck_since(
+        &self,
+        since: &[TreeRecord],
+        config: &ProjectConfig,
+        tree: &TreePolicy,
+        commit: Option<&str>,
+    ) -> (bool, Vec<TreeRecord>) {
         let mut changed = false;
         let mut now = Vec::new();
-        for (i, before) in self.involved.iter().zip(&self.records) {
+        for (i, before) in self.involved.iter().zip(since) {
             let Some(probe) = &i.probe else {
                 now.push(before.clone());
                 continue;
