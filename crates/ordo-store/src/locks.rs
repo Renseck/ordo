@@ -7,6 +7,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The longest lock or obligation name.
 pub const MAX_NAME: usize = 128;
@@ -55,6 +56,11 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// How long an operator client tries again for a busy `console.lock` before it refuses (D122).
+pub const CONSOLE_RETRY: Duration = Duration::from_millis(250);
+/// The pause between two tries.
+const CONSOLE_PAUSE: Duration = Duration::from_millis(10);
+
 /// The path of `console.lock`.
 pub fn console_lock_path(project_dir: &Path) -> PathBuf {
     project_dir.join("console.lock")
@@ -75,6 +81,22 @@ impl ConsoleLock {
             Ok(()) => Ok(Some(ConsoleLock { _file: file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// Takes `console.lock`, trying again for at most [`CONSOLE_RETRY`] while it is busy (D122):
+    /// a status probe holds it for an instant, an operator client for its whole life.
+    pub fn acquire(project_dir: &Path) -> io::Result<Option<ConsoleLock>> {
+        let start = Instant::now();
+        loop {
+            if let Some(lock) = ConsoleLock::try_acquire(project_dir)? {
+                return Ok(Some(lock));
+            }
+            let left = CONSOLE_RETRY.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            std::thread::sleep(left.min(CONSOLE_PAUSE));
         }
     }
 }
@@ -214,6 +236,30 @@ mod tests {
         assert!(!console_lock_free(&dir).unwrap_or(true));
         drop(first);
         assert!(console_lock_free(&dir).unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_probe_does_not_refuse_an_operator_client_but_another_client_does_d122() {
+        let dir = temp("retry");
+        // The probe's shared lock, held until the first try has certainly failed.
+        let probe = open_lock_file(&console_lock_path(&dir)).unwrap_or_else(|e| panic!("{e}"));
+        probe.try_lock_shared().unwrap_or_else(|e| panic!("{e}"));
+        let busy = ConsoleLock::try_acquire(&dir).unwrap_or_else(|e| panic!("{e}"));
+        assert!(busy.is_none());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(probe);
+        });
+        let got = ConsoleLock::acquire(&dir).unwrap_or_else(|e| panic!("{e}"));
+        assert!(got.is_some());
+        let _ = release.join();
+        // Another client keeps it: refused, and not before the retry time is over.
+        let start = Instant::now();
+        let second = ConsoleLock::acquire(&dir).unwrap_or_else(|e| panic!("{e}"));
+        assert!(second.is_none());
+        assert!(start.elapsed() >= CONSOLE_RETRY);
+        drop(got);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
