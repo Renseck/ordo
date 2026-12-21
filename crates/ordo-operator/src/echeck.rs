@@ -17,6 +17,7 @@ use ordo_store::locks::{LockError, acquire_all};
 use serde_json::{Value, json};
 
 use crate::ctx::{Project, Source, var};
+use crate::human::Sink;
 
 /// The refusal reason of a run on an executor whose check failed (D34).
 pub const REFUSED: &str = "policy-executor-check";
@@ -78,7 +79,7 @@ pub struct Checks {
 impl Checks {
     /// Runs the check of every executor of the project with one (operator-client start), and
     /// prints each result.
-    pub fn at_start(project: &Project, store: &ProjectStore) -> Checks {
+    pub fn at_start(project: &Project, store: &ProjectStore, human: &mut dyn Sink) -> Checks {
         let mut checks = Checks::default();
         for (name, e) in &project.config.executors {
             if e.check.is_none() {
@@ -89,7 +90,7 @@ impl Checks {
             };
             let sha = ordo_exec::process::sha256_hex(table.to_string().as_bytes());
             let r = checks.result(project, store, e, &sha);
-            say!("{}", r.line(name));
+            say!(human, "{}", r.line(name));
         }
         checks
     }

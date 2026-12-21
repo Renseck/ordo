@@ -3,6 +3,7 @@
 //! executes, and only after the human typed the hash (hard rule 3); the executed text is the
 //! in-memory approved copy.
 
+use crate::human::{self, Human, Kind, Line, Note, Sink, Subject, approve_run, ask, operator, yes};
 use crate::out::{note, put, say};
 use ordo_exec::visible::field;
 use std::time::Instant;
@@ -30,31 +31,26 @@ use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{self, Origin};
 use crate::prun;
 use crate::runs::{self, event, now};
-use crate::term::{self, Line, Term};
 use crate::trees::{print_trees, tree_kind};
 
 /// The operator client's session: the project, the store, `console.lock`, the outer job's
 /// result (D27) and the terminal, after crash recovery.
-struct Session {
+struct Session<H> {
     project: Project,
     store: ProjectStore,
     _console: ConsoleLock,
     outer: Result<(), String>,
-    term: Term,
+    human: H,
     checks: Checks,
 }
 
-fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> {
-    if term::agent_context() {
-        return Err(Fail::new(
-            Exit::AgentContext,
-            format!(
-                "{what} is an operator command: run it in your own terminal (not through an agent)"
-            ),
-        ));
-    }
+fn session<H: Human>(
+    flag: Option<&std::path::Path>,
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> Result<Session<H>, Fail> {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, true)?;
+    let state = ctx::state(&project, true, out)?;
     if !ordo_store::statedir::locks_observable(&state.facts, &state.resolved) {
         return Err(Fail::new(
             Exit::State,
@@ -74,27 +70,32 @@ fn session(flag: Option<&std::path::Path>, what: &str) -> Result<Session, Fail> 
     // through the suspended spawn.
     let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
-        note!("ordo: {line}");
+        note!(out, "ordo: {line}");
     }
-    let mut term = Term::start();
+    let mut human = human();
     // D34: every executor with a check, once per operator-client start.
-    let mut checks = Checks::at_start(&project, &store);
+    let mut checks = Checks::at_start(&project, &store, &mut human);
     // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
-    crate::rrun::offer_all(&project, &store, &mut term, &mut checks)?;
+    crate::rrun::offer_all(&project, &store, &mut human, &mut checks)?;
     Ok(Session {
         project,
         store,
         _console: console,
         outer,
-        term,
+        human,
         checks,
     })
 }
 
 /// `ordo approve [<sub-id>]`.
-pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
-    let mut s = session(flag, "approve")?;
-    let Some(id) = choose(&s.store, sub, &mut s.term)? else {
+pub fn approve<H: Human>(
+    flag: Option<&std::path::Path>,
+    sub: Option<&str>,
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> CmdResult {
+    let mut s = session(flag, out, human)?;
+    let Some(id) = choose(&s.store, sub, &mut s.human)? else {
         return Ok(Exit::Ok);
     };
     ordo_exec::ignore_interrupts(true);
@@ -136,8 +137,14 @@ pub fn approve(flag: Option<&std::path::Path>, sub: Option<&str>) -> CmdResult {
 
 /// `ordo start <pipeline> [--input k=v...]` (D35): the operator starts a pipeline; missing
 /// inputs are asked for, then the approval document is shown like `approve`.
-pub fn start(flag: Option<&std::path::Path>, id: &str, pairs: &[String]) -> CmdResult {
-    let mut s = session(flag, "start")?;
+pub fn start<H: Human>(
+    flag: Option<&std::path::Path>,
+    id: &str,
+    pairs: &[String],
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> CmdResult {
+    let mut s = session(flag, out, human)?;
     let invalid = |m: String| Fail::new(Exit::Invalid, m);
     let loaded = s
         .project
@@ -171,17 +178,17 @@ struct Op<'a> {
     project: &'a Project,
     store: &'a ProjectStore,
     outer: &'a Result<(), String>,
-    term: &'a mut Term,
+    human: &'a mut dyn Human,
     checks: &'a mut Checks,
 }
 
-impl Session {
+impl<H: Human> Session<H> {
     fn op(&mut self) -> Op<'_> {
         Op {
             project: &self.project,
             store: &self.store,
             outer: &self.outer,
-            term: &mut self.term,
+            human: &mut self.human,
             checks: &mut self.checks,
         }
     }
@@ -230,7 +237,7 @@ fn start_with(
     origin: Origin,
 ) -> CmdResult {
     let (project, store) = (s.project, s.store);
-    let term = &mut *s.term;
+    let human = &mut *s.human;
     let config = &project.config;
     let sub = match &origin {
         Origin::Request { sub, .. } => Some(sub.clone()),
@@ -269,11 +276,11 @@ fn start_with(
         choices,
         checks: &mut *s.checks,
     };
-    let inputs = match form.ask(given, ends.pre.as_mut(), term) {
+    let inputs = match form.ask(given, ends.pre.as_mut(), human) {
         Ok(inputs) => inputs,
         Err(FormEnd::Declined) => {
             let run = ends.end(created, RunState::Rejected, "declined")?;
-            say!("declined: {run}");
+            say!(human, "declined: {run}");
             return Ok(Exit::Rejected);
         }
         Err(FormEnd::Invalid(message)) => {
@@ -337,31 +344,17 @@ fn start_with(
             ));
         }
     };
-    pipeline::show(&prepared, project);
-    if !ask_hash(term, &prepared.doc_sha256) {
+    pipeline::show(&prepared, project, human);
+    if !approve_run(human, &prepared.run_id, &prepared.doc_sha256) {
         let run = ends.end(
             prun::created_fields(&prepared),
             RunState::Rejected,
             "declined",
         )?;
-        say!("declined: {run}");
+        say!(human, "declined: {run}");
         return Ok(Exit::Rejected);
     }
-    prun::execute(project, store, &prepared, term)
-}
-
-/// Asks for the first 8 hex digits of `sha`; `false` when the human declines.
-pub fn ask_hash(term: &mut Term, sha: &str) -> bool {
-    let prompt = "approve: type the first 8 hex digits of the document sha256, or n to decline: ";
-    loop {
-        match term.ask(prompt) {
-            Line::Text(t) if t.trim() == &sha[..8] => return true,
-            Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                say!("that is not the document's hash");
-            }
-            _ => return false,
-        }
-    }
+    prun::execute(project, store, &prepared, human)
 }
 
 /// The input form (D35): asks for each input not given, in name order, until the value is
@@ -384,7 +377,7 @@ impl Form<'_> {
         &mut self,
         mut values: BTreeMap<String, String>,
         mut pre: Option<&mut PreRun>,
-        term: &mut Term,
+        human: &mut dyn Human,
     ) -> Result<BTreeMap<String, String>, FormEnd> {
         for (name, spec) in &self.pipeline.inputs {
             if values.contains_key(name) {
@@ -399,7 +392,7 @@ impl Form<'_> {
                         p,
                         name,
                         cmd,
-                        term,
+                        human,
                         self.checks,
                     )?;
                     let found = ordo_config::inputs::checked_choices(name, spec, found)
@@ -417,7 +410,14 @@ impl Form<'_> {
                 Some(given) => {
                     validate(name, spec, given, known.as_deref()).map_err(FormEnd::Invalid)?
                 }
-                None => ask_input(name, spec, known.as_deref(), term).ok_or(FormEnd::Declined)?,
+                None => {
+                    let subject = Subject {
+                        run: pre.as_ref().map(|p| p.run_id.clone()),
+                        sha256: None,
+                    };
+                    ask_input(name, spec, known.as_deref(), &subject, human)
+                        .ok_or(FormEnd::Declined)?
+                }
             };
             values.insert(name.clone(), value);
         }
@@ -429,10 +429,11 @@ fn ask_input(
     name: &str,
     spec: &ordo_model::pipeline::InputSpec,
     known: Option<&[String]>,
-    term: &mut Term,
+    subject: &Subject,
+    human: &mut dyn Human,
 ) -> Option<String> {
     for (i, c) in known.unwrap_or_default().iter().enumerate() {
-        say!("{:>3}  {}", i + 1, field(c));
+        say!(human, "{:>3}  {}", i + 1, field(c));
     }
     let hint = match spec.input_type {
         InputType::Choice if spec.multi => {
@@ -444,7 +445,8 @@ fn ask_input(
         InputType::String => format!("matching {}", spec.pattern.as_deref().unwrap_or_default()),
     };
     loop {
-        let Line::Text(t) = term.ask(&format!("input {name} ({hint}; empty to quit): ")) else {
+        let prompt = format!("input {name} ({hint}; empty to quit): ");
+        let Line::Text(t) = ask(human, Kind::Input, subject, &prompt) else {
             return None;
         };
         let t = t.trim();
@@ -469,7 +471,7 @@ fn ask_input(
         };
         match validate(name, spec, &value, known) {
             Ok(v) => return Some(v),
-            Err(e) => say!("{e}"),
+            Err(e) => say!(human, "{e}"),
         }
     }
 }
@@ -536,7 +538,7 @@ fn take_start(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
 fn choose(
     store: &ProjectStore,
     sub: Option<&str>,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Result<Option<String>, Fail> {
     let queued = store.queued().map_err(internal("queue"))?;
     if let Some(id) = sub {
@@ -546,7 +548,7 @@ fn choose(
         return Ok(Some(id.to_owned()));
     }
     if queued.is_empty() {
-        say!("the queue is empty");
+        say!(human, "the queue is empty");
         return Ok(None);
     }
     for (i, id) in queued.iter().enumerate() {
@@ -556,10 +558,15 @@ fn choose(
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v["title"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        say!("{:>3}  {id}  {}", i + 1, field(&title));
+        say!(human, "{:>3}  {id}  {}", i + 1, field(&title));
     }
     loop {
-        match term.ask("number (empty to quit): ") {
+        match ask(
+            human,
+            Kind::Pick,
+            &Subject::none(),
+            "number (empty to quit): ",
+        ) {
             Line::Text(t) if t.trim().is_empty() => return Ok(None),
             Line::Text(t) => {
                 let pick = t
@@ -622,7 +629,7 @@ pub fn refuse_as(
 
 fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
     let (project, store, outer) = (s.project, s.store, s.outer);
-    let term = &mut *s.term;
+    let human = &mut *s.human;
     let config = &project.config;
     let checked = std::str::from_utf8(bytes)
         .map_err(|_| "the submission is not valid UTF-8".to_owned())
@@ -680,7 +687,7 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
         ));
     }
     let prepared = prepare(project, store, block, bytes, s.checks)?;
-    show(&prepared, sub, project);
+    show(&prepared, sub, project, human);
     // D34: a failed executor check refuses the run when it is taken, blocks included.
     if prepared.check.state == ordo_model::record::CheckState::Failed {
         let run = refuse(
@@ -719,29 +726,20 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
             format!("{sub} ({run}): refused by the ad-hoc policy: {reason}"),
         ));
     }
-    let prompt = "approve: type the first 8 hex digits of the document sha256, or n to decline: ";
-    loop {
-        match term.ask(prompt) {
-            Line::Text(t) if t.trim() == &prepared.doc_sha256[..8] => break,
-            Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                say!("that is not the document's hash");
-            }
-            _ => {
-                let created = created_fields(&prepared, sub);
-                let run = refuse(
-                    store,
-                    config,
-                    Some(sub),
-                    created,
-                    RunState::Rejected,
-                    "declined",
-                )?;
-                say!("declined: {run}");
-                return Ok(Exit::Rejected);
-            }
-        }
+    if !approve_run(human, &prepared.run_id, &prepared.doc_sha256) {
+        let created = created_fields(&prepared, sub);
+        let run = refuse(
+            store,
+            config,
+            Some(sub),
+            created,
+            RunState::Rejected,
+            "declined",
+        )?;
+        say!(human, "declined: {run}");
+        return Ok(Exit::Rejected);
     }
-    execute(project, store, sub, prepared, term)
+    execute(project, store, sub, prepared, human)
 }
 
 /// Why a block cannot run without the operator client's own job (D27): a tty block needs it,
@@ -767,15 +765,15 @@ fn take_refusal(e: BlockError) -> (Exit, String, String) {
     }
 }
 
-fn show(p: &Prepared, sub: &str, project: &Project) {
+fn show(p: &Prepared, sub: &str, project: &Project, human: &mut dyn Sink) {
     let b = &p.block;
     let rule = "-".repeat(72);
-    say!("{rule}\n{sub}: {}", field(&b.title));
+    say!(human, "{rule}\n{sub}: {}", field(&b.title));
     if let Some(c) = &b.context {
-        say!("context: {}", field(c));
+        say!(human, "context: {}", field(c));
     }
     if let Some(by) = &b.submitted_by {
-        say!("submitted by: {}", field(by));
+        say!(human, "submitted by: {}", field(by));
     }
     let e = &p.executor;
     let program = p.program.as_ref().map_or_else(
@@ -783,6 +781,7 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
         |x| field(&x.display().to_string()),
     );
     say!(
+        human,
         "executor: {} ({:?}, {:?}, {:?}, {:?} hand-off{}) program {program}",
         p.name,
         e.dialect,
@@ -792,12 +791,13 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
         if b.tty { ", tty" } else { "" }
     );
     if let Source::Ref { name, commit, .. } = &project.source {
-        say!("definitions: {name} at {commit}");
+        say!(human, "definitions: {name} at {commit}");
     }
-    print_trees(&p.trees);
+    print_trees(&p.trees, human);
     let mut locks = b.locks.clone();
     locks.extend(e.locks.iter().cloned());
     say!(
+        human,
         "locks: {}",
         if locks.is_empty() {
             "none".into()
@@ -806,6 +806,7 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
         }
     );
     say!(
+        human,
         "timeout: {}  rc expected: {}",
         b.timeout.as_deref().unwrap_or("none"),
         b.rc
@@ -813,25 +814,32 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
     for g in &b.gates {
         let spec = serde_json::to_string(g).unwrap_or_default();
         say!(
+            human,
             "gate: {spec}{}",
             if g.is_waivable() { "  (waivable)" } else { "" }
         );
     }
     for (i, parser) in b.parsers.iter().enumerate() {
-        say!("parser {} {}", i + 1, parser.parser.as_str());
+        say!(human, "parser {} {}", i + 1, parser.parser.as_str());
         for g in &parser.gates {
             let spec = serde_json::to_string(g).unwrap_or_default();
             say!(
+                human,
                 "parser gate: {spec}{}",
                 if g.is_waivable() { "  (waivable)" } else { "" }
             );
         }
     }
     if let Some(n) = &b.no_gates {
-        say!("no gates: {}", field(n));
+        say!(human, "no gates: {}", field(n));
     }
     for o in &b.outcomes {
-        say!("outcome: when {} -> {}", field(&o.when), field(&o.action));
+        say!(
+            human,
+            "outcome: when {} -> {}",
+            field(&o.when),
+            field(&o.action)
+        );
     }
     for l in &p.lints {
         let at = l
@@ -839,12 +847,14 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
             .map(|n| format!(" (script line {n})"))
             .unwrap_or_default();
         say!(
+            human,
             "LINT {}: {}{at}",
             l.severity.to_uppercase(),
             field(&l.message)
         );
     }
     say!(
+        human,
         "release: {}",
         if p.release_required {
             "required before the agent reads output"
@@ -852,28 +862,27 @@ fn show(p: &Prepared, sub: &str, project: &Project) {
             "none"
         }
     );
-    say!("{rule}\nstep text:\n{rule}");
-    put!("{}", p.text);
-    say!("{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!(human, "{rule}\nstep text:\n{rule}");
+    put!(human, "{}", p.text);
+    say!(human, "{rule}\ndocument sha256: {}", p.doc_sha256);
 }
 
 /// `ordo release <run>`: the human releases a record to the agent (spec 12.4).
-pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
-    if term::agent_context() {
-        return Err(Fail::new(
-            Exit::AgentContext,
-            "release is an operator command: run it in your own terminal",
-        ));
-    }
+pub fn release<H: Human>(
+    flag: Option<&std::path::Path>,
+    run: &str,
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, true)?;
+    let state = ctx::state(&project, true, out)?;
     let store = state.store;
     let mut record = store
         .read_record(run)
         .map_err(internal("record"))?
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("{run} has no record yet")))?;
     if record.release.is_some() {
-        say!("{run} is already released");
+        say!(out, "{run} is already released");
         return Ok(Exit::Ok);
     }
     let bad = runs::raw_mismatches(&record, &store.run_dir(run));
@@ -887,20 +896,25 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
         ));
     }
     say!(
+        out,
         "{run}: {} — {}",
         field(&record.title),
         runs::state_name(record.state)
     );
     for s in record.steps.iter().chain(&record.finally) {
-        print_gates(s);
+        print_gates(s, out);
     }
-    let mut term = Term::start();
-    if !term.yes("release the full record (output, gate values, infos) to the agent? [y/N] ") {
+    let mut human = human();
+    if !yes(
+        &mut human,
+        &Subject::run(run),
+        "release the full record (output, gate values, infos) to the agent? [y/N] ",
+    ) {
         return Ok(Exit::Ok);
     }
     let sha256 =
         runs::release_hash(&record).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    let by = term::operator();
+    let by = operator();
     record.release = Some(ordo_model::record::Release {
         by: by.clone(),
         at: now(),
@@ -914,22 +928,21 @@ pub fn release(flag: Option<&std::path::Path>, run: &str) -> CmdResult {
             &event("released", start, json!({ "sha256": sha256, "by": by })),
         )
         .map_err(internal("journal"))?;
-    say!("released {run}");
+    say!(human, "released {run}");
     Ok(Exit::Ok)
 }
 
 /// `ordo dismiss <name>` (D50, D90): dismisses an open obligation after asking for a note,
 /// recorded in `obligations/dismissed.jsonl`. Not open: exit 12; an empty note, Ctrl-C or end
 /// of input dismisses nothing: exit 5.
-pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
-    if term::agent_context() {
-        return Err(Fail::new(
-            Exit::AgentContext,
-            "dismiss is an operator command: run it in your own terminal",
-        ));
-    }
+pub fn dismiss<H: Human>(
+    flag: Option<&std::path::Path>,
+    name: &str,
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, true)?;
+    let state = ctx::state(&project, true, out)?;
     let store = state.store;
     let not_open = || Fail::new(Exit::NotFound, format!("obligation {name} is not open"));
     let open = store
@@ -937,44 +950,47 @@ pub fn dismiss(flag: Option<&std::path::Path>, name: &str) -> CmdResult {
         .map_err(internal("obligation"))?
         .ok_or_else(not_open)?;
     say!(
+        out,
         "obligation {name}: opened by run {} step {} at {}",
         open["run"].as_str().unwrap_or(""),
         open["step"].as_str().unwrap_or(""),
         open["opened_at"].as_str().unwrap_or("")
     );
-    let mut term = Term::start();
-    let note = match term.ask("dismissal note (empty: dismiss nothing): ") {
-        Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),
+    let mut human = human();
+    let prompt = "dismissal note (empty: dismiss nothing): ";
+    let note = match human::note(&mut human, &Subject::none(), prompt) {
+        Note::Text(n) => n,
         _ => {
-            say!("nothing dismissed");
+            say!(human, "nothing dismissed");
             return Ok(Exit::Rejected);
         }
     };
     let dismissed = store
-        .dismiss_obligation(name, &term::operator(), &now(), &note)
+        .dismiss_obligation(name, &operator(), &now(), &note)
         .map_err(internal("obligation"))?;
     if !dismissed {
         return Err(not_open());
     }
-    say!("dismissed {name}");
+    say!(human, "dismissed {name}");
     Ok(Exit::Ok)
 }
 
 /// `ordo prune`: offers runs past `[retention]` for deletion (spec 12.5); without
 /// `[retention]` nothing is offered.
-pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
-    if term::agent_context() {
-        return Err(Fail::new(
-            Exit::AgentContext,
-            "prune is an operator command: run it in your own terminal",
-        ));
-    }
+pub fn prune<H: Human>(
+    flag: Option<&std::path::Path>,
+    out: &mut dyn Sink,
+    human: impl FnOnce() -> H,
+) -> CmdResult {
     let project = ctx::load_project(flag)?;
     let Some(retention) = project.config.retention.clone() else {
-        say!("no [retention] in the project config: nothing is offered for pruning");
+        say!(
+            out,
+            "no [retention] in the project config: nothing is offered for pruning"
+        );
         return Ok(Exit::Ok);
     };
-    let state = ctx::state(&project, true)?;
+    let state = ctx::state(&project, true, out)?;
     let store = state.store;
     let runs = store.runs().map_err(internal("runs"))?;
     let kept = store.obligation_runs().map_err(internal("obligations"))?;
@@ -1007,20 +1023,24 @@ pub fn prune(flag: Option<&std::path::Path>) -> CmdResult {
         }
     }
     if offer.is_empty() {
-        say!("nothing to prune");
+        say!(out, "nothing to prune");
         return Ok(Exit::Ok);
     }
     for r in &offer {
-        say!("{r}");
+        say!(out, "{r}");
     }
-    let mut term = Term::start();
-    if !term.yes(&format!("delete these {} runs? [y/N] ", offer.len())) {
+    let mut human = human();
+    if !yes(
+        &mut human,
+        &Subject::none(),
+        &format!("delete these {} runs? [y/N] ", offer.len()),
+    ) {
         return Ok(Exit::Ok);
     }
     for r in &offer {
         std::fs::remove_dir_all(store.run_dir(r)).map_err(internal(r))?;
     }
-    say!("pruned {}", offer.len());
+    say!(human, "pruned {}", offer.len());
     Ok(Exit::Ok)
 }
 

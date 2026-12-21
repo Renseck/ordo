@@ -1,6 +1,7 @@
 //! Blackout windows in the operator client (spec 11.2; D49, D88, D94): the check before a run
 //! step or a choices command, the wait as `blocked`, and the override with a note.
 
+use crate::human::{Human, Kind, Line, Note, Subject, ask, note};
 use crate::out::say;
 use jiff::{SignedDuration, Timestamp};
 use ordo_config::blackout::{Hit, TZDB_CRATE, blocked, tzdb_version};
@@ -11,7 +12,6 @@ use ordo_model::record::{Approval, TzdbRecord};
 use serde_json::{Value, json};
 
 use crate::runs::now;
-use crate::term::{Line, Term};
 
 /// The journal event that ends a blackout wait (the window ended, or an override).
 pub const CLEARED: &str = ordo_store::view::BLACKOUT_CLEARED;
@@ -54,9 +54,10 @@ pub fn wait(
     config: &ProjectConfig,
     w: &Waiting,
     mut hit: Hit,
+    run: &str,
     approvals: &mut Vec<Approval>,
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Input {
     loop {
         let until = hit.until.to_string();
@@ -65,14 +66,15 @@ pub fn wait(
             json!({ "reason": "blackout", "lock": hit.lock, "resource": hit.resource, "until": until }),
         );
         say!(
+            human,
             "blocked: blackout on {} (window {}) until {until}; waiting (Ctrl-C to cancel or override)",
             field(&hit.lock),
             field(&hit.resource)
         );
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if term.interrupted() {
-                match ask(term) {
+            if human.interrupted() {
+                match ask_window(human, &Subject::run(run)) {
                     Answer::Cancel => return Input::Cancel,
                     Answer::Override(note) => {
                         let approval = Approval {
@@ -110,18 +112,18 @@ enum Answer {
     Wait,
 }
 
-fn ask(term: &mut Term) -> Answer {
+fn ask_window(human: &mut dyn Human, subject: &Subject) -> Answer {
     let prompt =
         "\r\nblackout: c to cancel the run, o to override with a note, Enter to keep waiting: ";
-    let Line::Text(t) = term.ask(prompt) else {
+    let Line::Text(t) = ask(human, Kind::Blackout, subject, prompt) else {
         return Answer::Cancel;
     };
     match t.trim() {
         "c" => Answer::Cancel,
-        "o" => match term.ask("override note (empty: keep waiting): ") {
-            Line::Text(n) if !n.trim().is_empty() => Answer::Override(n.trim().to_owned()),
-            Line::Text(_) => Answer::Wait,
-            _ => Answer::Cancel,
+        "o" => match note(human, subject, "override note (empty: keep waiting): ") {
+            Note::Text(n) => Answer::Override(n),
+            Note::Empty => Answer::Wait,
+            Note::Interrupt | Note::Eof => Answer::Cancel,
         },
         _ => Answer::Wait,
     }
@@ -132,20 +134,23 @@ fn ask(term: &mut Term) -> Answer {
 /// override, `Some(Err(()))` when the form ends.
 pub fn for_choices(
     config: &ProjectConfig,
+    run: &str,
     input: &str,
     locks: &[String],
     by: &str,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Option<Result<Approval, ()>> {
     let hit = check(config, locks, None)?;
     say!(
+        human,
         "blackout on {} (window {}) until {}: the choices command for {input} does not run",
         field(&hit.lock),
         field(&hit.resource),
         hit.until
     );
-    let note = match term.ask("override note (empty: stop the form): ") {
-        Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),
+    let prompt = "override note (empty: stop the form): ";
+    let note = match note(human, &Subject::run(run), prompt) {
+        Note::Text(n) => n,
         _ => return Some(Err(())),
     };
     Some(Ok(Approval {

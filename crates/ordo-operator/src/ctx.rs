@@ -1,6 +1,7 @@
 //! A command's context: the definitions tree and its project config (spec 6.1, 6.7, 14.2), and
 //! the project's state dir (spec 4.1-4.3).
 
+use crate::human::Sink;
 use crate::out::note;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -337,11 +338,12 @@ pub struct State {
 
 /// Resolves the state dir (announcing an override on stderr) and runs the collision check. A
 /// writing command also probes the mode and refuses in read-only mode (exit 13).
-pub fn state(project: &Project, write: bool) -> Result<State, Fail> {
+pub fn state(project: &Project, write: bool, human: &mut dyn Sink) -> Result<State, Fail> {
     let facts = facts()?;
     let resolved = statedir::resolve(&facts).map_err(|e| Fail::new(Exit::State, e.to_string()))?;
     if let Some(dir) = &facts.override_dir {
         note!(
+            human,
             "ordo: state dir overridden by ORDO_STATE_DIR={}",
             dir.display()
         );

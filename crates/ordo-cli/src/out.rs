@@ -8,14 +8,9 @@ macro_rules! say {
     ($($t:tt)*) => { println!("{}", ordo_exec::visible::text(&format!($($t)*))) };
 }
 
-/// `print!` for a human.
-macro_rules! put {
-    ($($t:tt)*) => { print!("{}", ordo_exec::visible::text(&format!($($t)*))) };
-}
-
 /// `eprintln!` for a human.
 macro_rules! note {
     ($($t:tt)*) => { eprintln!("{}", ordo_exec::visible::text(&format!($($t)*))) };
 }
 
-pub(crate) use {note, put, say};
+pub(crate) use {note, say};

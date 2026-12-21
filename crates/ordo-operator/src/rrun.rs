@@ -3,6 +3,7 @@
 //! document. The stored document is history; the human's new approval of the recovery
 //! document is the authority (hard rule 3).
 
+use crate::human::{Human, approve_run};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -19,7 +20,6 @@ use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{ExecPrep, Kind, Origin, PPrepared, PStep, RecoveredVar, Recovery, document};
 use crate::runs::{self, event};
-use crate::term::Term;
 use crate::trees::Trees;
 
 /// The event in the interrupted run that names its recovery run: it is offered once (D91).
@@ -342,7 +342,7 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 pub fn offer_all(
     project: &Project,
     store: &ProjectStore,
-    term: &mut Term,
+    human: &mut dyn Human,
     checks: &mut Checks,
 ) -> Result<(), Fail> {
     for (run, events) in candidates(store) {
@@ -350,16 +350,16 @@ pub fn offer_all(
             Ok(Some(p)) => p,
             Ok(None) => continue,
             Err(why) => {
-                note!("ordo: {run}: no recovery offered: {why}");
+                note!(human, "ordo: {run}: no recovery offered: {why}");
                 continue;
             }
         };
         // `recovered-by` is journaled only once the human has answered: by the recovery run
         // after its approval is stored, or below after a decline. A client that dies during
         // the offer leaves the run to be offered again.
-        let result = approve_and_run(project, store, &p, term);
+        let result = approve_and_run(project, store, &p, human);
         if let Err(f) = result {
-            note!("ordo: recovery {}: {}", p.run_id, f.message);
+            note!(human, "ordo: recovery {}: {}", p.run_id, f.message);
         }
     }
     Ok(())
@@ -369,12 +369,12 @@ fn approve_and_run(
     project: &Project,
     store: &ProjectStore,
     p: &PPrepared,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> CmdResult {
-    crate::pipeline::show(p, project);
-    if crate::approve::ask_hash(term, &p.doc_sha256) {
+    crate::pipeline::show(p, project, human);
+    if approve_run(human, &p.run_id, &p.doc_sha256) {
         ordo_exec::ignore_interrupts(true);
-        let result = crate::prun::execute(project, store, p, term);
+        let result = crate::prun::execute(project, store, p, human);
         ordo_exec::ignore_interrupts(false);
         return result;
     }
@@ -389,7 +389,7 @@ fn approve_and_run(
         "declined",
     )?;
     mark_recovered(store, p)?;
-    say!("declined: {}", p.run_id);
+    say!(human, "declined: {}", p.run_id);
     Ok(Exit::Rejected)
 }
 

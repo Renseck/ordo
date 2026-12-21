@@ -15,6 +15,7 @@ ordo-engine = { path = "crates/ordo-engine" }
 ordo-exec = { path = "crates/ordo-exec" }
 ordo-gate = { path = "crates/ordo-gate" }
 ordo-model = { path = "crates/ordo-model" }
+ordo-operator = { path = "crates/ordo-operator" }
 ordo-store = { path = "crates/ordo-store" }
 
 # Each dependency is justified in docs/decisions.md (D9). Add none without a line there.

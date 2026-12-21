@@ -82,7 +82,7 @@ fn print_step(s: &ordo_model::record::StepRecord, finally: bool, withheld: bool)
 /// `ordo show <id> [--json] [--output]`.
 pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, false)?;
+    let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let store = &state.store;
     let (run, _sub) = match target(store, id)? {
         Target::Queued { id, state } => {
@@ -193,7 +193,7 @@ pub fn log(
     tail: Option<usize>,
 ) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, false)?;
+    let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let store = &state.store;
     let Target::Run { id: run, .. } = target(store, id)? else {
         return Err(Fail::new(Exit::Withheld, "output withheld: no run yet"));
@@ -261,7 +261,7 @@ fn merged(dir: &Path) -> Vec<u8> {
 /// `ordo runs [--state s] [--limit N] [--json]`.
 pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, false)?;
+    let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let store = &state.store;
     let mut rows = Vec::new();
     for run in store
@@ -318,7 +318,7 @@ pub fn wait(
         .transpose()
         .map_err(|e| Fail::new(Exit::Usage, format!("--timeout: {e}")))?;
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, false)?;
+    let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let observable = observable(&state);
     let started = Instant::now();
     let mut said = false;
@@ -371,7 +371,7 @@ fn print_observed(v: &Value, as_json: bool) {
 /// `ordo status [<id>]`: one observation, or the project overview.
 pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, false)?;
+    let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     if let Some(id) = id {
         let o = observe(&state.store, observable(&state), id, false)?;
         print_observed(&o.json, as_json);
@@ -398,7 +398,7 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         }
     }
     let leftovers = runs::all_leftovers(store);
-    let unverified = crate::recovery::unverified(store);
+    let unverified = ordo_operator::recovery::unverified(store);
     let obligations = open_obligations(store);
     if as_json {
         println!(
@@ -557,7 +557,8 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
             .iter()
             .map(runs::Unreadable::to_json)
             .collect();
-        checks["unverified_recovery"] = unverified_json(&crate::recovery::unverified(&store));
+        checks["unverified_recovery"] =
+            unverified_json(&ordo_operator::recovery::unverified(&store));
         checks["obligations"] = open_obligations(&store);
     }
     if as_json {
