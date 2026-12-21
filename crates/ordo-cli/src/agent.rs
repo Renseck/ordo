@@ -61,13 +61,8 @@ fn checked_block(project: &Project, text: &str) -> Result<Submission, Fail> {
 /// `ordo executors [--json]`.
 pub fn executors(flag: Option<&Path>, as_json: bool) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let path = var("PATH");
-    let ext = var("PATHEXT");
     let mut list = Vec::new();
     for (name, e) in &project.config.executors {
-        let native = e.os == ordo_exec::env::host_os();
-        let resolves =
-            native.then(|| resolve_program(&e.program, path.as_deref(), ext.as_deref()).is_some());
         list.push(json!({
             "name": name,
             "dialect": e.dialect,
@@ -77,7 +72,7 @@ pub fn executors(flag: Option<&Path>, as_json: bool) -> CmdResult {
             "tty": e.handoff == ordo_model::project::Handoff::File,
             "tree": if e.workdir.is_some() { "git" } else { "none" },
             "locks": e.locks,
-            "program_resolves": resolves,
+            "program_resolves": program_resolves(e),
         }));
     }
     if as_json {
@@ -99,6 +94,18 @@ pub fn executors(flag: Option<&Path>, as_json: bool) -> CmdResult {
         );
     }
     Ok(Exit::Ok)
+}
+
+/// Whether an executor's program resolves on this host; `None` for one of another OS.
+pub fn program_resolves(e: &ordo_model::project::Executor) -> Option<bool> {
+    (e.os == ordo_exec::env::host_os()).then(|| {
+        resolve_program(
+            &e.program,
+            var("PATH").as_deref(),
+            var("PATHEXT").as_deref(),
+        )
+        .is_some()
+    })
 }
 
 /// What `validate` reads (D53).

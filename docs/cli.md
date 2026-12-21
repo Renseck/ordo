@@ -19,7 +19,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo show <id> [--json] [--output]` | safe | a run's record; output and values only after release |
 | `ordo log <id> [--step N] [--stream out\|err\|merged] [--text\|--raw] [--tail N]` | safe | a step's stored output; exit 8 before release |
 | `ordo schema [<name>] [--write]` | safe | prints a JSON Schema, or regenerates `schema/v1` |
-| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, shells, operator client, sensitive artifacts not deleted, open obligations |
+| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, definitions source and policy result, executors (program resolves, can be verified; no check runs), shells, operator client, sensitive artifacts not deleted, open obligations |
 | `ordo help exit-codes` | safe | the exit code table below |
 | `ordo approve [<sub-id>]` | interactive | takes a block or start request, shows the approval view, runs it after the human types the short hash |
 | `ordo start <pipeline> [--input k=v...]` | interactive | starts a pipeline: asks for missing inputs, shows the approval view, runs it after the human types the short hash |

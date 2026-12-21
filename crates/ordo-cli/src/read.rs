@@ -507,6 +507,39 @@ fn outer_job() -> String {
     }
 }
 
+/// Where the definitions came from and what the policy said when they were loaded (D121).
+fn definitions_json(project: &Result<ctx::Project, Fail>) -> Value {
+    match project {
+        Ok(p) => match &p.source {
+            ctx::Source::Ref { name, commit, .. } => {
+                json!({ "source": "ref", "ref": name, "commit": commit, "policy": "passed" })
+            }
+            ctx::Source::Worktree => json!({ "source": "worktree", "policy": "no ref" }),
+        },
+        Err(f) if f.exit == Exit::Policy => {
+            json!({ "source": "ref", "policy": "refused", "error": f.message })
+        }
+        Err(_) => Value::Null,
+    }
+}
+
+/// Per executor whether its program resolves and whether the operator client can verify it
+/// (D121): a check is declared and the definitions passed the policy (D33). No check runs here.
+fn executors_json(project: &ctx::Project) -> Value {
+    let from_ref = matches!(project.source, ctx::Source::Ref { .. });
+    let one = |(name, e): (&String, &ordo_model::project::Executor)| {
+        let why = match (e.check.is_some(), from_ref) {
+            (false, _) => Some("no check declared"),
+            (true, false) => Some("definitions from the working tree (D33)"),
+            (true, true) => None,
+        };
+        json!({ "name": name, "program_resolves": crate::agent::program_resolves(e),
+                "check_declared": e.check.is_some(), "can_be_verified": why.is_none(),
+                "why_not": why })
+    };
+    project.config.executors.iter().map(one).collect()
+}
+
 /// `ordo doctor [--json]`: what this ordo sees; changes nothing outside this process.
 pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
     let facts = ctx::facts()?;
@@ -527,6 +560,8 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
         "user_config": facts.user_config_path.as_ref().map(|p| p.display().to_string()),
         "project": project.as_ref().map(|p| p.config.id.clone()).ok(),
         "project_error": project.as_ref().err().map(|f| f.message.clone()),
+        "definitions": definitions_json(&project),
+        "executors": project.as_ref().map(executors_json).ok(),
         "shells": shells,
         "agent_context": crate::term::agent_context(),
         "outer_job": outer_job(),
