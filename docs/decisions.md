@@ -421,7 +421,7 @@ Rejected:
 - A mark for every pwsh file: an implicit default, and bash and sh would execute the mark as text.
 - No Windows PowerShell 5.1 executors: it is the only PowerShell on a stock Windows host.
 
-## D27 No outer job, no tty steps
+## D27 No outer job, no tty steps (amended by D125)
 
 Decision: if the operator client cannot put itself in its own job object (`contain_self` fails), tty blocks are
 refused when taken, before anything is spawned: the run ends `rejected`, reason `no-outer-job`, exit 13, with the OS
@@ -1588,8 +1588,14 @@ a size bound, unknown fields refused, `id` checked with `is_id` and against the 
 through D110. A valid request for a run the client runs is journaled (`cancel-requested`), removed, and then does
 exactly what the client's own cancel does at that point, without a y/N; section 11.5 derives each point from line
 mode's code (a request at the run-approval hash prompt declines, exit 5, as Ctrl-C there does). A request is never
-applied at a finally offer: the journal event says so, `ordo cancel` prints it and keeps waiting. A second request for
-the same run does nothing new. At start a client removes and journals every request for a run it does not run. The
+applied at a finally offer: the journal event says so, `ordo cancel` prints it and keeps waiting. A request names what
+it is for: `ordo cancel` reads the journal before its y/N, and in the finally phase the question and the request name
+the step the run is at (`step`: `n`, `id`). Without `step` a request applies only outside the finally phase; with it,
+only while the run is at exactly that step. So a finally step can be cancelled after the run was, and a request that
+arrives late never kills a clean-up. A second request for the same run, or the same finally step, does nothing new.
+The run journals `finally-step` (`n`, `id`, how the main phase ended) when it arrives at one. At start a client
+removes and journals every request for a run it does not run; one it cannot remove or journal is reported and skipped.
+`cancel` in the record is the first cancel applied, also when the run ended `rejected`, `declined` or `failed`. The
 record states `cancel.source` (`console` or `request`) and, for a request, the requester's labels (`by`, `pid`, `tty`)
 as unverified. `ordo cancel` exits 14 in an agent context, 13 in WSL with a non-local state dir, 4 when `console.lock`
 is free, 12 for an unknown id, 6 on `--timeout`, else with the run's code once it ended. (S3, S11.5, S13.1, S13.4)
@@ -1605,6 +1611,8 @@ Rejected:
 - A local listener: D3's reasons hold; the journal is the acknowledgement, and a peer's identity is the same OS user.
 - A request, then a direct kill when the client does not act: a hidden second behaviour.
 - A console-only key: no cancel when the console's terminal is out of reach.
+- One request that cancels whatever the run is at: one meant for a main step would kill the clean-up it arrives at.
+- The step in each `blocked` event: it leaves the time between waits, a tree check for one, without a step.
 
 ## D108 console.toml for the console's view defaults
 
@@ -1857,3 +1865,23 @@ timeout.
 Rejected:
 
 - The run ending `cancelled`: nothing was approved yet, and every other way out of the form declines.
+
+## D125 A Windows PTY step's early descendants join its job (amends D27)
+
+Decision: right after a Windows PTY child is assigned to its per-run job, ordo lists the processes of the outer job and
+adds those descended from that child to the same per-run job: by parent chain, where a parent counts only when its
+creation time is not later than its child's, since process ids are reused. It repeats until a pass finds nothing new.
+Built in P2b; the code does not go into the copied `kill.rs` unless planrun needs the same fix. (S9.1)
+
+What remains: a process whose parent already exited when the list is made, or one that detached from the console. The
+PTY is closed right after the kill, which ends the processes still attached to its console (V42), so only a detached
+process, or an orphan that also left the console, outlives the cancel; it lives until the operator client exits.
+
+Rationale: a PTY child cannot start suspended (V29), so a grandchild can start before the assignment, and it survives
+the cancel (V42). In a console that lives for hours the outer job's end comes too late. Joined to the per-run job, each
+process belongs to a known run, also with concurrent runs.
+
+Rejected:
+
+- After a cancel, killing whatever in the outer job belongs to no live run: ordo's own git, check, hash and rm helpers
+  and the conhost.exe of other runs are in the outer job too.

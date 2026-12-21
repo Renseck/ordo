@@ -14,6 +14,7 @@ pub const CANCEL_KEY: u8 = 0x1D;
 /// output is held back from the screen (the record gets it as it comes).
 pub struct Passthrough<'a> {
     human: &'a mut dyn Human,
+    run: &'a str,
     asking: bool,
     cancel: bool,
     held: Vec<u8>,
@@ -21,10 +22,11 @@ pub struct Passthrough<'a> {
 
 impl<'a> Passthrough<'a> {
     /// Enters raw mode, unless the session is raw already (Windows).
-    pub fn enter(human: &'a mut dyn Human) -> Passthrough<'a> {
+    pub fn enter(human: &'a mut dyn Human, run: &'a str) -> Passthrough<'a> {
         human.enter_passthrough();
         Passthrough {
             human,
+            run,
             asking: false,
             cancel: false,
             held: Vec::new(),
@@ -35,6 +37,9 @@ impl<'a> Passthrough<'a> {
     fn answer(&mut self, key: u8) {
         self.asking = false;
         self.cancel = matches!(key, b'y' | b'Y');
+        if self.cancel {
+            self.human.cancelled(self.run);
+        }
         self.human.write_passthrough(if self.cancel {
             b"y\r\nordo: cancelling the run\r\n"
         } else {
@@ -86,6 +91,11 @@ impl Screen for Passthrough<'_> {
     }
 
     fn cancel_requested(&mut self) -> bool {
+        if !self.cancel && self.human.cancel_request(self.run) {
+            self.cancel = true;
+            self.human
+                .write_passthrough(b"\r\nordo: cancelling the run\r\n");
+        }
         self.cancel
     }
 }

@@ -1,6 +1,7 @@
 //! ordo-store: state dir resolution and mode, queue, journal, records and locks (spec section 4),
 //! and what a run looks like from outside (D101).
 
+pub mod cancel;
 pub mod exit;
 pub mod files;
 pub mod locks;

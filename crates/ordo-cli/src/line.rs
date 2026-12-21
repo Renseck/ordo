@@ -56,3 +56,9 @@ pub fn prune(project: Option<&Path>) -> CmdResult {
     decides("prune")?;
     ordo_operator::prune::prune(project, &mut Stdio, Term::start)
 }
+
+/// `ordo cancel <id>` (spec 11.5, D107).
+pub fn cancel(project: Option<&Path>, id: &str, timeout: Option<&str>) -> CmdResult {
+    decides("cancel")?;
+    crate::cancel::cancel(project, id, timeout)
+}

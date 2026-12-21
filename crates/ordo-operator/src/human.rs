@@ -7,6 +7,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
+use ordo_store::cancel::FinallyStep;
+
+use crate::requests::Cancelled;
 
 /// Where a client shows text for a human. The text is already safe for a terminal (D110).
 pub trait Sink {
@@ -25,6 +28,8 @@ pub enum Line {
     Interrupt,
     /// The input closed.
     Eof,
+    /// The question was withdrawn: a cancel request was applied to the run (D107).
+    Requested,
 }
 
 /// What a question is for.
@@ -36,6 +41,8 @@ pub enum Kind {
     StepHash,
     /// Yes or no.
     YesNo,
+    /// A finally offer, yes or no: a cancel request never answers it (D107).
+    Finally,
     /// A note; empty means no.
     Note,
     /// An input's value or choice (D35).
@@ -112,8 +119,9 @@ pub struct Answer {
 
 /// A client's side of the conversation.
 pub trait Human: Sink {
-    /// Shows the question and waits for its answer ([`Question::answer`]).
-    fn ask(&mut self, question: &Question) -> Answer;
+    /// Shows the question and waits for its answer ([`Question::answer`]). While it waits it
+    /// calls `stop` at least every 100 ms, and answers [`Line::Requested`] once that is true.
+    fn ask(&mut self, question: &Question, stop: &mut dyn FnMut() -> bool) -> Answer;
 
     /// Whether the human pressed Ctrl-C while no question was open; clears it.
     fn interrupted(&mut self) -> bool;
@@ -132,6 +140,27 @@ pub trait Human: Sink {
 
     /// The keystrokes typed since the last call; never recorded (hard rule 7).
     fn passthrough_keys(&mut self) -> Option<Vec<u8>>;
+
+    /// `run` is now at this finally step, or at none: a cancel request must name it (D107).
+    fn at_finally(&mut self, _run: &str, _step: Option<FinallyStep>) {}
+
+    /// Whether a cancel request for `run` was taken and applies now. A client does not
+    /// implement this or the next two: the flows' own wrapper does.
+    fn cancel_request(&mut self, run: &str) -> bool {
+        let _ = run;
+        false
+    }
+
+    /// Notes that the human cancelled `run`, for its record.
+    fn cancelled(&mut self, run: &str) {
+        let _ = run;
+    }
+
+    /// How `run` was cancelled, if it was.
+    fn cancel_of(&self, run: &str) -> Option<Cancelled> {
+        let _ = run;
+        None
+    }
 }
 
 /// The operator, for approvals and releases.
@@ -157,7 +186,7 @@ pub(crate) fn ask(human: &mut dyn Human, kind: Kind, subject: &Subject, prompt: 
         prompt: format!("{lead}{}", ordo_exec::visible::field(rest)),
     };
     loop {
-        let answer = human.ask(&question);
+        let answer = human.ask(&question, &mut || false);
         if answer.id == question.id && answer.subject == question.subject {
             return answer.line;
         }
@@ -176,17 +205,34 @@ pub(crate) enum YesNo {
 }
 
 /// Asks a yes/no question.
-pub(crate) fn yes_no(human: &mut dyn Human, subject: &Subject, prompt: &str) -> YesNo {
-    match ask(human, Kind::YesNo, subject, prompt) {
+pub(crate) fn yes_no(human: &mut dyn Human, kind: Kind, subject: &Subject, prompt: &str) -> YesNo {
+    match ask(human, kind, subject, prompt) {
         Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => YesNo::Yes,
         Line::Text(_) => YesNo::No,
-        Line::Interrupt | Line::Eof => YesNo::Stop,
+        Line::Interrupt | Line::Eof | Line::Requested => YesNo::Stop,
     }
 }
 
 /// Asks a yes/no question; anything but `y` or `yes` is no.
 pub(crate) fn yes(human: &mut dyn Human, subject: &Subject, prompt: &str) -> bool {
-    yes_no(human, subject, prompt) == YesNo::Yes
+    yes_no(human, Kind::YesNo, subject, prompt) == YesNo::Yes
+}
+
+/// A yes/no question about no run, for a command outside the flows (`ordo cancel`).
+pub fn ask_yes(human: &mut dyn Human, prompt: &str) -> bool {
+    yes(human, &Subject::none(), prompt)
+}
+
+/// After Ctrl-C: whether to cancel `run`. A request that arrives meanwhile is a yes.
+pub(crate) fn confirm_cancel(human: &mut dyn Human, run: &str, prompt: &str) -> bool {
+    match ask(human, Kind::YesNo, &Subject::run(run), prompt) {
+        Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => {
+            human.cancelled(run);
+            true
+        }
+        Line::Requested => true,
+        Line::Text(_) | Line::Interrupt | Line::Eof => false,
+    }
 }
 
 /// What the human said to a request for a note.
@@ -196,7 +242,7 @@ pub(crate) enum Note {
     Text(String),
     /// Nothing but spaces.
     Empty,
-    /// Ctrl-C.
+    /// Ctrl-C, or a cancel request.
     Interrupt,
     /// End of input.
     Eof,
@@ -207,7 +253,7 @@ pub(crate) fn note(human: &mut dyn Human, subject: &Subject, prompt: &str) -> No
     match ask(human, Kind::Note, subject, prompt) {
         Line::Text(t) if t.trim().is_empty() => Note::Empty,
         Line::Text(t) => Note::Text(t.trim().to_owned()),
-        Line::Interrupt => Note::Interrupt,
+        Line::Interrupt | Line::Requested => Note::Interrupt,
         Line::Eof => Note::Eof,
     }
 }
@@ -219,7 +265,7 @@ pub(crate) enum Approval {
     Approved,
     /// `n`, or end of input.
     Declined,
-    /// Ctrl-C.
+    /// Ctrl-C, or a cancel request.
     Interrupt,
 }
 
@@ -239,7 +285,7 @@ pub(crate) fn hash(
             Line::Text(t) if Some(t.trim()) == short => return Approval::Approved,
             Line::Text(t) if matches!(t.trim(), "n" | "N" | "no") => return Approval::Declined,
             Line::Text(_) => crate::out::say!(human, "{wrong}"),
-            Line::Interrupt => return Approval::Interrupt,
+            Line::Interrupt | Line::Requested => return Approval::Interrupt,
             Line::Eof => return Approval::Declined,
         }
     }
@@ -296,7 +342,7 @@ mod tests {
     }
 
     impl Human for Script {
-        fn ask(&mut self, q: &Question) -> Answer {
+        fn ask(&mut self, q: &Question, _: &mut dyn FnMut() -> bool) -> Answer {
             self.asked += 1;
             match self.answers.pop_front() {
                 Some(f) => f(q),

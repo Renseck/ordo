@@ -593,6 +593,45 @@ pub struct Release {
     pub sha256: String,
 }
 
+/// Where a run's cancel came from (D107).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CancelSource {
+    /// The operator client that ran it.
+    Console,
+    /// A request by `ordo cancel`.
+    Request,
+}
+
+/// Who asked for a cancel from outside, as they said: nothing here is verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Requester {
+    /// The OS user.
+    pub by: String,
+    /// The process id.
+    pub pid: u32,
+    /// The terminal, when it has a name.
+    pub tty: Option<String>,
+    /// Always false: the labels are the requester's own.
+    pub verified: bool,
+}
+
+/// How a run was cancelled (D107).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelRecord {
+    /// The operator client or a request.
+    pub source: CancelSource,
+    /// When it was applied (UTC, RFC 3339).
+    pub at: String,
+    /// The operator, or the requester's label.
+    pub by: String,
+    /// The requester's labels, for a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<Requester>,
+}
+
 /// The whole record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -645,6 +684,9 @@ pub struct RunRecord {
     pub choices: Vec<ChoicesRecord>,
     /// Obligations (P1).
     pub obligations: ObligationsRecord,
+    /// The run's first cancel, when it was cancelled (D107).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<CancelRecord>,
     /// The release, once released.
     pub release: Option<Release>,
 }

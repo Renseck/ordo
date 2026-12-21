@@ -2,6 +2,7 @@
 //! prune). Every command carries its agent mode in `after_help` (spec section 13.1).
 
 mod agent;
+mod cancel;
 mod line;
 mod out;
 mod read;
@@ -209,6 +210,15 @@ enum Command {
         /// The run id.
         run: String,
     },
+    /// Ask the operator client that runs a run to cancel it, and wait for the run to end.
+    #[command(after_help = "Agent: interactive")]
+    Cancel {
+        /// A run id, or the submission it was taken from.
+        id: String,
+        /// Stop waiting after this long: <int>(s|m|h); exit 6. The request stays.
+        #[arg(long)]
+        timeout: Option<String>,
+    },
     /// Offer runs past [retention] for deletion; runs named by an open obligation are kept.
     #[command(after_help = "Agent: interactive")]
     Prune,
@@ -265,6 +275,7 @@ fn main() -> ExitCode {
         Command::Approve { id } => line::approve(project, id.as_deref()),
         Command::Start { pipeline, inputs } => line::start(project, &pipeline, &inputs),
         Command::Release { run } => line::release(project, &run),
+        Command::Cancel { id, timeout } => line::cancel(project, &id, timeout.as_deref()),
         Command::Prune => line::prune(project),
         Command::Dismiss { name } => line::dismiss(project, &name),
     };

@@ -18,6 +18,7 @@ mod pipeline;
 mod prun;
 pub mod prune;
 pub mod recovery;
+pub mod requests;
 mod rrun;
 pub mod runs;
 mod trees;

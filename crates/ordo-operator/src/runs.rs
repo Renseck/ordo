@@ -227,6 +227,7 @@ pub fn bare_record(
         tzdb: None,
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
+        cancel: None,
         release: None,
     }
 }
@@ -278,6 +279,7 @@ pub fn recover(
             );
             // D36: what the run's choices commands recorded before the crash.
             (record.approvals, record.choices) = crate::choices::from_events(&events);
+            record.cancel = crate::requests::from_events(&events);
             store.write_record(&record)?;
         }
         report.push(format!("{run}: marked interrupted"));

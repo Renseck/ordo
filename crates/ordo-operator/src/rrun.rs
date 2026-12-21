@@ -387,6 +387,7 @@ fn approve_and_run(
         created,
         RunState::Rejected,
         "declined",
+        human.cancel_of(&p.run_id),
     )?;
     mark_recovered(store, p)?;
     say!(human, "declined: {}", p.run_id);

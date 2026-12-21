@@ -137,6 +137,18 @@ impl Run {
         self.current >= self.plan.main.len()
     }
 
+    /// The finally step the run is at, from its own locks to its end; `None` in the main phase,
+    /// while the run waits for its pipeline locks, and once it is over.
+    pub fn finally_step(&self) -> Option<usize> {
+        let at = self.in_finally() && !matches!(self.sub, Sub::RunLocks | Sub::Done);
+        at.then_some(self.current)
+    }
+
+    /// How the main phase ended: `None` when it succeeded or still runs.
+    pub fn main_result(&self) -> Option<RunState> {
+        self.result.map(|(state, _)| state)
+    }
+
     /// A step's outcome, once known.
     pub fn outcome(&self, index: usize) -> Option<StepOutcome> {
         self.outcomes.get(index).copied().flatten()
