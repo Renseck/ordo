@@ -3,6 +3,7 @@
 //! the record. Only the operator client calls it, after the human approved (hard rule 3); the
 //! executed text is the in-memory approved copy.
 
+use crate::admission::{Admission, Claim};
 use crate::human::{self, Human, Note, Sink, Subject, confirm_cancel, operator};
 use crate::out::{note, say};
 use crate::passthrough::Passthrough;
@@ -31,6 +32,7 @@ use ordo_model::record::{
 use ordo_model::{GateSpec, ParsedValue, ProjectConfig, Submission};
 use ordo_store::ProjectStore;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all};
+use ordo_store::view::LOCK_FAILED;
 use serde_json::{Value, json};
 
 use crate::ctx::{Project, Source, var};
@@ -953,6 +955,7 @@ pub fn execute(
     store: &ProjectStore,
     sub: &str,
     p: Prepared,
+    table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
     let config = &project.config;
@@ -984,6 +987,9 @@ pub fn execute(
     locks.dedup();
     let mut engine = BlockRun::new();
     let mut held: Option<HeldLocks> = None;
+    let mut blocked = None;
+    // A block has no pipeline locks, so it is never refused by the lock order (D103).
+    let _entered = table.enter(Claim::new(&p.run_id, &[], []));
     let mut ran: Option<Ran> = None;
     let mut started_at = None;
     let mut blackout = None;
@@ -1003,19 +1009,39 @@ pub fn execute(
             Action::AcquireLocks => match acquire_all(store.dir(), &locks) {
                 Ok(h) => {
                     held = Some(h);
+                    table.took(&p.run_id, &locks);
                     let _ = journal("lock-acquired", json!({ "locks": locks }));
                     Some(Input::LocksAcquired)
                 }
-                Err(LockError::Busy(holder)) => Some(Input::LocksBusy { holder }),
-                Err(e) => return Err(Fail::new(Exit::State, e.to_string())),
+                Err(LockError::Busy(lock)) => {
+                    let why = Blocked::lock(store, table, lock);
+                    let holder = why.name();
+                    blocked = Some(why);
+                    Some(Input::LocksBusy { holder })
+                }
+                Err(e) => Some(lock_failed(&e, &journal, human)),
             },
             Action::WaitForLocks { holder } => {
-                let _ = journal("blocked", json!({ "lock": holder }));
-                say!(
+                let why = blocked
+                    .take()
+                    .unwrap_or_else(|| Blocked::lock(store, table, holder));
+                let mut attempt = || match acquire_all(store.dir(), &locks) {
+                    Ok(h) => {
+                        held = Some(h);
+                        table.took(&p.run_id, &locks);
+                        let _ = journal("lock-acquired", json!({ "locks": locks }));
+                        Ok(None)
+                    }
+                    Err(LockError::Busy(lock)) => Ok(Some(Blocked::lock(store, table, lock))),
+                    Err(e) => Err(e),
+                };
+                Some(wait_for_locks(
+                    &p.run_id,
+                    why,
+                    &journal,
+                    &mut attempt,
                     human,
-                    "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
-                );
-                Some(wait_for_locks(store, &p.run_id, &locks, &mut held, human))
+                ))
             }
             Action::CheckBlackout => {
                 // D88: blocks are checked like any run step.
@@ -1094,6 +1120,7 @@ pub fn execute(
             }
             Action::ReleaseLocks => {
                 held = None;
+                table.released(&p.run_id, &locks);
                 let _ = journal("lock-released", json!({ "locks": locks }));
                 None
             }
@@ -1208,29 +1235,125 @@ pub fn engine_fail(e: ordo_engine::Unexpected) -> Fail {
     Fail::new(Exit::Internal, e.to_string())
 }
 
-pub fn wait_for_locks(
-    store: &ProjectStore,
-    run: &str,
-    locks: &[String],
-    held: &mut Option<HeldLocks>,
+/// Why a run waits for locks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    /// A lock is busy; the run that holds it, when one is known (O13).
+    Lock {
+        /// The lock.
+        lock: String,
+        /// Its holder.
+        holder: Holder,
+    },
+    /// Starting could deadlock with these runs (D103).
+    Order(Vec<String>),
+}
+
+/// Who holds a busy lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holder {
+    /// A run of this operator client.
+    Run(String),
+    /// Nobody this client knows, but this run's journal took the lock and never released it.
+    Journal(String),
+    /// Nobody known.
+    Unknown,
+}
+
+impl Blocked {
+    /// The wait for `lock`, with its holder from the client's table, else from the journals.
+    pub fn lock(store: &ProjectStore, table: &Admission, lock: String) -> Blocked {
+        let holder = match table.holder(&lock) {
+            Some(run) => Holder::Run(run),
+            None => {
+                ordo_store::view::last_taker(store, &lock).map_or(Holder::Unknown, Holder::Journal)
+            }
+        };
+        Blocked::Lock { lock, holder }
+    }
+
+    /// The name the engine passes on.
+    pub fn name(&self) -> String {
+        match self {
+            Blocked::Lock { lock, .. } => lock.clone(),
+            Blocked::Order(runs) => runs.join(", "),
+        }
+    }
+
+    fn fields(&self) -> Value {
+        match self {
+            Blocked::Lock { lock, holder } => {
+                let holder = match holder {
+                    Holder::Run(run) | Holder::Journal(run) => Some(run),
+                    Holder::Unknown => None,
+                };
+                json!({ "lock": lock, "holder": holder })
+            }
+            Blocked::Order(runs) => json!({ "reason": "lock-order", "runs": runs }),
+        }
+    }
+
+    fn line(&self) -> String {
+        let why = match self {
+            Blocked::Lock { lock, holder } => match holder {
+                Holder::Run(run) => format!("lock {lock} is held by run {run}"),
+                Holder::Journal(run) => {
+                    format!("lock {lock} is held; run {run} took it last and never released it")
+                }
+                Holder::Unknown => format!("lock {lock} is held, by no run ordo knows of"),
+            },
+            Blocked::Order(runs) => format!(
+                "starting now could deadlock with {} (lock order)",
+                runs.join(", ")
+            ),
+        };
+        format!("blocked: {why}; waiting (Ctrl-C to cancel)")
+    }
+}
+
+/// One try to take locks: taken, or why not.
+pub type Attempt = Result<Option<Blocked>, LockError>;
+
+/// A lock could not be tried: shown and journaled; the run fails with a reason of its own
+/// (`lock-failed`), never as a cancel nobody asked for.
+pub fn lock_failed(
+    e: &LockError,
+    journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
     human: &mut dyn Human,
 ) -> Input {
+    let _ = journal(LOCK_FAILED, json!({ "error": e.to_string() }));
+    note!(human, "ordo: {}", field(&e.to_string()));
+    Input::LocksFailed
+}
+
+/// Waits until `attempt` takes the locks, or the human cancels. Why it waits is shown and
+/// journaled at first and whenever it changes.
+pub fn wait_for_locks(
+    run: &str,
+    first: Blocked,
+    journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
+    attempt: &mut dyn FnMut() -> Attempt,
+    human: &mut dyn Human,
+) -> Input {
+    let mut why = first;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if human.cancel_request(run) {
-            return Input::Cancel;
-        }
-        if human.interrupted() && confirm_cancel(human, run, "cancel the run? [y/N] ") {
-            return Input::Cancel;
-        }
-        match acquire_all(store.dir(), locks) {
-            Ok(h) => {
-                *held = Some(h);
-                return Input::LocksAcquired;
+        let _ = journal("blocked", why.fields());
+        say!(human, "{}", why.line());
+        why = loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if human.cancel_request(run) {
+                return Input::Cancel;
             }
-            Err(LockError::Busy(_)) => {}
-            Err(_) => return Input::Cancel,
-        }
+            if human.interrupted() && confirm_cancel(human, run, "cancel the run? [y/N] ") {
+                return Input::Cancel;
+            }
+            match attempt() {
+                Ok(None) => return Input::LocksAcquired,
+                Ok(Some(now)) if now == why => {}
+                Ok(Some(now)) => break now,
+                Err(e) => return lock_failed(&e, journal, human),
+            }
+        };
     }
 }
 
@@ -1301,8 +1424,7 @@ pub fn ask_waivers(
 mod tests {
     use ordo_model::project::Redact;
 
-    use super::redact_rules;
-    use crate::exit::Exit;
+    use super::*;
 
     #[test]
     fn a_redaction_rule_that_does_not_compile_is_an_error_naming_it() {
@@ -1326,6 +1448,102 @@ mod tests {
             "{}",
             fail.message
         );
+    }
+
+    /// Notes what it is shown.
+    #[derive(Default)]
+    struct Shown(String);
+
+    impl Sink for Shown {
+        fn out(&mut self, text: &str) {
+            self.0.push_str(text);
+        }
+        fn err(&mut self, text: &str) {
+            self.0.push_str(text);
+        }
+    }
+
+    impl Human for Shown {
+        fn ask(&mut self, q: &human::Question, _: &mut dyn FnMut() -> bool) -> human::Answer {
+            q.answer(human::Line::Eof)
+        }
+        fn interrupted(&mut self) -> bool {
+            false
+        }
+        fn live(&mut self, _: Stream, _: &str) {}
+        fn enter_passthrough(&mut self) {}
+        fn leave_passthrough(&mut self) {}
+        fn write_passthrough(&mut self, _: &[u8]) {}
+        fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_lock_wait_names_the_holder_and_tells_every_change_once_o13() {
+        let lock = |holder| Blocked::Lock {
+            lock: "host:a".into(),
+            holder,
+        };
+        let mut later = vec![
+            Ok(None),
+            Ok(Some(lock(Holder::Run("r-2".into())))),
+            Ok(Some(Blocked::Order(vec!["r-1".into(), "r-3".into()]))),
+            Ok(Some(Blocked::Order(vec!["r-1".into(), "r-3".into()]))),
+        ];
+        let events = std::cell::RefCell::new(Vec::new());
+        let journal = |ev: &str, fields: Value| {
+            events.borrow_mut().push((ev.to_owned(), fields));
+            Ok(())
+        };
+        let mut human = Shown::default();
+        let input = wait_for_locks(
+            "r-9",
+            Blocked::Order(vec!["r-1".into()]),
+            &journal,
+            &mut || later.pop().unwrap_or(Ok(None)),
+            &mut human,
+        );
+        assert_eq!(input, Input::LocksAcquired);
+        let lines: Vec<&str> = human.0.lines().collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].contains("could deadlock with r-1 (lock order)"));
+        assert!(lines[1].contains("could deadlock with r-1, r-3"));
+        assert!(lines[2].contains("lock host:a is held by run r-2"));
+        let events = events.into_inner();
+        assert_eq!(events[1].1["reason"], "lock-order");
+        assert_eq!(events[2].1, json!({ "lock": "host:a", "holder": "r-2" }));
+    }
+
+    #[test]
+    fn a_lock_error_during_the_wait_is_shown_and_journaled_and_no_cancel() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let journal = |ev: &str, fields: Value| {
+            events.borrow_mut().push((ev.to_owned(), fields));
+            Ok(())
+        };
+        let mut human = Shown::default();
+        let input = wait_for_locks(
+            "r-9",
+            Blocked::Order(vec!["r-1".into()]),
+            &journal,
+            &mut || {
+                Err(LockError::Io {
+                    name: "host:a".into(),
+                    source: std::io::Error::other("the disk is gone"),
+                })
+            },
+            &mut human,
+        );
+        assert_eq!(input, Input::LocksFailed);
+        assert!(
+            human.0.contains("lock host:a: the disk is gone"),
+            "{}",
+            human.0
+        );
+        let events = events.into_inner();
+        assert_eq!(events[1].0, "lock-failed");
+        assert_eq!(events[1].1["error"], "lock host:a: the disk is gone");
     }
 
     #[test]

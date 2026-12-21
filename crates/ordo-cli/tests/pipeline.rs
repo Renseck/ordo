@@ -899,3 +899,49 @@ fn a_multi_choice_is_one_canonical_set_from_the_command_line_and_the_form_d37_d8
     );
     assert_eq!(code(&o), 10, "{}", common::err(&o));
 }
+
+/// A lock file that cannot be opened: a directory stands in its place.
+#[test]
+fn a_lock_error_ends_the_run_failed_with_its_reason_and_finally_steps_follow() {
+    let step = |id: &str, locks: &str| {
+        format!(
+            "id = \"{id}\"\ntype = \"run\"\nexecutor = \"sh\"\nscript = \"echo ran-{id}\"\n{locks}no_gates = \"demo\"\n"
+        )
+    };
+    let lock = "locks = [\"host:a\"]\n";
+    let pipe = format!(
+        "schema = 1\nid = \"err\"\nkind = \"pipeline\"\ntitle = \"err\"\n[[stages]]\nid = \"only\"\n[[stages.steps]]\n{}[[stages.steps]]\n{}[[finally]]\nwhen = \"always\"\n{}[[finally]]\nwhen = \"always\"\n{}",
+        step("a", ""),
+        step("b", lock),
+        step("c", lock),
+        step("d", "")
+    );
+    let f = Fixture::new("lockerr");
+    f.edit_project(
+        "name = \"Example\"\n",
+        "name = \"Example\"\npipelines = [\".ordo/pipelines/*.toml\"]\n",
+    );
+    f.put(".ordo/pipelines/err.toml", &pipe);
+    std::fs::create_dir_all(f.project_state().join("locks").join("host%3Aa.lock"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut pty = f.pty(&["start", "err"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    assert_eq!(pty.wait(), 1, "{}", pty.text());
+    assert!(pty.text().contains("ordo: lock host:a: "), "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(r["state"], "failed", "{r}");
+    assert_eq!(r["reason"], "lock-failed", "{r}");
+    assert!(
+        r.get("cancel").is_none_or(serde_json::Value::is_null),
+        "{r}"
+    );
+    let done = |i: usize| {
+        (
+            r["finally"][i]["outcome"].clone(),
+            r["finally"][i]["reason"].clone(),
+        )
+    };
+    assert_eq!(done(0), ("failed".into(), "lock-failed".into()), "{r}");
+    assert_eq!(done(1).0, "passed", "{r}");
+}

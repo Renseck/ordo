@@ -415,6 +415,21 @@ impl Run {
         self.check_blackout()
     }
 
+    /// The locks could not be tried: the run fails before its pipeline locks, the main phase
+    /// fails at a main step's, and a finally step fails at its own; the later ones go on.
+    fn locks_failed(&mut self) -> Vec<Action> {
+        const REASON: &str = "lock-failed";
+        if self.sub == Sub::RunLocks {
+            self.result = Some((RunState::Failed, REASON));
+            return self.finish();
+        }
+        if !self.in_finally() {
+            return self.stop_main(RunState::Failed, REASON);
+        }
+        self.set(StepOutcome::Failed, Some(REASON));
+        self.begin(self.current + 1)
+    }
+
     /// Takes one input; returns the actions to perform in order.
     pub fn input(&mut self, input: Input) -> Result<Vec<Action>, Unexpected> {
         use RunState as S;
@@ -435,6 +450,9 @@ impl Run {
             }
             (S::AwaitingStart | S::Blocked | S::Running, Input::LocksAcquired) if locking => {
                 self.locks_acquired()
+            }
+            (S::AwaitingStart | S::Blocked | S::Running, Input::LocksFailed) if locking => {
+                self.locks_failed()
             }
             (S::Running | S::Blocked, Input::BlackoutClear) if self.sub == Sub::Blackout => {
                 self.state = S::Running;
@@ -856,6 +874,47 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(r.outcome(3), Some(StepOutcome::Skipped));
+    }
+
+    #[test]
+    fn a_lock_error_fails_the_run_and_never_reads_as_a_cancel() {
+        let busy = || Input::LocksBusy { holder: "l".into() };
+        let failed = |reason| Action::End {
+            state: S::Failed,
+            reason: Some(reason),
+        };
+        // Pipeline locks, at the first try and while waiting: nothing ran, nothing to clean up.
+        for waits in [false, true] {
+            let mut r = Run::new(plan(&[RUN], &[(true, false)]));
+            let mut inputs = vec![Input::Approved, Input::LocksFailed];
+            if waits {
+                inputs.insert(1, busy());
+            }
+            let a = feed(&mut r, inputs);
+            assert_eq!(a.last(), Some(&failed("lock-failed")), "{a:?}");
+        }
+        // A main step's own locks: the finally steps follow, and one whose locks fail too is
+        // failed itself; the next one still runs.
+        let mut r = Run::new(plan(&[RUN, LOCKED], &[(true, true), (true, false)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(true, &[]),
+                busy(),
+                Input::LocksFailed,
+                Input::LocksFailed,
+                checked(),
+                exited(true, &[]),
+            ],
+        );
+        assert_eq!(a.last(), Some(&failed("lock-failed")), "{a:?}");
+        assert_eq!(r.outcome(1), None);
+        assert_eq!(r.reason(2), Some("lock-failed"));
+        assert_eq!(r.outcome(3), Some(StepOutcome::Passed));
+        assert!(!a.contains(&Action::ReleaseStepLocks), "{a:?}");
     }
 
     #[test]

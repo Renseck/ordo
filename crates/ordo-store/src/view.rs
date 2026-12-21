@@ -20,6 +20,8 @@ pub const CANCEL_REQUESTED: &str = "cancel-requested";
 /// The journal event a run writes when it arrives at a finally step, before the step's locks:
 /// its `n` and `id`, and `main`, how the main phase ended.
 pub const FINALLY_STEP: &str = "finally-step";
+/// The journal event of an I/O error on a lock file; the run, or the finally step, fails.
+pub const LOCK_FAILED: &str = "lock-failed";
 /// The journal event that ends a blackout wait (the window ended, or an override).
 pub const BLACKOUT_CLEARED: &str = "blackout-cleared";
 
@@ -157,7 +159,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
     let last_block = events.iter().rposition(|e| e.ev == "blocked");
     let last_acquired = events
         .iter()
-        .rposition(|e| e.ev == "lock-acquired" || e.ev == BLACKOUT_CLEARED);
+        .rposition(|e| ["lock-acquired", BLACKOUT_CLEARED, LOCK_FAILED].contains(&e.ev.as_str()));
     // A cancel request that was not applied leaves the open question open (D107).
     let not_applied = |e: &&Event| {
         e.ev == CANCEL_REQUESTED && e.fields.get("applied") == Some(&Value::Bool(false))
@@ -371,6 +373,28 @@ pub fn show_json(run: &str, seen: &Seen) -> Value {
         None => json!({ "record_schema": 1, "run": run, "state": state_name(seen.state),
                         "title": seen.title, "released": false }),
     }
+}
+
+/// The newest run whose journal took `lock` and never released it (O13): history that names a
+/// likely holder, never proof that it still holds the lock.
+pub fn last_taker(store: &ProjectStore, lock: &str) -> Option<String> {
+    let names = |e: &Event| {
+        let list = e.fields.get("locks").and_then(Value::as_array);
+        list.is_some_and(|l| l.iter().any(|x| x == lock))
+    };
+    let took = |run: &String| {
+        let events = store.events(run).unwrap_or_default();
+        let last = events
+            .iter()
+            .rfind(|e| matches!(e.ev.as_str(), "lock-acquired" | "lock-released") && names(e));
+        last.is_some_and(|e| e.ev == "lock-acquired")
+    };
+    store
+        .runs()
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find(took)
 }
 
 /// One `wait`/`status` observation.
@@ -619,5 +643,34 @@ mod tests {
         );
         assert_eq!(code(RunState::Withdrawn, None, None), Exit::Rejected);
         assert_eq!(state_name(RunState::WaitingHuman), "waiting_human");
+    }
+
+    #[test]
+    fn the_last_taker_is_the_newest_run_that_never_released_the_lock_o13() {
+        let dir = std::env::temp_dir().join(format!("ordo-taker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        let log = |run: &str, ev: &str, locks: &[&str]| {
+            let fields = json!({ "locks": locks });
+            let event = Event {
+                t: String::new(),
+                mono_ms: 0,
+                ev: ev.into(),
+                fields: fields.as_object().cloned().unwrap_or_default(),
+            };
+            let _ = store.create_run(run);
+            store
+                .append_event(run, &event)
+                .unwrap_or_else(|e| panic!("{e}"));
+        };
+        log("r-1", "lock-acquired", &["a", "b"]);
+        log("r-2", "lock-acquired", &["a"]);
+        log("r-2", "lock-released", &["a"]);
+        assert_eq!(last_taker(&store, "a").as_deref(), Some("r-1"));
+        log("r-3", "lock-acquired", &["a"]);
+        assert_eq!(last_taker(&store, "a").as_deref(), Some("r-3"));
+        assert_eq!(last_taker(&store, "b").as_deref(), Some("r-1"));
+        assert_eq!(last_taker(&store, "c"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

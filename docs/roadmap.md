@@ -57,7 +57,7 @@ Carried from the P0 review; P1's own contents are in the phase table.
 | O10 | First-consumer adoption, in that project: its adoption conflicts, missing recipes, the self-hosted runner decision. | open |
 | O11 | Phase split P0-P5. | settled: spec section 19 |
 | O12 | A liveness signal for readers that cannot probe locks (D15), e.g. a console heartbeat file read as history to report the status, never as authority; replaces "operator client status unknown". Not in v1. | open |
-| O13 | Busy locks name the holder. P0 shows only the lock name ("lock <name> is held by another run"); P2 derives the holding run from the journals' `lock-acquired` events. | assigned: P2-T11, with the lock-order admission (D103, spec 11.2) |
+| O13 | Busy locks name the holder. P0 shows only the lock name ("lock <name> is held by another run"); P2 derives the holding run from the journals' `lock-acquired` events. | closed: P2-T11 (D103): the holder comes from the operator client's own table of held locks, else from the newest journal that took the lock and never released it |
 | O14 | `ordo check` (executor verification). Never runs in P0, so every executor shows as unverified in the approval view; it moves to P1 with the definitions policy. | closed: P1-T32 (D33, D34, D87) |
 | O15 | Deadlock between concurrent runs that hold pipeline locks and wait for step locks (D48). Not possible in P1 (one run at a time per operator client); P2's console decides the rule. | closed by D103 (lock-order admission, spec 11.2); implemented in P2-T11 |
 | O16 | Detecting a moved gitlink (e.g. `--ignore-submodules=dirty`), once a probe shows that it runs no git inside the submodule and writes nothing (D61). | open |

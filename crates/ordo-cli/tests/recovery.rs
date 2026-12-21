@@ -177,6 +177,35 @@ fn a_declined_recovery_ends_rejected_declined_and_is_not_offered_again_d91() {
 }
 
 #[test]
+fn stored_locks_that_do_not_parse_refuse_the_recovery_with_the_reason() {
+    let f = Fixture::new("reclocks");
+    let crashed = crash(&f);
+    let dir = f.project_state().join("runs").join(&crashed);
+    let read = |name: &str| {
+        std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let (doc, journal) = (read("approval.json"), read("events.jsonl"));
+    let mut v: serde_json::Value = serde_json::from_str(&doc).unwrap_or_else(|e| panic!("{e}"));
+    v["locks"] = "host:a".into();
+    let broken = v.to_string();
+    let sha = |s: &str| ordo_exec::process::sha256_hex(s.as_bytes());
+    // The hash still matches, so only the field itself can stop the recovery.
+    let journal = journal.replace(&sha(&doc), &sha(&broken));
+    assert!(journal.contains(&sha(&broken)));
+    for (name, text) in [("approval.json", &broken), ("events.jsonl", &journal)] {
+        std::fs::write(dir.join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let mut pty = f.pty(&["approve"]);
+    let text = pty.expect("the queue is empty");
+    assert!(
+        text.contains("no recovery offered: the stored pipeline locks do not parse"),
+        "{text}"
+    );
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert_eq!(run_ids(&f), [crashed]);
+}
+
+#[test]
 fn a_client_that_dies_during_the_offer_leaves_the_run_to_be_offered_again_d91() {
     let f = Fixture::new("recoffer");
     let crashed = crash(&f);

@@ -5,6 +5,8 @@
 //! waivers and finally offers ask the human in this terminal. Only the operator client calls it,
 //! after the human approved (hard rule 3).
 
+use crate::admission::{Admission, Claim, Start};
+use crate::driver::{Attempt, Blocked};
 use crate::human::{self, Human, Subject, YesNo, operator, yes_no};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, VecDeque};
@@ -26,8 +28,8 @@ use serde_json::{Value, json};
 use crate::artifacts::StepArtifacts;
 use crate::ctx::{Project, Source};
 use crate::driver::{
-    Job, Ran, ask_waivers, engine_fail, internal, print_gates, redact_rules, run_job, step_timeout,
-    unspawned, wait_for_locks,
+    Job, Ran, ask_waivers, engine_fail, internal, lock_failed, print_gates, redact_rules, run_job,
+    step_timeout, unspawned, wait_for_locks,
 };
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{
@@ -239,6 +241,10 @@ struct Driver<'a> {
     step_held: Option<HeldLocks>,
     step_locks: Vec<String>,
     want: Want,
+    /// The client's runs and locks (D103).
+    table: &'a Admission,
+    /// Why the last try for locks failed.
+    blocked: Option<Blocked>,
     started_at: Option<String>,
     start: Instant,
     /// Per step: whether its `step-ended` event was written or tried (D91).
@@ -376,23 +382,57 @@ impl<'a> Driver<'a> {
         })
     }
 
-    fn acquire(&mut self, want: Want) -> Result<Option<Input>, Fail> {
-        let locks = match want {
-            Want::Run => self.p.run_locks.clone(),
-            Want::Step => step_own_locks(self.p, self.step()?),
-        };
-        self.want = want;
-        match acquire_all(self.store.dir(), &locks) {
-            Ok(h) => {
-                self.hold(want, h, locks);
-                Ok(Some(Input::LocksAcquired))
+    /// One try for the pipeline locks or the current step's: taken and held, or why not.
+    fn attempt(&mut self, want: Want) -> Result<Attempt, Fail> {
+        let dir = self.store.dir();
+        let run = &self.p.run_id;
+        let (locks, got) = match want {
+            Want::Run => {
+                let acquire = |l: &[String]| acquire_all(dir, l);
+                (
+                    self.p.run_locks.clone(),
+                    self.table.try_start(run, &acquire),
+                )
             }
-            Err(LockError::Busy(holder)) => Ok(Some(Input::LocksBusy { holder })),
-            Err(e) => Err(Fail::new(Exit::State, e.to_string())),
-        }
+            Want::Step => {
+                let locks = step_own_locks(self.p, self.step()?);
+                let got = match acquire_all(dir, &locks) {
+                    Ok(h) => Ok(Start::Started(h)),
+                    Err(LockError::Busy(lock)) => Ok(Start::Busy(lock)),
+                    Err(e) => Err(e),
+                };
+                (locks, got)
+            }
+        };
+        Ok(match got {
+            Ok(Start::Started(h)) => {
+                self.hold(want, h, locks);
+                Ok(None)
+            }
+            Ok(Start::Busy(lock)) => Ok(Some(Blocked::lock(self.store, self.table, lock))),
+            Ok(Start::LockOrder(runs)) => Ok(Some(Blocked::Order(runs))),
+            Err(e) => Err(e),
+        })
+    }
+
+    fn acquire(&mut self, want: Want, human: &mut dyn Human) -> Result<Option<Input>, Fail> {
+        self.want = want;
+        Ok(Some(match self.attempt(want)? {
+            Ok(None) => Input::LocksAcquired,
+            Ok(Some(why)) => {
+                let holder = why.name();
+                self.blocked = Some(why);
+                Input::LocksBusy { holder }
+            }
+            Err(e) => {
+                let journal = |ev: &str, fields: Value| self.journal(ev, fields);
+                lock_failed(&e, &journal, human)
+            }
+        }))
     }
 
     fn hold(&mut self, want: Want, h: HeldLocks, locks: Vec<String>) {
+        self.table.took(&self.p.run_id, &locks);
         let _ = self.journal("lock-acquired", json!({ "locks": locks }));
         match want {
             Want::Run => self.run_held = Some(h),
@@ -403,22 +443,28 @@ impl<'a> Driver<'a> {
         }
     }
 
-    fn wait(&mut self, holder: &str, human: &mut dyn Human) -> Result<Input, Fail> {
-        let _ = self.journal("blocked", json!({ "lock": holder }));
-        say!(
-            human,
-            "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
-        );
-        let locks = match self.want {
-            Want::Run => self.p.run_locks.clone(),
-            Want::Step => step_own_locks(self.p, self.step()?),
+    fn wait(&mut self, holder: String, human: &mut dyn Human) -> Result<Input, Fail> {
+        let why = match self.blocked.take() {
+            Some(why) => why,
+            None => Blocked::lock(self.store, self.table, holder),
         };
-        let mut held = None;
-        let input = wait_for_locks(self.store, &self.p.run_id, &locks, &mut held, human);
-        if let Some(h) = held {
-            self.hold(self.want, h, locks);
-        }
-        Ok(input)
+        let (store, run, start) = (self.store, &self.p.run_id, self.start);
+        let journal = |ev: &str, fields: Value| store.append_event(run, &event(ev, start, fields));
+        let want = self.want;
+        // The step exists: the engine asked for its locks. An error here ends the wait like
+        // one of the lock files.
+        let mut failed = None;
+        let mut attempt = || match self.attempt(want) {
+            Ok(tried) => tried,
+            Err(f) => {
+                let name = "step".to_owned();
+                let source = std::io::Error::other(f.message.clone());
+                failed = Some(f);
+                Err(LockError::Io { name, source })
+            }
+        };
+        let input = wait_for_locks(run, why, &journal, &mut attempt, human);
+        failed.map_or(Ok(input), Err)
     }
 
     fn check_trees(&mut self) -> Input {
@@ -756,9 +802,9 @@ impl<'a> Driver<'a> {
         human: &mut dyn Human,
     ) -> Result<Option<Input>, Fail> {
         let input = match action {
-            Action::AcquireLocks => self.acquire(Want::Run)?,
-            Action::AcquireStepLocks => self.acquire(Want::Step)?,
-            Action::WaitForLocks { holder } => Some(self.wait(&holder, human)?),
+            Action::AcquireLocks => self.acquire(Want::Run, human)?,
+            Action::AcquireStepLocks => self.acquire(Want::Step, human)?,
+            Action::WaitForLocks { holder } => Some(self.wait(holder, human)?),
             Action::CheckBlackout => Some(self.check_blackout()?),
             Action::WaitForBlackout { .. } => Some(self.wait_blackout(human)?),
             Action::CheckTrees => Some(self.check_trees()),
@@ -776,6 +822,7 @@ impl<'a> Driver<'a> {
             Action::AskFinally { tree_changed } => Some(self.ask_finally(tree_changed, human)?),
             Action::ReleaseStepLocks => {
                 self.step_held = None;
+                self.table.released(&self.p.run_id, &self.step_locks);
                 let _ = self.journal("lock-released", json!({ "locks": self.step_locks }));
                 self.step_locks.clear();
                 None
@@ -783,6 +830,7 @@ impl<'a> Driver<'a> {
             Action::ReleaseLocks => {
                 self.step_held = None;
                 self.run_held = None;
+                self.table.leave(&self.p.run_id);
                 let _ = self.journal("lock-released", json!({ "locks": self.p.run_locks }));
                 None
             }
@@ -801,9 +849,13 @@ pub fn execute(
     project: &Project,
     store: &ProjectStore,
     p: &PPrepared,
+    table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
     let start = Instant::now();
+    // Approved now: this is its place among the runs that wait for their locks (D103).
+    let steps = p.steps.iter().map(|s| step_own_locks(p, s));
+    let _entered = table.enter(Claim::new(&p.run_id, &p.run_locks, steps));
     // D36: a run with choices commands exists from the take.
     let created_at = p.pre.as_ref().map_or_else(now, |r| r.created.t.clone());
     if p.pre.is_none() {
@@ -841,6 +893,8 @@ pub fn execute(
         step_held: None,
         step_locks: Vec::new(),
         want: Want::Run,
+        table,
+        blocked: None,
         started_at: None,
         start,
         journaled: vec![false; p.steps.len()],
