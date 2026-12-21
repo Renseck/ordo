@@ -4,5 +4,6 @@ expression: "transcript(&f, &mut pty)"
 ---
 ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
 r-<id1>
+  artifacts <root>/artifacts/r-<id1>
 delete these 1 runs? [y/N] n
 [exit 0]

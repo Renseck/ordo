@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use ordo_config::check::parse_duration;
-use ordo_exec::artifacts::{self, DirError, HashCommand, HashError};
+use ordo_exec::artifacts::{self, Deletion, DirError, HashCommand, HashError};
 use ordo_exec::env::{child_env, resolve_program};
 use ordo_model::pipeline::Produce;
 use ordo_model::project::Executor;
@@ -262,7 +262,7 @@ pub fn delete_sensitive(
     produced: &BTreeMap<String, Produce>,
     executors: &BTreeMap<String, Executor>,
     run_id: &str,
-) -> Vec<(u32, String, artifacts::Deletion)> {
+) -> Vec<(u32, String, Deletion)> {
     let mut attempts = Vec::new();
     for step in steps.iter_mut() {
         let name = step.executor.clone();
@@ -275,18 +275,16 @@ pub fn delete_sensitive(
             // A missing executor or producer entry is never skipped: the file is not known to
             // be gone, so it stays `deleted: false` with a warning.
             let d = match (e, produced.get(&a.name)) {
-                (None, _) => artifacts::Deletion::Failed(format!(
+                (None, _) => Deletion::Failed(format!(
                     "the step's executor {} is not in the run",
                     name.as_deref().unwrap_or("(none)")
                 )),
-                (_, None) => {
-                    artifacts::Deletion::Failed("the run declares no producer for it".into())
-                }
+                (_, None) => Deletion::Failed("the run declares no producer for it".into()),
                 (Some(e), Some(p)) => delete_one(e, run_id, &p.path),
             };
             a.deleted = d.deleted();
             a.detail = d.detail();
-            if let artifacts::Deletion::Failed(why) = &d {
+            if let Deletion::Failed(why) = &d {
                 warnings.push(Warning {
                     code: NOT_DELETED.into(),
                     detail: format!("{}: {why}", a.name),
@@ -301,14 +299,33 @@ pub fn delete_sensitive(
 
 /// Deletes one artifact under `executor`'s root (D59): `rm` through `argv_prefix` for a
 /// final-component symlink when the executor has a prefix.
-pub fn delete_one(executor: &Executor, run_id: &str, rel: &str) -> artifacts::Deletion {
+pub fn delete_one(executor: &Executor, run_id: &str, rel: &str) -> Deletion {
+    through(executor, |root, rm| {
+        artifacts::delete(root, run_id, rel, rm)
+    })
+}
+
+/// Deletes the run's whole directory under `executor`'s root (prune, D120), symlinks like
+/// [`delete_one`].
+pub fn delete_run_dir(executor: &Executor, run_id: &str) -> Deletion {
+    through(executor, |root, rm| {
+        artifacts::delete_run_dir(root, run_id, rm)
+    })
+}
+
+/// Calls `f` with the executor's `console_root` and, when it has a prefix, how `rm` runs
+/// through it.
+fn through(
+    executor: &Executor,
+    f: impl FnOnce(&str, Option<&artifacts::RmCommand>) -> Deletion,
+) -> Deletion {
     let Some(a) = &executor.artifacts else {
-        return artifacts::Deletion::Failed("the executor has no [artifacts]".into());
+        return Deletion::Failed("the executor has no [artifacts]".into());
     };
     let lookup = |k: &str| var(k);
     let env = child_env(None, &lookup);
     let Some(prefix) = &executor.argv_prefix else {
-        return artifacts::delete(&a.console_root, run_id, rel, None);
+        return f(&a.console_root, None);
     };
     let filled: Vec<String> = prefix
         .iter()
@@ -318,18 +335,18 @@ pub fn delete_one(executor: &Executor, run_id: &str, rel: &str) -> artifacts::De
         })
         .collect();
     let Some((first, rest)) = filled.split_first() else {
-        return artifacts::delete(&a.console_root, run_id, rel, None);
+        return f(&a.console_root, None);
     };
     let timeout = match a.timeout.as_deref().map(parse_duration) {
         Some(Ok(t)) => t,
-        Some(Err(m)) => return artifacts::Deletion::Failed(format!("artifacts.timeout: {m}")),
+        Some(Err(m)) => return Deletion::Failed(format!("artifacts.timeout: {m}")),
         None => {
-            return artifacts::Deletion::Failed("artifacts.timeout is missing (D99)".into());
+            return Deletion::Failed("artifacts.timeout is missing (D99)".into());
         }
     };
     let Some(program) = resolve_program(first, var("PATH").as_deref(), var("PATHEXT").as_deref())
     else {
-        return artifacts::Deletion::Failed(format!("{first:?} does not resolve"));
+        return Deletion::Failed(format!("{first:?} does not resolve"));
     };
     let rm = artifacts::RmCommand {
         program,
@@ -338,7 +355,7 @@ pub fn delete_one(executor: &Executor, run_id: &str, rel: &str) -> artifacts::De
         root: a.root.clone(),
         timeout,
     };
-    artifacts::delete(&a.console_root, run_id, rel, Some(&rm))
+    f(&a.console_root, Some(&rm))
 }
 
 #[cfg(test)]
