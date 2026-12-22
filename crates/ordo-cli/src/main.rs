@@ -5,6 +5,8 @@ mod agent;
 mod cancel;
 mod line;
 mod out;
+#[cfg(test)]
+mod parity;
 mod read;
 mod term;
 
@@ -67,7 +69,7 @@ enum Command {
     /// Print a JSON Schema, or regenerate schema/v1 with --write.
     #[command(after_help = "Agent: safe")]
     Schema {
-        /// project, record or submission; all of them with --write and no name.
+        /// pipeline, project, record or submission; all of them with --write and no name.
         name: Option<String>,
         /// Write schema/v1/<name>.json under the current directory instead of printing.
         #[arg(long)]

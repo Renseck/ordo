@@ -1,6 +1,6 @@
 ---
 source: crates/ordo-tui/src/frame.rs
-expression: "draw(100, 30, |f| screen(f, &header(), &KEYS, ascii))"
+expression: "draw(100, 30, |f| screen(f, &header(), &keys(), ascii))"
 ---
 "ordo | example ref main@0123456 | state RW | ! 3 need you  > 2 running  || 1 blocked  * 1 obligation"
 "----------------------------------------------------------------------------------------------------"
@@ -28,7 +28,7 @@ expression: "draw(100, 30, |f| screen(f, &header(), &KEYS, ascii))"
 "                                        |                                                           "
 "                                        |                                                           "
 "                                        |                                                           "
-"                                        |                                                           "
 "----------------------------------------------------------------------------------------------------"
 "cancel the run r-1? [y/N] >                                                                         "
-"Up/Down select  Enter take  w withdrawn entries  1-9 tabs  : command  ? keys  q quit                "
+"Up/Down select  Enter take  w withdrawn entries  J the submission's file  / filter  1-9 tabs        "
+": command  ? keys  q quit                                                                           "
