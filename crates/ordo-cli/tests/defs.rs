@@ -112,3 +112,64 @@ fn a_semantic_error_is_exit_10_and_a_forbidden_script_exit_11_for_every_command(
     let o = f.run(&["submit", "block", "-"], BLOCK);
     assert_eq!(code(&o), 11, "{}", err(&o));
 }
+
+/// Starts `approve` without an id and stops at the queue's prompt, so that the definitions can
+/// change between the client's start and the take.
+fn at_the_queue(f: &Fixture) -> (String, common::Pty) {
+    let id = common::submit(f, BLOCK);
+    let pty = f.pty(&["approve"]);
+    pty.expect("number (empty to quit)");
+    (id, pty)
+}
+
+#[test]
+fn definitions_that_no_longer_load_leave_the_entry_queued_d129() {
+    let f = Fixture::new("defs-reread");
+    for (from, to, exit, why) in [
+        ("max_lines = 40", "max_lines = \"x\"", 10, "project.toml"),
+        (
+            "id = \"example\"",
+            "id = \"other\"",
+            13,
+            "the project id changed from example to other",
+        ),
+    ] {
+        let (id, mut pty) = at_the_queue(&f);
+        f.edit_project(from, to);
+        pty.type_line("1");
+        assert_eq!(pty.wait(), exit, "{}", pty.text());
+        assert!(pty.text().contains(why), "{}", pty.text());
+        f.edit_project(to, from);
+        let o = f.run(&["withdraw", &id], "");
+        assert_eq!(code(&o), 0, "still queued: {}", err(&o));
+    }
+    assert!(!f.project_state().join("runs").exists(), "a run was made");
+}
+
+#[test]
+fn a_take_uses_the_definitions_as_they_are_then_d129() {
+    let f = Fixture::new("defs-moved");
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    f.commit_all();
+    let head = || {
+        String::from_utf8_lossy(&f.git(&["rev-parse", "main"]))
+            .trim()
+            .to_owned()
+    };
+    let before = head();
+    let (_, mut pty) = at_the_queue(&f);
+    f.put("later.txt", "x");
+    f.commit_all();
+    assert_ne!(head(), before);
+    pty.type_line("1");
+    let text = pty.expect("approve: type the first 8 hex digits");
+    assert!(
+        text.contains(&format!("definitions: main at {}", head())),
+        "{text}"
+    );
+    pty.type_line("n");
+    assert_eq!(pty.wait(), 5, "{}", pty.text());
+}

@@ -163,7 +163,7 @@ pub fn run(
     name: &str,
     cmd: &ChoicesCommand,
     human: &mut dyn Human,
-    checks: &mut Checks,
+    checks: &Checks,
 ) -> Result<Vec<String>, FormEnd> {
     let invalid = |m: String| FormEnd::Invalid(format!("inputs.{name}: choices command: {m}"));
     let executor = project

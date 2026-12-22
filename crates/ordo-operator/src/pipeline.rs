@@ -283,7 +283,7 @@ fn exec_prep(
     name: &str,
     project: &Project,
     store: &ProjectStore,
-    checks: &mut crate::echeck::Checks,
+    checks: &crate::echeck::Checks,
 ) -> Result<ExecPrep, Refused> {
     let executor = project
         .config
@@ -498,7 +498,7 @@ pub fn prepare(
     inputs: BTreeMap<String, String>,
     fixed: BTreeSet<String>,
     origin: Origin,
-    checks: &mut crate::echeck::Checks,
+    checks: &crate::echeck::Checks,
     pre: Option<crate::choices::PreRun>,
 ) -> Result<PPrepared, Refused> {
     let loaded = project

@@ -112,7 +112,7 @@ pub fn prepare(
     store: &ProjectStore,
     block: Submission,
     bytes: &[u8],
-    checks: &mut crate::echeck::Checks,
+    checks: &crate::echeck::Checks,
 ) -> Result<Prepared, Fail> {
     let config = &project.config;
     let name = block.executor.clone();
