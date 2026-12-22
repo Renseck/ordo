@@ -2009,7 +2009,7 @@ One operator job per tab:
 
 | Tab | The operator ... | CLI it covers |
 |---|---|---|
-| 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, unreleased records. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
+| 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, then records that were not released. A recovery that could not be prepared is listed with its reason and refuses nothing; `Enter` tries again. A run that could not be repaired is listed (D128). `m` shows the messages of the console: everything that belongs to no run (D142). The header counts what waits for an answer; records to release and blocked runs are counted in the tab. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
 | 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission, with its lints and the refusal a take would end in now, and its file as written (`J`, byte for byte, escaped per D110, a byte that is not UTF-8 as `\xNN`); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
 | 3 Runs | watches runs (state filter `s`, limit `l`, newest first), streams a step's stored output, cancels, gives a tty step the terminal, opens records, reads the text a run's flow wrote (`m`, D136); per run shows what `wait --json` returns and the exit code it would return | `runs`, `show`, `log`, `cancel`, `wait`, `status <id>` |
 | 4 Pipelines | lists pipelines (id, kind, untemplated title, file path, inputs with type and pattern, discovered glob choices, the "needs definitions ref" marker) and starts one: input form, choices commands, then the approval view. A pipeline that needs a definitions ref is offered and refused with its reason (`policy-definitions`, exit 11), never hidden | `pipelines`, `start` |
@@ -2047,7 +2047,8 @@ Global keys:
 
 Pane keys (each also in the footer; a key belongs to the focused pane; the one table of all keys is
 `crates/ordo-tui/src/keys.rs`): 1 Needs you `a` answer, `Enter` the full view, `r` release (on a release item), `f`
-give the terminal (on a waiting tty step), `g` go to the run; 2 Queue `Enter` take, `w` show or hide withdrawn
+give the terminal (on a waiting tty step), `g` go to the run, `m` the messages of the console
+(D142); 2 Queue `Enter` take, `w` show or hide withdrawn
 entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and the previous step in the log
 pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the flow's messages (D136), `s`
 state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Obligations `d` dismiss, `g` go to the opening

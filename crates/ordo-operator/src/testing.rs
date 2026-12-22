@@ -2,6 +2,7 @@
 //! client.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use ordo_exec::stream::Stream;
 use ordo_store::ProjectStore;
@@ -10,6 +11,7 @@ use ordo_store::locks::acquire_all;
 use crate::failure::OnFailure;
 use crate::human::{Answer, Human, Interrupt, Kind, Line, Question, Sink};
 use crate::session::Session;
+use crate::supervisor::Supervisor;
 
 const PROJECT: &str = r#"schema = 1
 id = "example"
@@ -40,6 +42,27 @@ dirty = "flag"
 max_lines = 40
 [policy.release]
 default = "required"
+"#;
+
+const CRASHED: &str = r#"schema = 1
+id = "crashed"
+kind = "pipeline"
+title = "a run that was cut off"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "main"
+  type = "run"
+  executor = "sh"
+  script = "true"
+  no_gates = "demo"
+[[finally]]
+id = "tidy"
+type = "run"
+when = "offer"
+executor = "sh"
+script = "echo tidied"
+no_gates = "cleanup"
 "#;
 
 /// A project with a repo and a state dir under a temporary directory, gone when dropped.
@@ -142,6 +165,43 @@ impl Fixture {
             .unwrap_or_else(|f| panic!("{}", f.message));
         Session::start(project, store, OnFailure::Repair)
             .unwrap_or_else(|f| panic!("{}", f.message))
+    }
+
+    /// A run whose client died in its only step, before crash recovery: its finally step did not
+    /// run.
+    pub fn crashed(&self) -> String {
+        self.put("pipelines/crashed.toml", CRASHED);
+        let s = Supervisor::new(std::sync::Arc::new(self.session()));
+        s.find_offers();
+        let flow = s.start("crashed", &[]);
+        let flow = flow.unwrap_or_else(|f| panic!("{}", f.message));
+        let end = Instant::now() + Duration::from_secs(20);
+        let run = loop {
+            let ended = s.flows().into_iter().find(|f| f.id == flow);
+            if let Some(f) = ended.filter(|f| f.ended.is_some()) {
+                break f.run.unwrap_or_else(|| panic!("no run"));
+            }
+            assert!(Instant::now() < end, "{:?}", s.flows());
+            for asked in s.questions() {
+                let sha = asked.question.subject.sha256.clone();
+                let line = sha.map_or_else(|| "n".to_owned(), |sha| sha[..8].to_owned());
+                let _ = s.answer(&asked, Line::Text(line));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        self.cut_off(&run);
+        run
+    }
+
+    /// Leaves `run` as a crash in its first step would.
+    pub fn cut_off(&self, run: &str) {
+        let dir = self.store().run_dir(run);
+        let path = dir.join("events.jsonl");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+        let kept = text.lines().take_while(|l| !l.contains("\"step-ended\""));
+        let kept: String = kept.map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, kept).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_file(dir.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// Whether `lock` is free now.

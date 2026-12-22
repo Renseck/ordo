@@ -91,6 +91,9 @@ pub struct List {
     at: usize,
     top: usize,
     page: usize,
+    /// Whether the human saw it, or an entry was chosen: before that the first one is selected,
+    /// after that the selection never jumps.
+    seen: bool,
 }
 
 impl List {
@@ -110,6 +113,7 @@ impl List {
     /// Moves the selection.
     pub fn go(&mut self, to: Move) {
         let (len, page) = (self.shown().count(), self.page);
+        self.seen = true;
         self.at = to.from(self.at, len, page);
         self.selected = self.id_at(self.at);
     }
@@ -121,6 +125,7 @@ impl List {
             return false;
         };
         self.at = at;
+        self.seen = true;
         self.selected = Some(id.to_owned());
         true
     }
@@ -155,6 +160,11 @@ impl List {
 
     fn settle(&mut self) {
         let len = self.shown().count();
+        if !self.seen {
+            self.at = 0;
+            self.selected = self.id_at(0);
+            return;
+        }
         let known = self
             .shown()
             .position(|r| Some(&r.id) == self.selected.as_ref());
@@ -179,6 +189,7 @@ impl List {
         f.render_widget(head.style(theme.dim()), row(area, 0));
         let area = below(area, 1);
         self.page = usize::from(area.height);
+        self.seen = true;
         let len = self.shown().count();
         self.top = top(self.top, self.at, self.page, len);
         if len == 0 {
@@ -299,6 +310,21 @@ mod tests {
             entry("r-2", "漢字漢字漢字漢字漢字漢字漢字"),
         ]);
         insta::assert_snapshot!(shown(&mut list, 4));
+    }
+
+    #[test]
+    fn the_first_entry_is_selected_until_the_list_was_seen() {
+        let row = |id: &str| Row {
+            id: id.to_owned(),
+            cells: vec![Cell::Text(id.to_owned())],
+        };
+        let mut list = List::default();
+        list.set(vec![row("b")]);
+        list.set(vec![row("a"), row("b")]);
+        assert_eq!(list.selected(), Some("a"));
+        draw(20, 3, |f| list.draw(f, f.area(), &[], "none", plain()));
+        list.set(vec![row("0"), row("a"), row("b")]);
+        assert_eq!(list.selected(), Some("a"));
     }
 
     #[test]

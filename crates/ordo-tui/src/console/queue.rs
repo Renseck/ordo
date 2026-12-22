@@ -78,7 +78,7 @@ fn every_state_of_an_entry_has_its_mark_and_enter_says_what_it_can_do() {
     assert!(o.see().contains("Submission s-20260101T000003Z-00aa"));
     o.typed(":approve s-none");
     o.key(KeyCode::Enter);
-    assert!(o.see().contains("s-none is not in the queue (exit 12)"));
+    assert!(o.see().contains("s-none is not in 2 Queue (exit 12)"));
 
     o.key(KeyCode::Enter);
     o.until("approve: type");

@@ -106,15 +106,17 @@ What is not built yet is one list, `NOT_BUILT` in `crates/ordo-tui/src/area.rs`,
 | `ordo: state dir overridden by ORDO_STATE_DIR=<path>` | header |
 | `ordo: release hash mismatch for <run>` | record view (▲ integrity); 7 Health · integrity |
 | `ordo: output hash mismatch for <run> step <n> <stream>` | record view (▲ integrity); 7 Health · integrity |
-| crash-recovery report lines (marked interrupted, hand-off files removed, sensitive deletions) | start-up screen; 7 Health · start report |
-| `<sub>: taken by an operator client that died before creating its run; resubmit it` | start-up screen; 2 Queue (taken, no run); 7 Health |
-| `<sub>: its run <run> was interrupted before the approval; resubmit it`; `<sub>: its run is <run>; ...` (D140) | start-up screen; 7 Health · start report |
+| crash-recovery report lines (marked interrupted, hand-off files removed, sensitive deletions) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
+| `<sub>: taken by an operator client that died before creating its run; resubmit it` | start-up screen; 2 Queue (taken, no run); 1 Needs you · m (messages); 7 Health |
+| `<sub>: its run <run> was interrupted before the approval; resubmit it`; `<sub>: its run is <run>; ...` (D140) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
 | the text a run's flow writes outside stored output: step headers, gate tables, `blocked: ...`, `TREE CHANGED` with the trees, spawn errors (D136) | 3 Runs · m (messages), per run, also after it ended |
-| cancel requests nobody took, swept at start (D107) | start-up screen; 7 Health · start report |
+| cancel requests nobody took, swept at start (D107) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
 | `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you, where it can be opened to try again |
-| `recovery <run>: <error>` | 1 Needs you outcome line; 3 Runs · m (messages) |
+| `recovery <run>: <error>` | 1 Needs you outcome line, · m (messages); 3 Runs · m (messages) |
 | `<run> is kept: <why>` (`ordo prune`, exit 13) | 7 Health · p outcome line |
 | the definitions cannot be read again (D129) | header; 2 Queue outcome line |
+| a run that failed here and could not be repaired (D128) | 1 Needs you, with why; header (`health`); 1 Needs you · m (messages) |
+| how a take, a start, a recovery or a release ended (also on the outcome line) | 1 Needs you · m (messages), for every one of this console |
 | `ordo: no operator client running; waiting` (agent side) | none (D132): the console is the operator client |
 | `ordo: queued; the human approves with ...` (agent side) | none (D132): the entry is in 2 Queue |
 
@@ -185,9 +187,9 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `operator_client` | 9 Settings · known projects (for other projects, read when the tab opens and on a refresh, D106) |
 | `queued` | 2 Queue |
 | `active[].run`, `state`, `title`, `blackout_until` | 3 Runs; 1 Needs you |
-| `sensitive_leftovers[].run`, `n`, `name`, `detail` | 7 Health |
-| `unreadable_runs[].run`, `detail` | 7 Health |
-| `unverified_recovery[].run`, `reason` | 7 Health |
+| `sensitive_leftovers[].run`, `n`, `name`, `detail` | 1 Needs you · m (messages); 7 Health |
+| `unreadable_runs[].run`, `detail` | 1 Needs you · m (messages); 7 Health |
+| `unverified_recovery[].run`, `reason` | 1 Needs you · m (messages); 7 Health |
 | `obligations[].name`, `run`, `step`, `opened_at` | 5 Obligations |
 | `obligations.error` (unreadable obligations) | 5 Obligations (unreadable, never "none open") |
 

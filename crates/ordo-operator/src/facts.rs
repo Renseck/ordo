@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
@@ -19,9 +20,9 @@ use ordo_model::facts::{
 };
 use ordo_model::pipeline::{InputValue, Pipeline, StartRequest};
 use ordo_model::project::{Executor, Handoff};
-use ordo_model::record::ApprovalLint;
+use ordo_model::record::{ApprovalLint, RunState};
 use ordo_store::locks::console_lock_free;
-use ordo_store::view::{seen, state_name};
+use ordo_store::view::{Seen, exit_for, seen, state_name};
 use ordo_store::{ProjectStore, QueueState};
 use serde_json::Value;
 
@@ -164,6 +165,93 @@ pub fn runs(store: &ProjectStore, want: Option<&str>, limit: usize) -> Result<Ru
         }
     }
     Ok(out)
+}
+
+/// A run in a list, as its journal and its record say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    /// The run.
+    pub run: String,
+    /// Its title.
+    pub title: String,
+    /// Its state.
+    pub state: RunState,
+    /// Why it ended, when it did.
+    pub reason: Option<String>,
+    /// Whether it ended.
+    pub ended: bool,
+    /// What `ordo wait` exits with for it, once it ended.
+    pub exit: Option<Exit>,
+    /// Whether its release verifies.
+    pub released: bool,
+    /// Its release no longer matches the record.
+    pub release_mismatch: bool,
+    /// Whether output, gate values and infos are withheld from the agent.
+    pub withheld: bool,
+    /// What it waits for from the human.
+    pub next: Option<String>,
+    /// While blocked: by what.
+    pub blocked: Option<String>,
+    /// Its record's time and length when it was read: an ended run changes only by a release.
+    stamp: Option<(SystemTime, u64)>,
+}
+
+/// Every run, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunList {
+    /// Those that could be read.
+    pub runs: Vec<Arc<RunSummary>>,
+    /// The others; without a run when the runs cannot be listed.
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// Reads every run. One that `known` has as ended, with the same record, is not read again.
+pub fn run_list(store: &ProjectStore, known: &RunList) -> RunList {
+    let mut out = RunList::default();
+    let all = match store.runs() {
+        Ok(all) => all,
+        Err(e) => {
+            out.unreadable.push(unreadable(None, format!("runs: {e}")));
+            return out;
+        }
+    };
+    let known: BTreeMap<&str, _> = known.runs.iter().map(|r| (r.run.as_str(), r)).collect();
+    for run in all.into_iter().rev() {
+        let stamp = stamp(store, &run);
+        let same = |r: &&&Arc<RunSummary>| r.ended && stamp.is_some() && r.stamp == stamp;
+        if let Some(r) = known.get(run.as_str()).filter(same) {
+            out.runs.push(Arc::clone(r));
+            continue;
+        }
+        match seen(store, &run) {
+            Ok(s) => out.runs.push(Arc::new(summary(run, s, stamp))),
+            Err(e) => out.unreadable.push(unreadable(Some(run), e.message)),
+        }
+    }
+    out
+}
+
+fn stamp(store: &ProjectStore, run: &str) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(store.run_dir(run).join("record.json")).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn summary(run: String, s: Seen, stamp: Option<(SystemTime, u64)>) -> RunSummary {
+    let exit = || exit_for(s.state, s.outcome.as_deref(), s.reason.as_deref());
+    RunSummary {
+        exit: s.ended.then(exit),
+        withheld: s.withheld(),
+        run,
+        title: s.title,
+        state: s.state,
+        reason: s.reason,
+        ended: s.ended,
+        released: s.released,
+        release_mismatch: s.release_mismatch,
+        next: s.next,
+        blocked: s.blocked,
+        stamp,
+    }
 }
 
 /// Which of a step's stored streams to read.

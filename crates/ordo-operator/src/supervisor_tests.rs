@@ -410,16 +410,7 @@ fn interrupted(c: &Console) -> String {
     c.say(flow, true, "n");
     c.end(flow);
     // The same run without its end, then crash recovery.
-    let dir = c.f.store().run_dir(&run);
-    let path = dir.join("events.jsonl");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
-    let kept: String = text
-        .lines()
-        .take_while(|l| !l.contains("\"step-ended\""))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    std::fs::write(&path, kept).unwrap_or_else(|e| panic!("{e}"));
-    std::fs::remove_file(dir.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
+    c.f.cut_off(&run);
     let session = c.s.session();
     let recovered = crate::runs::recover(session.store(), &session.project().config);
     recovered.unwrap_or_else(|e| panic!("{e}"));

@@ -13,39 +13,22 @@ use ordo_operator::supervisor::{FlowKind, FlowView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::list::{Cell, Column, List, Move, Row};
-use crate::pane::{pane, stacked};
-use crate::text::Text;
+use crate::board::{Act, Board, Lines, Look, Tabbed};
+use crate::list::{Cell, Column, Row};
 use crate::theme::Theme;
 use crate::token::{Mark, Token};
-
-/// What a key of a tab asks the console to do.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Act {
-    /// Take this entry.
-    Take(String),
-    /// Show this flow.
-    Watch(u64),
-    /// Say this.
-    Say(String),
-    /// Show this text under this title.
-    Read(String, String),
-}
 
 /// The tab as the human left it.
 #[derive(Default)]
 pub(crate) struct QueueTab {
-    list: List,
+    board: Board,
     entries: Vec<Arc<QueueEntry>>,
     error: Option<String>,
     /// The takes this console holds: entry and flow (D137).
     held: Vec<(String, u64)>,
     hide_withdrawn: bool,
-    detail: Text,
-    /// What the detail is of.
+    /// What the detail was written for.
     of: Option<(String, Mark)>,
-    /// The detail has the focus.
-    reading: bool,
 }
 
 const COLUMNS: [Column; 4] = [
@@ -97,7 +80,7 @@ impl QueueTab {
             }
         });
         let rows = rows.collect();
-        self.list.set(rows);
+        self.board.list.set(rows);
         self.describe(project);
     }
 
@@ -115,53 +98,40 @@ impl QueueTab {
     }
 
     fn selected(&self) -> Option<&Arc<QueueEntry>> {
-        let id = self.list.selected()?;
+        let id = self.board.list.selected()?;
         self.entries.iter().find(|e| e.id == id)
     }
 
     fn describe(&mut self, project: &Project) {
         let Some(entry) = self.selected().cloned() else {
             self.of = None;
-            self.detail = Text::default();
+            self.board.describe(None, "");
             return;
         };
         let of = (entry.id.clone(), self.mark(&entry));
         if self.of.as_ref() == Some(&of) {
             return;
         }
-        self.detail = Text::default();
-        self.detail.set(&describe(&entry, of.1.word, project));
+        let text = describe(&entry, of.1.word, project);
+        self.board.describe(Some(&entry.id), &text);
         self.of = Some(of);
     }
+}
 
-    pub(crate) fn go(&mut self, to: Move) {
-        if self.reading {
-            self.detail.go(to);
-        } else {
-            self.list.go(to);
-        }
+impl Tabbed for QueueTab {
+    fn board(&mut self) -> &mut Board {
+        &mut self.board
     }
 
-    pub(crate) fn next_pane(&mut self) {
-        self.reading = !self.reading;
-    }
-
-    pub(crate) fn filter(&mut self, text: &str) {
-        self.list.filter(text);
-    }
-
-    /// Selects entry `id`; whether it is there.
-    pub(crate) fn select(&mut self, id: &str) -> bool {
-        self.reading = false;
+    fn select(&mut self, id: &str) -> bool {
         self.hide_withdrawn &= !self
             .entries
             .iter()
             .any(|e| e.id == id && e.state == QueueState::Withdrawn);
-        self.list.select(id)
+        self.board.select(id)
     }
 
-    /// A key of this tab; `None` for one that is not.
-    pub(crate) fn key(&mut self, key: char) -> Option<Option<Act>> {
+    fn key(&mut self, key: char) -> Option<Option<Act>> {
         match key {
             'w' => {
                 self.hide_withdrawn = !self.hide_withdrawn;
@@ -178,12 +148,12 @@ impl QueueTab {
         }
     }
 
-    /// Enter: the selected entry is taken, or the view that holds it is shown.
-    pub(crate) fn enter(&self) -> Option<Act> {
+    /// The selected entry is taken, or the view that holds it is shown.
+    fn enter(&self) -> Option<Act> {
         let e = self.selected()?;
         let held = self.held.iter().find(|(sub, _)| *sub == e.id);
         if let Some((_, flow)) = held {
-            return Some(Act::Watch(*flow));
+            return Some(Act::Watch(*flow, true));
         }
         let id = &e.id;
         Some(match (e.state, &e.run) {
@@ -203,7 +173,7 @@ impl QueueTab {
         })
     }
 
-    pub(crate) fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
+    fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
         let count = |state| self.entries.iter().filter(|e| e.state == state).count();
         let dot = theme.dot();
         let mut title = format!(
@@ -217,25 +187,19 @@ impl QueueTab {
                 "shown"
             },
         );
-        if !self.list.filtered().is_empty() {
-            title.push_str(&format!(" {dot} filter: {}", field(self.list.filtered())));
-        }
         if let Some(why) = &self.error {
             title = format!("Queue: CANNOT BE READ: {why}");
         }
-        let (above, under) = stacked(area, self.list.len() + 2);
-        let above = pane(f, above, &title, !self.reading, theme);
-        let empty = match &self.error {
-            Some(_) => "the entries cannot be listed",
-            None => "nothing is queued",
+        let look = Look {
+            title,
+            columns: &COLUMNS,
+            empty: match &self.error {
+                Some(_) => "the entries cannot be listed",
+                None => "nothing is queued",
+            },
+            entry: "Submission",
         };
-        self.list.draw(f, above, &COLUMNS, empty, theme);
-        let title = match &self.of {
-            Some((id, _)) => format!("Submission {id}"),
-            None => "Submission".to_owned(),
-        };
-        let under = pane(f, under, &title, self.reading, theme);
-        self.detail.draw(f, under, theme);
+        self.board.draw(f, area, look, theme);
     }
 }
 
@@ -257,21 +221,9 @@ fn heading(e: &QueueEntry) -> (&'static str, String) {
     }
 }
 
-struct Lines(String);
-
-impl Lines {
-    fn add(&mut self, name: &str, value: &str) {
-        self.0.push_str(&format!("{name:<14}{}\n", field(value)));
-    }
-
-    fn head(&mut self, text: &str) {
-        self.0.push_str(&format!("-- {text} --\n"));
-    }
-}
-
 /// The submission, read as the take reads it.
 fn describe(e: &QueueEntry, state: &str, project: &Project) -> String {
-    let mut out = Lines(String::new());
+    let mut out = Lines::default();
     out.add("state", state);
     match &e.run {
         Ok(Some(run)) => out.add("run", run),
