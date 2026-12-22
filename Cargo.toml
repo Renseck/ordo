@@ -28,6 +28,7 @@ jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 jiff-tzdb = "0.1"
 portable-pty = "0.9"
 proptest = "1"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 regex = "1.12"
 schemars = "1.2"
 semver = "1.0"

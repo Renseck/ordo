@@ -1,0 +1,15 @@
+---
+source: crates/ordo-tui/src/prompt.rs
+expression: "[shown(None, \"\"), shown(Some(&hash), \"0123ab\"), shown(Some(&cancel), \"y\"),\nshown(Some(&note), long), shown(Some(&note), \"\\u{202e}x\"),].join(\"\\n\")"
+---
+"no question is open                                         "
+
+"r-1: approve: type the first 8 hex digits of the document sh"
+"a256, or n to decline > 0123ab                              "
+
+"remote executor: its outcome will be unknown_on_target      "
+"cancel the run r-1? [y/N] > y                               "
+
+"r-1: note > …nger than the room there is for it, to its end "
+
+"r-1: note > \u{202e}x                                       "
