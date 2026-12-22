@@ -73,6 +73,7 @@ const fn typing(area: Area, name: &'static str, keys: &'static [Hint]) -> Pane {
 
 const SELECT: Hint = key("↑↓", "select");
 const SCROLL: Hint = key("↑↓", "scroll");
+const TO_VIEW: Hint = key("Tab", "keys to the view");
 const FILTER: Hint = key("/", "filter");
 const GO_RUN: Hint = key("g", "go to the run");
 const JSON: Hint = key("J", "JSON");
@@ -81,7 +82,7 @@ const STREAM: Hint = key("o", "out, err, merged");
 const RAW: Hint = key("R", "text or raw");
 
 /// Every pane with its keys.
-pub const PANES: [Pane; 18] = [
+pub const PANES: [Pane; 25] = [
     pane(
         Area::Tab(Tab::NeedsYou),
         "",
@@ -158,8 +159,10 @@ pub const PANES: [Pane; 18] = [
         Area::InputForm,
         "",
         &[
-            key("Enter", "give the value"),
+            key("Enter", "give the answer"),
             key("Esc Ctrl-C", "quit the form"),
+            SCROLL,
+            TO_VIEW,
         ],
     ),
     typing(
@@ -168,7 +171,78 @@ pub const PANES: [Pane; 18] = [
         &[
             key("↑↓ PgUp PgDn Home End", "read"),
             key("Enter", "answer"),
-            key("Esc Ctrl-C", "leave (asks)"),
+            key("Esc q Ctrl-C", "leave (asks)"),
+            TO_VIEW,
+        ],
+    ),
+    typing(
+        Area::Approval,
+        "recovery offer",
+        &[
+            key("↑↓ PgUp PgDn Home End", "read"),
+            key("Enter", "answer"),
+            key("Esc q", "leave the offer open"),
+            key("Ctrl-C", "leave (asks)"),
+            TO_VIEW,
+        ],
+    ),
+    pane(
+        Area::Approval,
+        "reading",
+        &[
+            SCROLL,
+            key("a Tab", "answer its question"),
+            key("c Ctrl-C", "cancel"),
+            key("Esc", "close; a take or a start asks first"),
+        ],
+    ),
+    typing(
+        Area::PromptLine,
+        "yes or no",
+        &[key("Enter", "answer"), key("Esc Ctrl-C", "no"), SCROLL],
+    ),
+    typing(
+        Area::PromptLine,
+        "finally offer",
+        &[
+            key("Enter", "answer"),
+            key("Esc", "skip it"),
+            key("Ctrl-C", "skip it and every later one"),
+            SCROLL,
+            TO_VIEW,
+        ],
+    ),
+    typing(
+        Area::PromptLine,
+        "note",
+        &[
+            key("Enter", "give the note"),
+            key("Esc", "no note"),
+            key("Ctrl-C", "cancel the run; dismiss nothing"),
+            SCROLL,
+            TO_VIEW,
+        ],
+    ),
+    typing(
+        Area::PromptLine,
+        "approve step",
+        &[
+            key("↑↓ PgUp PgDn Home End", "read"),
+            key("Enter", "answer"),
+            key("Esc", "close the view; the question stays"),
+            key("Ctrl-C", "cancel the run"),
+            TO_VIEW,
+        ],
+    ),
+    typing(
+        Area::PromptLine,
+        "blackout wait",
+        &[
+            key("Enter", "answer"),
+            key("Esc", "keep waiting"),
+            key("Ctrl-C", "cancel the run"),
+            SCROLL,
+            TO_VIEW,
         ],
     ),
     pane(

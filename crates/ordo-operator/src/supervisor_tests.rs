@@ -97,19 +97,7 @@ impl Console {
         let tree = format!("git = \"git\"\nworkdir = '{}'\n", self.f.slashes(&repo));
         self.f
             .edit("routed = false\n", &format!("routed = false\n{tree}"));
-        for args in [
-            &["init", "-q"][..],
-            &["add", "-A"],
-            &["commit", "-qm", "one"],
-        ] {
-            let mut git = std::process::Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]);
-            git.args(args).current_dir(&repo);
-            git.env("GIT_CONFIG_GLOBAL", self.f.root.join("none"));
-            git.env("GIT_CONFIG_NOSYSTEM", "1");
-            let out = git.output().unwrap_or_else(|e| panic!("{e}"));
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        }
+        self.f.commit();
         repo
     }
 

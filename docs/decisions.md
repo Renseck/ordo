@@ -2131,3 +2131,15 @@ Rationale: the first text was printed for all of them, so it told the operator t
 Rejected:
 
 - Removing the entry without a line: the submitter still has to submit it again.
+
+## D141 Input counts again after a quiet moment
+
+Decision: when the prompt line gets another question, and after every answer, the console drops input until none came for
+100 ms. The time is counted from the last input that was dropped, so a paste is dropped to its end however long it is.
+(S17.4)
+
+Rationale: a paste arrives as single keys (V37) and can still be under way when the queue is empty for an instant.
+Dropping only what waits at that moment lets the rest of it answer the next question, or act as keys of a tab.
+Consequence: a human who types within 100 ms of a new question loses those keys; they are never shown as typed, so the
+loss can be seen.
+Rejected: telling a paste from keys (V37: not possible in every terminal); a fixed pause (a long paste outlives it).

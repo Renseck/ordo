@@ -86,6 +86,32 @@ impl Fixture {
         self.put("project.toml", &text.replacen(from, to, 1));
     }
 
+    /// Makes the repo a git repository with everything in one commit on `main`.
+    pub fn commit(&self) {
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["commit", "-qm", "one"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            git.args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]);
+            git.args(args).current_dir(self.root.join("repo"));
+            git.env("GIT_CONFIG_GLOBAL", self.root.join("none"));
+            git.env("GIT_CONFIG_NOSYSTEM", "1");
+            let out = git.output().unwrap_or_else(|e| panic!("{e}"));
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        }
+    }
+
+    /// Queues a request to start `pipeline`; its id.
+    pub fn queue_start(&self, n: u8, pipeline: &str) -> String {
+        let id = format!("s-20260101T00000{n}Z-00bb");
+        let request = serde_json::json!({ "schema": 1, "kind": "start", "pipeline": pipeline });
+        let queued = self.store().enqueue(&id, request.to_string().as_bytes());
+        queued.unwrap_or_else(|e| panic!("{e}"));
+        id
+    }
+
     /// Queues a block with this script; its id.
     pub fn queue(&self, n: u8, script: &str) -> String {
         let id = format!("s-20260101T00000{n}Z-00aa");

@@ -223,8 +223,8 @@ pub struct Chrome<'a> {
     pub says: &'a [String],
     /// The active question.
     pub asked: Option<&'a Asked>,
-    /// What was typed for it.
-    pub typed: &'a Prompt,
+    /// What was typed for it; `None` when keys do not go to the prompt line.
+    pub typed: Option<&'a Prompt>,
 }
 
 impl Chrome<'_> {
@@ -368,7 +368,7 @@ mod tests {
             keys,
             says: &[],
             asked: Some(&asked),
-            typed: &Prompt::default(),
+            typed: Some(&Prompt::default()),
         };
         let Some(body) = chrome.draw(f, theme) else {
             return;

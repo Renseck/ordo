@@ -199,6 +199,17 @@ impl State {
         self.close(|o| o.flow == flow && o.about != About::Flow);
     }
 
+    /// What `open`'s flow said last under the document that covers its text: why the same is
+    /// asked again.
+    fn said(&self, open: &Open) -> Option<String> {
+        let flow = self.flows.get(&open.flow)?;
+        if open.about != About::Flow || flow.view.is_none() {
+            return None;
+        }
+        let since = flow.text.get(flow.view_at..)?;
+        since.lines().last().map(str::to_owned)
+    }
+
     pub(crate) fn asked(&self) -> Vec<Asked> {
         let waiting = self.questions.iter().filter(|o| o.answer.is_none());
         waiting
@@ -206,7 +217,7 @@ impl State {
                 flow: o.flow,
                 question: o.question.clone(),
                 about: o.about.clone(),
-                hints: o.hints.clone(),
+                hints: o.hints.iter().cloned().chain(self.said(o)).collect(),
                 active: self.active == Some(o.question.id),
             })
             .collect()

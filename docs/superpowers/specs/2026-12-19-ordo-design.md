@@ -2070,13 +2070,20 @@ A place that is not built yet says so and names the command to use instead (D126
 
 Input (V37): the console acts on `KeyEventKind::Press` only (the release of the Enter that started it can be its first
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key
-rule may depend on telling them apart. Input that arrived before a question was shown never answers it: it is dropped
-when the question becomes active. A paste into the question that is shown works.
+rule may depend on telling them apart. Input that arrived before a question was shown never answers it: from the moment
+another question gets the keys, and from every answer on, input is dropped until none came for 100 ms (D141). A paste into
+the question that is shown works, up to its first line break.
+
+Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that flow
+asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question is
+answered only with its flow's view on the screen; the prompt line names one that waits elsewhere, and takes no key for it.
+The exceptions are the questions a key has just asked for: whether to cancel, and D105's.
 
 ### 17.5 Prompts
 
 Every human gate of line mode appears on the prompt line with line mode's wording and meaning; only its place on the
-screen differs. A prompt names its run.
+screen differs. A prompt names its run. When a question about a document is asked again, the line above it says why (a
+wrong hash): the document covers the flow's own text.
 
 | Gate | Prompt (console) | Answers |
 |---|---|---|

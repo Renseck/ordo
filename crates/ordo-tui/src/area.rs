@@ -33,8 +33,7 @@ pub enum Area {
 }
 
 /// What is not built yet, with the task that builds it and takes it off this list.
-pub const NOT_BUILT: [(Area, &str); 16] = [
-    (Area::InputForm, "P2-T25"),
+pub const NOT_BUILT: [(Area, &str); 15] = [
     (Area::Tab(Tab::Queue), "P2-T26"),
     (Area::Approval, "P2-T26"),
     (Area::Tab(Tab::NeedsYou), "P2-T27"),
