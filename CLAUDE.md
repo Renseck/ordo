@@ -49,6 +49,35 @@ conflict, the earlier one wins.
 
 The gate for every task: fmt, clippy (warnings are errors) and test, with ORDO_REQUIRE_SHELLS=1 locally.
 
+Agents run these, repeats, WSL and CI pushes only through `tools/dev.ps1` (its head lists the subcommands; D144). The
+hook `.claude/hooks/guard.ps1` blocks the direct calls. A script file written to get around it breaks this rule. When
+the hook cannot run, every shell call is blocked: restore the script, or ask Rens to.
+
+## Failures and repeats
+
+Read the table below before diagnosing a failure; docs/planrun.md has the one for `planrun generate`.
+
+1. Reproduce a failure in the environment where it failed. A repeat elsewhere proves nothing about it.
+2. Before a second run, write down the hypothesis and what result would refute it. Look at the failing process's own
+   output first.
+3. Two diagnosed attempts or 30 minutes without a proven cause: set it aside, finish what does not depend on it, and
+   report evidence, hypotheses tried and what is missing. Build nothing on top of it.
+4. A test that asserts something is gone, killed or released first asserts that it was there.
+5. Fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One autosquash and one gate pass
+   over the rewritten commits per envelope, at the end.
+6. Repeats answer a stated question. When it is answered, stop.
+7. Claims about the host come with the raw query and its output, or are not made.
+
+Known failures:
+
+| # | Cause | Symptom | Fix that worked | Source |
+|---|---|---|---|---|
+| 1 | `sh` is not on the registry PATH (Git for Windows adds only its `cmd` folder) | `sh: command not found` on a step's stderr; a grandchild that never lived, so a test of its death passed | A subshell, `( while :; do :; done ) &`; the test asserts that the process lives first | P2-T19 |
+| 2 | `sleep`, `od` and the other coreutils are not on it either | `od: command not found`; a step that ends at once | Shell builtins only, or the script sets `PATH=/usr/bin:/bin:$PATH` | P0-T6; docs/planrun.md, row 6 |
+| 3 | The wording of an OS error differs per OS | An assertion on `os error` fails on Linux, one on `No such file or directory` on Windows | Compare codes, or one expected text per OS | P2-T19 |
+| 4 | Tests share state of the process: the table of process groups, file handles between fork and exec, MSYS's `/tmp` | A test fails only next to others; a released lock reads as busy | A table of the test's own; an explicit unlock on drop; `child_env` for MSYS processes | P2-T15; D128; docs/planrun.md, row 7 |
+| 5 | The Debian distro has no git and no C linker | Tests that make a repository fail there and pass in CI | Only prebuilt musl tests that need no git; the rest in CI | docs/roadmap.md, "Linux tests" |
+
 ## Code conventions
 
 - Library code: no unwrap/expect. Every public item has a doc comment.
