@@ -1,4 +1,4 @@
-# ordo command line (P0, P1a, P1b)
+# ordo command line (P0, P1, P2a)
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.

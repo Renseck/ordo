@@ -23,7 +23,7 @@ means the `:` command palette (spec 17.4).
 | `ordo executors` | safe | 6 Project · executors | the text form's fields: name, dialect, os, target, hand-off, tree |
 | `ordo executors --json` | safe | 6 Project · executors · J | every field of the JSON (name, dialect, os, target, handoff, tty, tree, locks, program_resolves) |
 | `ordo validate <file>` | safe | 8 Tools · validate · v | a path typed or picked from the definitions tree; the detected kind; diagnostics with codes; the exit code |
-| `ordo validate -` | safe | 8 Tools · validate · paste | a pasted buffer read as stdin |
+| `ordo validate -` | safe | 8 Tools · validate · p | a buffer, typed or pasted, read as stdin |
 | `ordo validate --kind <kind>` | safe | 8 Tools · validate · k | the kind override (block, start, pipeline, project) |
 | `ordo pipelines` | safe | 4 Pipelines | id, kind, untemplated title, inputs with types, glob choices, the "needs definitions ref" marker |
 | `ordo pipelines --json` | safe | 4 Pipelines · J | every field (id, kind, title, path, inputs with name, type, multi, pattern, choices, needs_definitions_ref) |
@@ -50,7 +50,7 @@ means the `:` command palette (spec 17.4).
 | `ordo show --json` | safe | record view · JSON | the record as `show --json` prints it, in the view chosen (A: agent or operator) |
 | `ordo show --output` | safe | record view · Output | the normalised output of every run step; withheld (exit 8) in the Agent view before release |
 | `ordo log <id>` | safe | 3 Runs · log pane; record view · Output | a step's stored output |
-| `ordo log --step <n>` | safe | 3 Runs · log pane · step | the step chosen (the CLI's default is 1) |
+| `ordo log --step <n>` | safe | 3 Runs · log pane · n, p | the step chosen (the CLI's default is 1) |
 | `ordo log --stream <out\|err\|merged>` | safe | 3 Runs · log pane · o | the stream |
 | `ordo log --text` | safe | 3 Runs · log pane · R | normalised text (the default) |
 | `ordo log --raw` | safe | 3 Runs · log pane · R | the stored bytes, escaped per D110 on screen |
@@ -65,8 +65,8 @@ means the `:` command palette (spec 17.4).
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
 | `ordo cancel <id>` | interactive | 3 Runs · c; Ctrl-C on the focused run; Ctrl-] in passthrough | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
-| `ordo cancel --timeout <dur>` | interactive | none needed | the console's cancel does not wait for the end |
-| `ordo console` | interactive | the console itself | its refusals (exit 14, 13, 10) are printed before the screen opens |
+| `ordo cancel --timeout <dur>` | interactive | none (D132) | the console's cancel does not wait for the end |
+| `ordo console` | interactive | the console itself | its refusals (exit 14, 13, 11, 10) are printed before the screen opens |
 
 ## Environment and files
 
@@ -90,10 +90,10 @@ means the `:` command palette (spec 17.4).
 | 5 | rejected or withdrawn; after a decline at an approve step (D29); dismiss without a note | 3 Runs · exit; 5 Obligations outcome line |
 | 6 | `wait --timeout` | 3 Runs · agent sees (snapshot line) |
 | 8 | output withheld | record view · Agent view (⊘, and the line naming exit 8) |
-| 10 | invalid definition, config or submission; a block invalid when taken | 3 Runs · exit; 8 Tools · validate; the console's start refusal for `console.toml` |
-| 11 | policy refusal | 3 Runs · exit and reason; 4 Pipelines (`policy-definitions`) |
-| 12 | not found; dismiss of an obligation that is not open | palette (`:show` of an unknown id); 5 Obligations outcome line |
-| 13 | project or state error; release refused on a raw-file mismatch; a tty block without the outer job (D27) | record view · r refusal; 3 Runs · exit and reason `no-outer-job`; the console's start refusal |
+| 10 | invalid definition, config or submission; a block invalid when taken | 3 Runs · exit; 8 Tools · validate; the console's start refusal (project config, pipelines, user config, `console.toml`); 2 Queue outcome line (a failed re-read, D129) |
+| 11 | policy refusal | 3 Runs · exit and reason; 4 Pipelines (`policy-definitions`); the console's start refusal (ref, forbid); 2 Queue outcome line (a failed re-read, D129) |
+| 12 | not found; dismiss of an obligation that is not open | palette (`:show` of an unknown id); 2 Queue outcome line (withdrawn or taken meanwhile); 5 Obligations outcome line |
+| 13 | project or state error; release refused on a raw-file mismatch; a tty block without the outer job (D27) | record view · r refusal; 3 Runs · exit and reason `no-outer-job`; the console's start refusal; 2 Queue outcome line (a failed re-read, D129); 7 Health · p outcome line |
 | 14 | operator command in an agent context | the console's own refusal |
 | 70 | internal error | an error line naming `internal` |
 
@@ -106,8 +106,14 @@ means the `:` command palette (spec 17.4).
 | `ordo: output hash mismatch for <run> step <n> <stream>` | record view (▲ integrity); 7 Health · integrity |
 | crash-recovery report lines (marked interrupted, hand-off files removed, sensitive deletions) | start-up screen; 7 Health · start report |
 | `<sub>: taken by an operator client that died before creating its run; resubmit it` | start-up screen; 2 Queue (taken, no run); 7 Health |
-| `ordo: no operator client running; waiting` (agent side) | not applicable: the console is the operator client |
-| `ordo: queued; the human approves with ...` (agent side) | not applicable |
+| the text a run's flow writes outside stored output: step headers, gate tables, `blocked: ...`, `TREE CHANGED` with the trees, spawn errors (D136) | 3 Runs · m (messages), per run, also after it ended |
+| cancel requests nobody took, swept at start (D107) | start-up screen; 7 Health · start report |
+| `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you |
+| `recovery <run>: <error>` | 1 Needs you outcome line; 3 Runs · m (messages) |
+| `<run> is kept: <why>` (`ordo prune`, exit 13) | 7 Health · p outcome line |
+| the definitions cannot be read again (D129) | header; 2 Queue outcome line |
+| `ordo: no operator client running; waiting` (agent side) | none (D132): the console is the operator client |
+| `ordo: queued; the human approves with ...` (agent side) | none (D132): the entry is in 2 Queue |
 
 ## Queue, run and step states
 
@@ -115,12 +121,15 @@ means the `:` command palette (spec 17.4).
 |---|---|
 | queue entry `queued` (`<id>.json`) | 2 Queue, `○ queued` |
 | queue entry `.taken`, with a run | 2 Queue, with its run |
-| queue entry `.taken`, without a run (left by a crash) | 2 Queue, `! taken`; 7 Health |
+| queue entry `.taken`, without a run, left by a crash | 2 Queue, `! taken, no run`; 7 Health |
+| queue entry `.taken`, held by this console (D137) | 2 Queue, `! taken, in this console`, with the view that holds it |
+| an entry withdrawn or taken between the list and Enter (exit 12) | 2 Queue outcome line |
 | queue entry `.withdrawn` | 2 Queue, `– withdrawn` (shown or hidden with `w`) |
 | run states (`queued`, `awaiting_start`, `blocked`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled`, `interrupted`, `rejected`, `withdrawn`) | 3 Runs, each with its glyph and word (spec 17.2) |
 | step outcomes (`passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted`, `unknown_on_target`) | record view · Steps and gates; 3 Runs · step list |
 | run, step and gate reasons, warning codes | shown verbatim with their codes wherever the outcome is shown; `docs/cli.md` lists the codes |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
+| a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
 | `next` values (`start`, `approve <step>`, `waiver <step>`, `finally <step>`, `terminal <step>`, `release`, `none`) | 3 Runs · agent sees |
 
 ## record.json (record_schema 1)
@@ -220,7 +229,7 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | waiver note | 1 Needs you |
 | finally offer y/N (`ALWAYS`, `TREE CHANGED`) | 1 Needs you |
 | recovery offer (hash or `n`) | 1 Needs you |
-| cancel y/N; Ctrl-] in passthrough | 3 Runs; passthrough |
+| cancel y/N, naming in the finally phase the step the run is at; Ctrl-] in passthrough | 3 Runs; passthrough |
 | release y/N | 1 Needs you; record view |
 | dismissal note | 5 Obligations |
 | prune y/N | 7 Health |
@@ -234,5 +243,7 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | Item | Why |
 |---|---|
 | `ordo schema --write` | D117: a build step that writes under the current directory |
-| the `routed` executor column | P4 (spec 14.4); it joins this table then |
-| `ordo claude ...`, `ordo status --probes` | P4 and P3: they join this table in their phases |
+| `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
+| the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
+| the `routed` executor column | D132: due in P4 (spec 14.4) |
+| `ordo claude ...`, `ordo status --probes` | D132: due in P4 and P3 |
