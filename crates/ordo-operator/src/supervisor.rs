@@ -415,6 +415,32 @@ impl Supervisor {
         })
     }
 
+    /// Gives the terminal to flow `id`, whose tty step waits for it, until that step ended or a
+    /// blackout window or a changed tree came in between (D104, D123). One flow at a time.
+    pub fn give_terminal(&self, id: u64) -> Result<(), Fail> {
+        self.desk.with(|s| {
+            let refused = |why: &str| Err(Fail::new(Exit::State, why.to_owned()));
+            if s.foreground.is_some() {
+                return refused("another run has the terminal");
+            }
+            let waits = |f: &Flow| {
+                let at = matches!(f.phase, Phase::Terminal { .. });
+                at && f.ended.is_none() && f.cancel.is_none()
+            };
+            if !s.flows.get(&id).is_some_and(waits) {
+                return refused("no step of it waits for the terminal");
+            }
+            s.withdraw_own(id);
+            s.foreground = Some(id);
+            Ok(())
+        })
+    }
+
+    /// The flow that has the terminal.
+    pub fn foreground(&self) -> Option<u64> {
+        self.desk.read(|s| s.foreground)
+    }
+
     /// Closes the view of the recovery offer that flow `id` shows; the offer stays open.
     pub fn leave_offer(&self, id: u64) {
         self.desk.with(|s| leave(s, id));
@@ -765,6 +791,7 @@ fn finish(
     }
     desk.with(|s| {
         s.close(|o| o.flow == id);
+        s.take_back(id);
         s.unsettled.remove(&id);
         if let Some(f) = s.flows.get_mut(&id) {
             f.ended = Some(Ended { exit, message });

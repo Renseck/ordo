@@ -67,6 +67,11 @@ pub enum Phase {
         /// Whether its executor is remote: killed, its outcome is not known.
         remote: bool,
     },
+    /// This tty step waits for the terminal, with nothing of it started (D104).
+    Terminal {
+        /// The step.
+        id: String,
+    },
     /// It waits for the end of a blackout window; an interrupt asks what to do about that.
     Blackout,
     /// The flow failed and its run has no end: the run is repaired now (D128).
@@ -169,6 +174,19 @@ pub trait Human: Sink {
 
     /// A running pipe step's output, filtered (D110).
     fn live(&mut self, stream: Stream, text: &str);
+
+    /// Whether the client's runs share one terminal: then a tty step waits for it (D104).
+    fn shares_terminal(&self) -> bool {
+        false
+    }
+
+    /// Whether the human gave this flow the terminal, and it did not give it back.
+    fn has_terminal(&mut self) -> bool {
+        true
+    }
+
+    /// The flow gives it back.
+    fn release_terminal(&mut self) {}
 
     /// Gives the terminal to a tty step (spec 9.2).
     fn enter_passthrough(&mut self);
