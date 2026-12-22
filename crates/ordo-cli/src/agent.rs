@@ -253,7 +253,7 @@ pub fn submit_pipeline(
 }
 
 fn enqueue(project: &Project, text: &str, as_json: bool) -> CmdResult {
-    let state = ctx::state(project, true)?;
+    let state = ctx::state(project, true, &mut crate::term::Stdio)?;
     let suffix = ordo_store::files::random_hex(2)
         .map_err(|e| Fail::new(Exit::Internal, format!("random: {e}")))?;
     let id = ordo_store::files::new_id('s', jiff::Timestamp::now(), &suffix);
@@ -350,7 +350,7 @@ pub fn withdraw(flag: Option<&Path>, id: &str) -> CmdResult {
         ));
     }
     let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, true)?;
+    let state = ctx::state(&project, true, &mut crate::term::Stdio)?;
     match state.store.queue_state(id) {
         QueueState::Queued => {}
         QueueState::Withdrawn => {

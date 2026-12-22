@@ -2,6 +2,7 @@
 //! run involves, checked at approval and re-checked before every run step. A pipeline run with
 //! a definitions ref also requires each tree's HEAD to equal the commit the ref resolved to.
 
+use crate::human::Sink;
 use crate::out::say;
 use ordo_exec::dirty::{self, CopyPlace, Policy};
 use ordo_exec::env::{child_env, os_minimum, resolve_program};
@@ -143,11 +144,12 @@ struct Involved {
 
 /// Prints the approval view's lines for checked trees: HEAD, policy, errors, ignored globs and
 /// gitlinks (D61).
-pub fn print_trees(trees: &[TreeRecord]) {
+pub fn print_trees(trees: &[TreeRecord], human: &mut dyn Sink) {
     for t in trees {
         match t.tree {
-            TreeKind::None => say!("tree: none; only the step text is pinned"),
+            TreeKind::None => say!(human, "tree: none; only the step text is pinned"),
             TreeKind::Git => say!(
+                human,
                 "tree: {} HEAD {} policy {:?}{}{}",
                 field(t.workdir.as_deref().unwrap_or("?")),
                 t.head.as_deref().unwrap_or("?"),
@@ -166,6 +168,7 @@ pub fn print_trees(trees: &[TreeRecord]) {
     }
     for t in trees.iter().filter(|t| !t.gitlinks.is_empty()) {
         say!(
+            human,
             "gitlinks of {} (submodules are not pinned, D61): {}",
             t.executor,
             field(&t.gitlinks.join(", "))

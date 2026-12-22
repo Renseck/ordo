@@ -16,14 +16,14 @@ clap.workspace = true
 crossterm.workspace = true
 jiff.workspace = true
 ordo-config.workspace = true
-ordo-engine.workspace = true
 ordo-exec.workspace = true
-ordo-gate.workspace = true
 ordo-model.workspace = true
+ordo-operator.workspace = true
 ordo-store.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+ordo-gate.workspace = true
 insta.workspace = true
 portable-pty.workspace = true
 regex.workspace = true

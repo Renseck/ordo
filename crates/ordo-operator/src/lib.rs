@@ -1,0 +1,24 @@
+//! ordo-operator: every operator flow (D100; spec sections 3, 11 and 17): taking a queue entry,
+//! approval documents, the input form, choices commands, blackout waits, waivers, approve
+//! steps, finally offers, crash recovery, executor checks, release, dismiss and prune. A client
+//! (line mode, the console) supplies text and keys through [`human::Human`]; what an answer
+//! means is decided here, once.
+
+pub mod approve;
+mod artifacts;
+mod blackout;
+mod choices;
+pub mod ctx;
+mod driver;
+mod echeck;
+pub mod human;
+mod out;
+mod passthrough;
+mod pipeline;
+mod prun;
+pub mod recovery;
+mod rrun;
+pub mod runs;
+mod trees;
+
+pub(crate) use ordo_store::exit;

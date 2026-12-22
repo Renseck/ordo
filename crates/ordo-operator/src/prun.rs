@@ -5,6 +5,7 @@
 //! waivers and finally offers ask the human in this terminal. Only the operator client calls it,
 //! after the human approved (hard rule 3).
 
+use crate::human::{self, Human, Subject, YesNo, operator, yes_no};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -33,7 +34,6 @@ use crate::pipeline::{
     step_document, stored_output,
 };
 use crate::runs::{self, event, exit_for, now};
-use crate::term::{self, Line, Term};
 
 /// The `created` event's fields of a pipeline run.
 pub fn created_fields(p: &PPrepared) -> Value {
@@ -380,15 +380,18 @@ impl<'a> Driver<'a> {
         }
     }
 
-    fn wait(&mut self, holder: &str, term: &mut Term) -> Result<Input, Fail> {
+    fn wait(&mut self, holder: &str, human: &mut dyn Human) -> Result<Input, Fail> {
         let _ = self.journal("blocked", json!({ "lock": holder }));
-        say!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
+        say!(
+            human,
+            "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
+        );
         let locks = match self.want {
             Want::Run => self.p.run_locks.clone(),
             Want::Step => step_own_locks(self.p, self.step()?),
         };
         let mut held = None;
-        let input = wait_for_locks(self.store, &locks, &mut held, term);
+        let input = wait_for_locks(self.store, &self.p.run_id, &locks, &mut held, human);
         if let Some(h) = held {
             self.hold(self.want, h, locks);
         }
@@ -411,7 +414,7 @@ impl<'a> Driver<'a> {
         Input::TreesChecked { changed }
     }
 
-    fn start_step(&mut self, term: &mut Term) -> Result<Input, Fail> {
+    fn start_step(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
         let index = self.engine.current();
         let s = self.step()?;
         let Kind::Run(r) = &s.kind else {
@@ -508,15 +511,15 @@ impl<'a> Driver<'a> {
             .as_ref()
             .map_or(Ok(Vec::new()), StepArtifacts::verify_consumed);
         let mut ran = if let Some(e) = fill_error {
-            unspawned(&job, config, Cause::Preamble, &e)?
+            unspawned(&job, config, Cause::Preamble, &e, human)?
         } else if let Err(e) = &consumed {
-            unspawned(&job, config, Cause::Artifact, e)?
+            unspawned(&job, config, Cause::Artifact, e, human)?
         } else if let Err(e) = self.journal("step-started", json!({ "n": s.n, "id": s.id })) {
             // Written before the spawn; without it nothing is spawned (12.1).
-            unspawned(&job, config, Cause::Journal, &e.to_string())?
+            unspawned(&job, config, Cause::Journal, &e.to_string(), human)?
         } else {
-            say!("--- step {} {}", s.n, s.id);
-            run_job(&job, config, self.store, term)?
+            say!(human, "--- step {} {}", s.n, s.id);
+            run_job(&job, config, self.store, human)?
         };
         if let Ok(c) = consumed
             && ran.record.started.is_some()
@@ -532,7 +535,7 @@ impl<'a> Driver<'a> {
                 detail: u.line,
             });
         }
-        print_gates(&ran.record);
+        print_gates(&ran.record, human);
         let end = ran.end.clone();
         if let Some(slot) = self.done.ran.get_mut(index) {
             *slot = Some(ran);
@@ -540,7 +543,7 @@ impl<'a> Driver<'a> {
         Ok(Input::StepEnded(end))
     }
 
-    fn ask_approval(&mut self, term: &mut Term) -> Result<Input, Fail> {
+    fn ask_approval(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
         let index = self.engine.current();
         let s = self.step()?;
         let Kind::Approve(a) = &s.kind else {
@@ -552,7 +555,7 @@ impl<'a> Driver<'a> {
         let records = self.done.records(&self.engine);
         let output = stored_output(self.store, &self.p.run_id);
         let doc = step_document(&self.p.run_id, a, &self.p.doc_sha256, &records, &output);
-        let sha = show_step_document(&doc);
+        let sha = show_step_document(&doc, human);
         let _ = self.journal("waiting", json!({ "next": format!("approve {}", s.id) }));
         // D29: a stored output that changed leaves no hash to type, only decline or cancel.
         let changed = output_changed(&doc);
@@ -569,15 +572,15 @@ impl<'a> Driver<'a> {
         };
         let mut record = bare_step(s);
         record.started = Some(now());
-        let answer = loop {
-            match term.ask(&prompt) {
-                Line::Text(t) if !changed && t.trim() == &sha[..8] => break Input::StepApproved,
-                Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                    say!("that is not the step document's hash");
-                }
-                Line::Interrupt => break Input::Cancel,
-                _ => break Input::StepDeclined,
-            }
+        let subject = Subject {
+            run: Some(self.p.run_id.clone()),
+            sha256: (!changed).then(|| sha.clone()),
+        };
+        let wrong = "that is not the step document's hash";
+        let answer = match human::hash(human, human::Kind::StepHash, &subject, &prompt, wrong) {
+            human::Approval::Approved => Input::StepApproved,
+            human::Approval::Declined => Input::StepDeclined,
+            human::Approval::Interrupt => Input::Cancel,
         };
         record.ended = Some(now());
         if answer == Input::StepApproved {
@@ -599,11 +602,12 @@ impl<'a> Driver<'a> {
         Ok(answer)
     }
 
-    fn ask_finally(&mut self, tree_changed: bool, term: &mut Term) -> Result<Input, Fail> {
+    fn ask_finally(&mut self, tree_changed: bool, human: &mut dyn Human) -> Result<Input, Fail> {
         let s = self.step()?;
         let _ = self.journal("waiting", json!({ "next": format!("finally {}", s.id) }));
         if tree_changed {
             say!(
+                human,
                 "TREE CHANGED since approval: finally step {} is not run automatically",
                 s.id
             );
@@ -611,19 +615,20 @@ impl<'a> Driver<'a> {
         let always = s.finally == Some(ordo_model::pipeline::FinallyWhen::Always);
         if always {
             say!(
+                human,
                 "ALWAYS: finally step {} is a cleanup that runs after every outcome",
                 s.id
             );
         }
         let prompt = format!("run finally step {} ({})? [y/N] ", s.id, s.n);
         // D66: Ctrl-C or end of input skips this and every later finally step.
-        match term.ask(&prompt) {
-            Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => {}
-            Line::Text(_) => {
+        match yes_no(human, &Subject::run(&self.p.run_id), &prompt) {
+            YesNo::Yes => {}
+            YesNo::No => {
                 let _ = self.journal("finally-declined", json!({ "id": s.id }));
                 return Ok(Input::FinallyDeclined);
             }
-            Line::Interrupt | Line::Eof => {
+            YesNo::Stop => {
                 let _ = self.journal("finally-declined", json!({ "id": s.id, "rest": true }));
                 return Ok(Input::Cancel);
             }
@@ -662,7 +667,7 @@ impl<'a> Driver<'a> {
         Ok(Input::BlackoutBlocked { until })
     }
 
-    fn wait_blackout(&mut self, term: &mut Term) -> Result<Input, Fail> {
+    fn wait_blackout(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
         let (locks, expected) = self.step_resources()?;
         let id = self.step()?.id.clone();
         let Some(hit) = self.blackout.take() else {
@@ -683,13 +688,14 @@ impl<'a> Driver<'a> {
             &self.project.config,
             &w,
             hit,
+            &self.p.run_id,
             &mut self.approvals,
             &journal,
-            term,
+            human,
         ))
     }
 
-    fn waivers(&mut self, gates: &[String], term: &mut Term) -> Result<Vec<Input>, Fail> {
+    fn waivers(&mut self, gates: &[String], human: &mut dyn Human) -> Result<Vec<Input>, Fail> {
         let index = self.engine.current();
         let id = self.step()?.id.clone();
         let store = self.store;
@@ -700,12 +706,13 @@ impl<'a> Driver<'a> {
         let ran = self.done.ran.get_mut(index).and_then(Option::as_mut);
         Ok(ask_waivers(
             gates,
+            &self.p.run_id,
             &id,
             ran,
             &mut self.approvals,
             &self.by,
             &journal,
-            term,
+            human,
         ))
     }
 
@@ -715,27 +722,27 @@ impl<'a> Driver<'a> {
         action: Action,
         actions: &mut VecDeque<Action>,
         ended: &mut Option<(RunState, Option<&'static str>)>,
-        term: &mut Term,
+        human: &mut dyn Human,
     ) -> Result<Option<Input>, Fail> {
         let input = match action {
             Action::AcquireLocks => self.acquire(Want::Run)?,
             Action::AcquireStepLocks => self.acquire(Want::Step)?,
-            Action::WaitForLocks { holder } => Some(self.wait(&holder, term)?),
+            Action::WaitForLocks { holder } => Some(self.wait(&holder, human)?),
             Action::CheckBlackout => Some(self.check_blackout()?),
-            Action::WaitForBlackout { .. } => Some(self.wait_blackout(term)?),
+            Action::WaitForBlackout { .. } => Some(self.wait_blackout(human)?),
             Action::CheckTrees => Some(self.check_trees()),
-            Action::StartStep => Some(self.start_step(term)?),
+            Action::StartStep => Some(self.start_step(human)?),
             Action::KillStep => None,
             Action::AskWaiver { gates } => {
-                let mut answers = self.waivers(&gates, term)?;
+                let mut answers = self.waivers(&gates, human)?;
                 let last = answers.pop();
                 for answer in answers {
                     actions.extend(self.engine.input(answer).map_err(engine_fail)?);
                 }
                 last
             }
-            Action::AskApproval => Some(self.ask_approval(term)?),
-            Action::AskFinally { tree_changed } => Some(self.ask_finally(tree_changed, term)?),
+            Action::AskApproval => Some(self.ask_approval(human)?),
+            Action::AskFinally { tree_changed } => Some(self.ask_finally(tree_changed, human)?),
             Action::ReleaseStepLocks => {
                 self.step_held = None;
                 let _ = self.journal("lock-released", json!({ "locks": self.step_locks }));
@@ -763,7 +770,7 @@ pub fn execute(
     project: &Project,
     store: &ProjectStore,
     p: &PPrepared,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> CmdResult {
     let start = Instant::now();
     // D36: a run with choices commands exists from the take.
@@ -771,7 +778,7 @@ pub fn execute(
     if p.pre.is_none() {
         store.create_run(&p.run_id).map_err(internal("run"))?;
     }
-    let by = term::operator();
+    let by = operator();
     let mut d = Driver {
         project,
         store,
@@ -842,11 +849,11 @@ pub fn execute(
     // them the run fails and no step runs (so no finally step either, D46).
     let dirs = crate::artifacts::create_dirs(p.executors.values().map(|e| &e.executor), &p.run_id);
     if let Err((reason, message)) = dirs {
-        note!("ordo: {message}");
+        note!(human, "ordo: {message}");
         actions.clear();
         ended = Some((RunState::Failed, Some(reason)));
     }
-    let driven = drive(&mut d, &mut actions, &mut ended, term);
+    let driven = drive(&mut d, &mut actions, &mut ended, human);
     d.run_held = None;
     d.step_held = None;
     if let Err(f) = driven {
@@ -862,7 +869,7 @@ pub fn execute(
         return Err(f);
     }
     let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
-    finish(&d, state, reason, created_at)
+    finish(&d, state, reason, created_at, human)
 }
 
 /// Feeds the engine until it ends the run.
@@ -870,10 +877,10 @@ fn drive(
     d: &mut Driver,
     actions: &mut VecDeque<Action>,
     ended: &mut Option<(RunState, Option<&'static str>)>,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Result<(), Fail> {
     while let Some(action) = actions.pop_front() {
-        let input = d.act(action, actions, ended, term)?;
+        let input = d.act(action, actions, ended, human)?;
         if let Some(input) = input {
             actions.extend(d.engine.input(input).map_err(engine_fail)?);
             d.journal_ended_steps()?;
@@ -935,6 +942,7 @@ fn finish(
     state: RunState,
     reason: Option<&'static str>,
     created_at: String,
+    human: &mut dyn Human,
 ) -> CmdResult {
     let p = d.p;
     let (mut steps, mut finally) = step_records(d);
@@ -1023,16 +1031,24 @@ fn finish(
     )
     .map_err(internal("journal"))?;
     say!(
+        human,
         "{}: {}{}",
         p.run_id,
         runs::state_name(state),
         reason.map(|r| format!(" ({r})")).unwrap_or_default()
     );
     if reason == Some("declined") && !record.steps.is_empty() {
-        say!("declined at an approve step; earlier steps ran, see the record");
+        say!(
+            human,
+            "declined at an approve step; earlier steps ran, see the record"
+        );
     }
     if p.release_required {
-        say!("the agent sees output after `ordo release {}`", p.run_id);
+        say!(
+            human,
+            "the agent sees output after `ordo release {}`",
+            p.run_id
+        );
     }
     Ok(exit_for(state, worst, reason))
 }

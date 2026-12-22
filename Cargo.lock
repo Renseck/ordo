@@ -630,10 +630,10 @@ dependencies = [
  "insta",
  "jiff",
  "ordo-config",
- "ordo-engine",
  "ordo-exec",
  "ordo-gate",
  "ordo-model",
+ "ordo-operator",
  "ordo-store",
  "portable-pty",
  "regex",
@@ -697,6 +697,20 @@ version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ordo-operator"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "ordo-config",
+ "ordo-engine",
+ "ordo-exec",
+ "ordo-gate",
+ "ordo-model",
+ "ordo-store",
  "serde_json",
 ]
 

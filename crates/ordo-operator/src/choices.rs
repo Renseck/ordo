@@ -2,6 +2,7 @@
 //! input form, after its own `y`, from definitions that passed the policy. The run exists from
 //! the take, so the command's rc, output and values are recorded even when the run is declined.
 
+use crate::human::{Human, Subject, operator, yes};
 use crate::out::say;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -20,7 +21,6 @@ use crate::ctx::{Project, var};
 use crate::echeck::Checks;
 use crate::exit::{Exit, Fail};
 use crate::runs::{self, event, now};
-use crate::term::{self, Term};
 
 /// The journal event of a choices command's approval; its `sha256` names the `approval.json`
 /// written for it, which crash recovery reads like a run's (D85).
@@ -158,7 +158,7 @@ pub fn run(
     pre: &mut PreRun,
     name: &str,
     cmd: &ChoicesCommand,
-    term: &mut Term,
+    human: &mut dyn Human,
     checks: &mut Checks,
 ) -> Result<Vec<String>, FormEnd> {
     let invalid = |m: String| FormEnd::Invalid(format!("inputs.{name}: choices command: {m}"));
@@ -194,7 +194,7 @@ pub fn run(
         executor,
         &sha256_hex(table.to_string().as_bytes()),
     );
-    say!("{}", check.line(&cmd.executor));
+    say!(human, "{}", check.line(&cmd.executor));
     if check.state == CheckState::Failed {
         return Err(FormEnd::Refused {
             state: RunState::Rejected,
@@ -217,17 +217,29 @@ pub fn run(
     .to_string();
     let rule = "-".repeat(72);
     say!(
+        human,
         "{rule}\nchoices command for input {name}, on executor {} (timeout {}):\n{rule}\n{text}{rule}",
         cmd.executor,
         cmd.timeout
     );
-    if !term.yes(&format!("run choices command for {name}? [y/N] ")) {
+    if !yes(
+        human,
+        &Subject::run(&pre.run_id),
+        &format!("run choices command for {name}? [y/N] "),
+    ) {
         return Err(FormEnd::Declined);
     }
     approve(store, pre, name, &doc).map_err(|f| invalid(f.message))?;
     // D88: the command is checked against its executor's locks like a run step.
-    let by = term::operator();
-    match crate::blackout::for_choices(&project.config, name, &executor.locks, &by, term) {
+    let by = operator();
+    match crate::blackout::for_choices(
+        &project.config,
+        &pre.run_id,
+        name,
+        &executor.locks,
+        &by,
+        human,
+    ) {
         None => {}
         Some(Err(())) => return Err(FormEnd::Declined),
         Some(Ok(approval)) => {
@@ -275,7 +287,7 @@ fn approve(store: &ProjectStore, pre: &mut PreRun, name: &str, doc: &str) -> Res
         .map_err(crate::driver::internal("approval.json"))?;
     let approval = Approval {
         what: format!("choices:{name}"),
-        by: term::operator(),
+        by: operator(),
         at: now(),
         sha256: sha256.clone(),
         lints: Vec::new(),

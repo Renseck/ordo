@@ -3,7 +3,9 @@
 //! the record. Only the operator client calls it, after the human approved (hard rule 3); the
 //! executed text is the in-memory approved copy.
 
+use crate::human::{self, Human, Note, Sink, Subject, operator, yes};
 use crate::out::{note, say};
+use crate::passthrough::Passthrough;
 use ordo_exec::visible::{LiveEcho, RESET, field};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -34,7 +36,6 @@ use serde_json::{Value, json};
 use crate::ctx::{Project, Source, var};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::runs::{self, event, exit_for, now};
-use crate::term::{self, Line, Passthrough, Term};
 use crate::trees::Trees;
 
 /// The step id of a block's single step.
@@ -58,7 +59,8 @@ pub struct Prepared {
     /// The step text: preamble and script.
     pub text: String,
     nonce: String,
-    run_id: String,
+    /// The run id.
+    pub run_id: String,
     /// Lint findings shown at approval.
     pub lints: Vec<ApprovalLint>,
     /// The trees as checked at approval.
@@ -191,16 +193,18 @@ pub fn prepare(
 }
 
 struct StepControl<'a> {
-    term: &'a mut Term,
+    human: &'a mut dyn Human,
+    run: &'a str,
     echo: bool,
     out: LiveEcho,
     err: LiveEcho,
 }
 
 impl<'a> StepControl<'a> {
-    fn new(term: &'a mut Term, echo: bool) -> StepControl<'a> {
+    fn new(human: &'a mut dyn Human, run: &'a str, echo: bool) -> StepControl<'a> {
         StepControl {
-            term,
+            human,
+            run,
             echo,
             out: LiveEcho::default(),
             err: LiveEcho::default(),
@@ -211,7 +215,7 @@ impl<'a> StepControl<'a> {
     /// the end of the step.
     fn reset_style(&mut self) {
         if self.out.take_styled() | self.err.take_styled() {
-            write_live(Stream::Out, RESET);
+            self.human.live(Stream::Out, RESET);
         }
     }
 }
@@ -220,32 +224,23 @@ impl<'a> StepControl<'a> {
 impl Drop for StepControl<'_> {
     fn drop(&mut self) {
         let (out, err) = (self.out.finish(), self.err.finish());
-        write_live(Stream::Out, &out);
-        write_live(Stream::Err, &err);
+        self.human.live(Stream::Out, &out);
+        self.human.live(Stream::Err, &err);
         self.reset_style();
     }
-}
-
-fn write_live(stream: Stream, text: &str) {
-    use std::io::Write;
-    if text.is_empty() {
-        return;
-    }
-    let _ = match stream {
-        Stream::Err => std::io::stderr().write_all(text.as_bytes()),
-        _ => std::io::stdout()
-            .write_all(text.as_bytes())
-            .and_then(|()| std::io::stdout().flush()),
-    };
 }
 
 impl Control for StepControl<'_> {
     fn cancel_requested(&mut self) -> bool {
-        if !self.term.interrupted() {
+        if !self.human.interrupted() {
             return false;
         }
         self.reset_style();
-        self.term.yes("\r\ncancel the run? [y/N] ")
+        yes(
+            &mut *self.human,
+            &Subject::run(self.run),
+            "\r\ncancel the run? [y/N] ",
+        )
     }
 
     fn now(&self) -> String {
@@ -260,7 +255,8 @@ impl Control for StepControl<'_> {
             Stream::Err => &mut self.err,
             _ => &mut self.out,
         };
-        write_live(stream, &echo.push(bytes));
+        let text = echo.push(bytes);
+        self.human.live(stream, &text);
     }
 }
 
@@ -376,7 +372,7 @@ pub fn run_job(
     job: &Job,
     config: &ProjectConfig,
     store: &ProjectStore,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Result<Ran, Fail> {
     let dir = store
         .run_dir(job.run_id)
@@ -392,13 +388,13 @@ pub fn run_job(
         } else {
             Io::UnixPty
         };
-        let mut screen = Passthrough::enter(term);
+        let mut screen = Passthrough::enter(human);
         let run =
             ordo_exec::pty::run_pty_step(&spec, &mut streams, &mut NoCancel, Some(&mut screen));
         drop(screen);
         (run, io)
     } else {
-        let mut control = StepControl::new(term, true);
+        let mut control = StepControl::new(human, job.run_id, true);
         (run_step(&spec, &mut streams, &mut control), Io::Pipe)
     };
     let ended = now();
@@ -429,7 +425,7 @@ pub fn run_job(
             Some(Err(e)) => ParserDone::ran(Err(ParserError(format!("preamble-failed: {e}")))),
             Some(Ok(text)) => {
                 let rules = std::mem::replace(streams.rules_mut(), Rules::new(Vec::new()));
-                let (done, rules) = run_parser_script(job, p, k, text, &dir, rules, term)?;
+                let (done, rules) = run_parser_script(job, p, k, text, &dir, rules, human)?;
                 *streams.rules_mut() = rules;
                 done
             }
@@ -541,7 +537,7 @@ pub fn run_job(
             code: cause_code(cause).into(),
             detail: m.clone(),
         });
-        note!("ordo: {m}");
+        note!(human, "ordo: {m}");
     }
     for (code, name) in eval.bad_value.iter().chain(&eval.set_failure) {
         warnings.push(Warning {
@@ -661,12 +657,12 @@ fn run_parser_script(
     text: String,
     dir: &std::path::Path,
     rules: Rules,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Result<(ParserDone, Rules), Fail> {
     let timeout = step_timeout(p.timeout.as_deref())?;
     let spec = spec_with(job, text.clone(), timeout, Some(k));
     let mut streams = StepStreams::parser(dir, k, rules).map_err(internal("parser streams"))?;
-    let mut control = StepControl::new(term, false);
+    let mut control = StepControl::new(human, job.run_id, false);
     let run = run_step(&spec, &mut streams, &mut control);
     let result = match &run.end {
         End::Exited if run.rc == Some(0) => parsers::run_script_parser(p.parser, streams.stdout()),
@@ -761,6 +757,7 @@ pub fn unspawned(
     config: &ProjectConfig,
     cause: Cause,
     detail: &str,
+    human: &mut dyn Sink,
 ) -> Result<Ran, Fail> {
     let mut rules = redact_rules(config)?;
     let record = StepRecord {
@@ -798,7 +795,12 @@ pub fn unspawned(
         artifacts: Vec::new(),
         output: None,
     };
-    note!("ordo: step {}: {}: {detail}", job.id, cause_code(cause));
+    note!(
+        human,
+        "ordo: step {}: {}: {detail}",
+        job.id,
+        cause_code(cause)
+    );
     Ok(Ran {
         record,
         end: StepEnd {
@@ -906,11 +908,17 @@ impl Control for NoCancel {
 }
 
 /// Prints a step's gate table.
-pub fn print_gates(record: &StepRecord) {
+pub fn print_gates(record: &StepRecord, human: &mut dyn Sink) {
     if record.gates.is_empty() {
         return;
     }
-    say!("{:<24} {:<28} {:<24} result", "gate", "expected", "actual");
+    say!(
+        human,
+        "{:<24} {:<28} {:<24} result",
+        "gate",
+        "expected",
+        "actual"
+    );
     for g in &record.gates {
         let expected = serde_json::to_value(&g.declared)
             .ok()
@@ -927,6 +935,7 @@ pub fn print_gates(record: &StepRecord) {
             GateResult::Waived => "waived".to_owned(),
         };
         say!(
+            human,
             "{:<24} {:<28} {:<24} {result}",
             g.name,
             expected,
@@ -943,7 +952,7 @@ pub fn execute(
     store: &ProjectStore,
     sub: &str,
     p: Prepared,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> CmdResult {
     let config = &project.config;
     let start = Instant::now();
@@ -956,7 +965,7 @@ pub fn execute(
     store
         .write_approval(&p.run_id, p.doc.as_bytes())
         .map_err(internal("approval.json"))?;
-    let by = term::operator();
+    let by = operator();
     journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
         .map_err(internal("journal"))?;
     let _ = store.finish_take(sub);
@@ -984,7 +993,7 @@ pub fn execute(
     if let Err((reason, message)) =
         crate::artifacts::create_dirs(std::iter::once(&p.executor), &p.run_id)
     {
-        note!("ordo: {message}");
+        note!(human, "ordo: {message}");
         actions.clear();
         ended = Some((RunState::Failed, Some(reason)));
     }
@@ -1001,8 +1010,11 @@ pub fn execute(
             },
             Action::WaitForLocks { holder } => {
                 let _ = journal("blocked", json!({ "lock": holder }));
-                say!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
-                Some(wait_for_locks(store, &locks, &mut held, term))
+                say!(
+                    human,
+                    "blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)"
+                );
+                Some(wait_for_locks(store, &p.run_id, &locks, &mut held, human))
             }
             Action::CheckBlackout => {
                 // D88: blocks are checked like any run step.
@@ -1026,9 +1038,10 @@ pub fn execute(
                         config,
                         &w,
                         hit,
+                        &p.run_id,
                         &mut approvals,
                         &journal,
-                        term,
+                        human,
                     )),
                     None => Some(Input::BlackoutClear),
                 }
@@ -1043,11 +1056,11 @@ pub fn execute(
                 let job = block_job(&p, locks.clone(), &NoRefs)?;
                 // The event is written before the spawn; without it nothing is spawned (12.1).
                 let r = match journal("step-started", json!({ "n": 1 })) {
-                    Ok(()) => run_job(&job, config, store, term)?,
-                    Err(e) => unspawned(&job, config, Cause::Journal, &e.to_string())?,
+                    Ok(()) => run_job(&job, config, store, human)?,
+                    Err(e) => unspawned(&job, config, Cause::Journal, &e.to_string(), human)?,
                 };
                 let end = r.end.clone();
-                print_gates(&r.record);
+                print_gates(&r.record, human);
                 ran = Some(r);
                 Some(Input::StepEnded(end))
             }
@@ -1055,12 +1068,13 @@ pub fn execute(
             Action::AskWaiver { gates } => {
                 let mut answers = ask_waivers(
                     &gates,
+                    &p.run_id,
                     STEP_ID,
                     ran.as_mut(),
                     &mut approvals,
                     &by,
                     &journal,
-                    term,
+                    human,
                 );
                 let last = answers.pop();
                 for answer in answers {
@@ -1151,13 +1165,18 @@ pub fn execute(
     )
     .map_err(internal("journal"))?;
     say!(
+        human,
         "{}: {}{}",
         p.run_id,
         runs::state_name(state),
         reason.map(|r| format!(" ({r})")).unwrap_or_default()
     );
     if p.release_required {
-        say!("the agent sees output after `ordo release {}`", p.run_id);
+        say!(
+            human,
+            "the agent sees output after `ordo release {}`",
+            p.run_id
+        );
     }
     Ok(exit_for(state, outcome.map(StepOutcome::as_str), reason))
 }
@@ -1189,13 +1208,14 @@ pub fn engine_fail(e: ordo_engine::Unexpected) -> Fail {
 
 pub fn wait_for_locks(
     store: &ProjectStore,
+    run: &str,
     locks: &[String],
     held: &mut Option<HeldLocks>,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Input {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if term.interrupted() && term.yes("cancel the run? [y/N] ") {
+        if human.interrupted() && yes(human, &Subject::run(run), "cancel the run? [y/N] ") {
             return Input::Cancel;
         }
         match acquire_all(store.dir(), locks) {
@@ -1211,14 +1231,16 @@ pub fn wait_for_locks(
 
 /// Asks for a note per failed waivable gate, in order, until one is not waived: the answers
 /// are `Waived` for each gate waived, then `WaiverDeclined` or `Cancel` when the human stops.
+#[allow(clippy::too_many_arguments)]
 pub fn ask_waivers(
     gates: &[String],
+    run: &str,
     step: &str,
     mut ran: Option<&mut Ran>,
     approvals: &mut Vec<Approval>,
     by: &str,
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
-    term: &mut Term,
+    human: &mut dyn Human,
 ) -> Vec<Input> {
     let mut answers = Vec::new();
     for gate in gates {
@@ -1231,9 +1253,9 @@ pub fn ask_waivers(
         let prompt = format!(
             "{at_step}gate {gate} failed and is waivable; note to waive it (empty: do not waive): "
         );
-        let note = match term.ask(&prompt) {
-            Line::Text(t) if !t.trim().is_empty() => t.trim().to_owned(),
-            Line::Interrupt => {
+        let note = match human::note(human, &Subject::run(run), &prompt) {
+            Note::Text(note) => note,
+            Note::Interrupt => {
                 answers.push(Input::Cancel);
                 return answers;
             }

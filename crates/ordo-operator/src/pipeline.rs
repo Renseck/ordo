@@ -3,6 +3,7 @@
 //! the run executes is prepared here, in memory, before the human approves: the step texts are
 //! templates whose only open lines are the nonce and the `::set` values of earlier steps (D28).
 
+use crate::human::Sink;
 use crate::out::{put, say};
 use ordo_exec::visible::field;
 use std::collections::{BTreeMap, BTreeSet};
@@ -760,16 +761,16 @@ fn step_json(s: &PStep) -> Value {
 
 /// Prints the approval view of a pipeline run (spec 11.1): everything the document holds, in
 /// readable form, ending with the document sha256.
-pub fn show(p: &PPrepared, project: &Project) {
+pub fn show(p: &PPrepared, project: &Project, human: &mut dyn Sink) {
     let rule = "-".repeat(72);
-    say!("{rule}\n{}: {}", p.pipeline.id, field(&p.title));
+    say!(human, "{rule}\n{}: {}", p.pipeline.id, field(&p.title));
     if let Some(r) = &p.recovery {
-        show_recovery(r, p);
+        show_recovery(r, p, human);
     }
-    say!("pipeline file: {}", field(&p.path));
+    say!(human, "pipeline file: {}", field(&p.path));
     match &project.source {
-        Source::Ref { name, commit, .. } => say!("definitions: {name} at {commit}"),
-        Source::Worktree => say!("definitions: the working tree (no ref)"),
+        Source::Ref { name, commit, .. } => say!(human, "definitions: {name} at {commit}"),
+        Source::Worktree => say!(human, "definitions: the working tree (no ref)"),
     }
     if let Origin::Request {
         sub,
@@ -778,12 +779,12 @@ pub fn show(p: &PPrepared, project: &Project) {
         ..
     } = &p.origin
     {
-        say!("request: {sub}");
+        say!(human, "request: {sub}");
         if let Some(c) = context {
-            say!("context: {}", field(c));
+            say!(human, "context: {}", field(c));
         }
         if let Some(by) = submitted_by {
-            say!("submitted by: {}", field(by));
+            say!(human, "submitted by: {}", field(by));
         }
     }
     for (name, value) in &p.inputs {
@@ -792,7 +793,7 @@ pub fn show(p: &PPrepared, project: &Project) {
         } else {
             ""
         };
-        say!("input {name} = {value:?}{fixed}");
+        say!(human, "input {name} = {value:?}{fixed}");
     }
     for (name, e) in &p.executors {
         let program = e.program.as_ref().map_or_else(
@@ -801,16 +802,18 @@ pub fn show(p: &PPrepared, project: &Project) {
         );
         let x = &e.executor;
         say!(
+            human,
             "executor: {name} ({:?}, {:?}, {:?}, {:?} hand-off) program {program}",
             x.dialect,
             x.os,
             x.target,
             x.handoff
         );
-        say!("{}", e.check.line(name));
+        say!(human, "{}", e.check.line(name));
     }
-    print_trees(&p.trees);
+    print_trees(&p.trees, human);
     say!(
+        human,
         "run locks: {}",
         if p.run_locks.is_empty() {
             "none".into()
@@ -819,7 +822,7 @@ pub fn show(p: &PPrepared, project: &Project) {
         }
     );
     for s in &p.steps {
-        show_step(s, p, &rule);
+        show_step(s, p, &rule, human);
     }
     for l in &p.lints {
         let at = l
@@ -827,12 +830,14 @@ pub fn show(p: &PPrepared, project: &Project) {
             .map(|n| format!(" (script line {n})"))
             .unwrap_or_default();
         say!(
+            human,
             "LINT {}: {}{at}",
             l.severity.to_uppercase(),
             field(&l.message)
         );
     }
     say!(
+        human,
         "release: {}",
         if p.release_required {
             "required before the agent reads output"
@@ -840,37 +845,47 @@ pub fn show(p: &PPrepared, project: &Project) {
             "none"
         }
     );
-    say!("{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!(human, "{rule}\ndocument sha256: {}", p.doc_sha256);
 }
 
 /// What a recovery document adds to the view (spec 11.6, D47, D91, D92).
-fn show_recovery(r: &Recovery, p: &PPrepared) {
+fn show_recovery(r: &Recovery, p: &PPrepared, human: &mut dyn Sink) {
     say!(
+        human,
         "RECOVERY of interrupted run {}: its finally steps, from its stored approval document",
         r.run
     );
     if let (Some(commit), Some(head)) = (&p.commit, p.trees.iter().find_map(|t| t.head.as_ref()))
         && commit != head
     {
-        say!("!!! HEAD {head} differs from the original definitions commit {commit}");
+        say!(
+            human,
+            "!!! HEAD {head} differs from the original definitions commit {commit}"
+        );
     }
     for (id, outcome) in &r.already_ran {
-        say!("already ran: {id}: {outcome} (left out)");
+        say!(human, "already ran: {id}: {outcome} (left out)");
     }
     for id in &r.in_flight {
-        say!("!!! IN FLIGHT when the operator client died: {id} (included)");
+        say!(
+            human,
+            "!!! IN FLIGHT when the operator client died: {id} (included)"
+        );
     }
     for ((step, name), v) in &r.vars {
         match v {
-            RecoveredVar::Value(v) => say!("var {step}.{name} = {v:?}"),
+            RecoveredVar::Value(v) => say!(human, "var {step}.{name} = {v:?}"),
             RecoveredVar::Redacted => {
-                say!("var {step}.{name}: value redacted in the journal; not exported");
+                say!(
+                    human,
+                    "var {step}.{name}: value redacted in the journal; not exported"
+                );
             }
         }
     }
 }
 
-fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
+fn show_step(s: &PStep, p: &PPrepared, rule: &str, human: &mut dyn Sink) {
     let place = match (&s.stage, s.finally) {
         (Some(stage), _) => format!("stage {stage}"),
         (None, Some(FinallyWhen::Always)) => "finally, always".to_owned(),
@@ -879,6 +894,7 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
     let r = match &s.kind {
         Kind::Approve(a) => {
             say!(
+                human,
                 "{rule}\nstep {} {} ({place}): approve; shows {:?}",
                 s.n,
                 s.id,
@@ -894,6 +910,7 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
         locks.extend(e.executor.locks.iter().cloned());
     }
     say!(
+        human,
         "{rule}\nstep {} {} ({place}): run on {}{}; timeout {}; rc expected {}",
         s.n,
         s.id,
@@ -903,21 +920,21 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
         st.rc
     );
     if !locks.is_empty() {
-        say!("step locks: {}", locks.join(", "));
+        say!(human, "step locks: {}", locks.join(", "));
     }
     if !st.sets.is_empty() {
-        say!("sets: {}", st.sets.join(", "));
+        say!(human, "sets: {}", st.sets.join(", "));
     }
     for g in &st.gates {
         let spec = serde_json::to_string(g).unwrap_or_default();
         let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
-        say!("gate: {spec}{waivable}");
+        say!(human, "gate: {spec}{waivable}");
     }
     if let Some(n) = &st.no_gates {
-        say!("no gates: {}", field(n));
+        say!(human, "no gates: {}", field(n));
     }
-    say!("step text:\n{rule}");
-    put!("{}", r.text);
+    say!(human, "step text:\n{rule}");
+    put!(human, "{}", r.text);
     for (i, (p, text)) in st.parsers.iter().zip(&r.parser_texts).enumerate() {
         let artifact = p
             .artifact
@@ -925,6 +942,7 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
             .map(|a| format!(" on artifact {a}"))
             .unwrap_or_default();
         say!(
+            human,
             "{rule}\nparser {} {}{artifact}; timeout {}",
             i + 1,
             p.parser.as_str(),
@@ -933,11 +951,11 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str) {
         for g in &p.gates {
             let spec = serde_json::to_string(g).unwrap_or_default();
             let waivable = if g.is_waivable() { "  (waivable)" } else { "" };
-            say!("parser gate: {spec}{waivable}");
+            say!(human, "parser gate: {spec}{waivable}");
         }
         if let Some(text) = text {
-            say!("parser script text:\n{rule}");
-            put!("{text}");
+            say!(human, "parser script text:\n{rule}");
+            put!(human, "{text}");
         }
     }
 }
@@ -1003,30 +1021,32 @@ pub fn output_changed(doc: &Value) -> bool {
 
 /// Prints an approve-step document for the operator (who sees everything, D29) and returns
 /// its sha256.
-pub fn show_step_document(doc: &Value) -> String {
+pub fn show_step_document(doc: &Value, human: &mut dyn Sink) -> String {
     let rule = "-".repeat(72);
     say!(
+        human,
         "{rule}\napprove step {}",
         doc["step"].as_str().unwrap_or_default()
     );
     for item in doc["show"].as_array().into_iter().flatten() {
         let name = item["item"].as_str().unwrap_or_default();
         if let Some(m) = item["missing"].as_str().or(item["changed"].as_str()) {
-            say!("{name}: {m}");
+            say!(human, "{name}: {m}");
             continue;
         }
         let value = &item["value"];
         if let Some(text) = value["text"].as_str() {
             say!(
+                human,
                 "{name} (sha256 {}):\n{text}",
                 value["sha256"].as_str().unwrap_or_default()
             );
             continue;
         }
-        say!("{name}: {value}");
+        say!(human, "{name}: {value}");
     }
     let sha = sha256_hex(doc.to_string().as_bytes());
-    say!("{rule}\nstep document sha256: {sha}");
+    say!(human, "{rule}\nstep document sha256: {sha}");
     sha
 }
 

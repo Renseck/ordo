@@ -1,0 +1,396 @@
+//! The human, as the flows see them (D100): typed questions, and for each question the one rule
+//! that says what an answer means. A client shows the prompt and returns the line that was
+//! typed; it never decides. An answer carries the question's id, run and document sha256, and
+//! an answer to another question is dropped, so a line typed for one run never approves
+//! another.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ordo_exec::stream::Stream;
+
+/// Where a client shows text for a human. The text is already safe for a terminal (D110).
+pub trait Sink {
+    /// Shows `text` (line mode: stdout).
+    fn out(&mut self, text: &str);
+    /// Shows `text` as a diagnostic (line mode: stderr).
+    fn err(&mut self, text: &str);
+}
+
+/// What a prompt got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// A line, without its line ending.
+    Text(String),
+    /// Ctrl-C.
+    Interrupt,
+    /// The input closed.
+    Eof,
+}
+
+/// What a question is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The run approval: the short hash of the approval document.
+    RunHash,
+    /// An approve step: the short hash of the step document (D29).
+    StepHash,
+    /// Yes or no.
+    YesNo,
+    /// A note; empty means no.
+    Note,
+    /// An input's value or choice (D35).
+    Input,
+    /// An entry of the queue.
+    Pick,
+    /// What to do about a blackout window (D49).
+    Blackout,
+}
+
+/// What a question is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Subject {
+    /// The run, when there is one.
+    pub run: Option<String>,
+    /// The sha256 of the document shown, for the hash questions.
+    pub sha256: Option<String>,
+}
+
+impl Subject {
+    /// About no run.
+    pub fn none() -> Subject {
+        Subject::default()
+    }
+
+    /// About `run`.
+    pub fn run(run: &str) -> Subject {
+        Subject {
+            run: Some(run.to_owned()),
+            sha256: None,
+        }
+    }
+
+    /// About the document with `sha256` of `run`.
+    pub fn document(run: &str, sha256: &str) -> Subject {
+        Subject {
+            run: Some(run.to_owned()),
+            sha256: Some(sha256.to_owned()),
+        }
+    }
+}
+
+/// One question to the human.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Unique in this process.
+    pub id: u64,
+    /// What it is for.
+    pub kind: Kind,
+    /// What it is about.
+    pub subject: Subject,
+    /// The prompt, safe for a terminal; a leading `\r\n` leaves the line a step's output is on.
+    pub prompt: String,
+}
+
+impl Question {
+    /// The answer `line` to this question.
+    pub fn answer(&self, line: Line) -> Answer {
+        Answer {
+            id: self.id,
+            subject: self.subject.clone(),
+            line,
+        }
+    }
+}
+
+/// The human's answer to one question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    id: u64,
+    subject: Subject,
+    line: Line,
+}
+
+/// A client's side of the conversation.
+pub trait Human: Sink {
+    /// Shows the question and waits for its answer ([`Question::answer`]).
+    fn ask(&mut self, question: &Question) -> Answer;
+
+    /// Whether the human pressed Ctrl-C while no question was open; clears it.
+    fn interrupted(&mut self) -> bool;
+
+    /// A running pipe step's output, filtered (D110).
+    fn live(&mut self, stream: Stream, text: &str);
+
+    /// Gives the terminal to a tty step (spec 9.2).
+    fn enter_passthrough(&mut self);
+
+    /// Takes the terminal back.
+    fn leave_passthrough(&mut self);
+
+    /// Writes a tty step's bytes to the terminal as they are.
+    fn write_passthrough(&mut self, bytes: &[u8]);
+
+    /// The keystrokes typed since the last call; never recorded (hard rule 7).
+    fn passthrough_keys(&mut self) -> Option<Vec<u8>>;
+}
+
+/// The operator, for approvals and releases.
+pub fn operator() -> String {
+    let user = crate::ctx::var("USERNAME")
+        .or_else(|| crate::ctx::var("USER"))
+        .unwrap_or_else(|| "unknown".into());
+    format!("{user} (operator client, tty)")
+}
+
+/// Asks until the answer is to this question.
+pub(crate) fn ask(human: &mut dyn Human, kind: Kind, subject: &Subject, prompt: &str) -> Line {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    // The leading line break is ordo's own; the rest may name something untrusted (D110).
+    let (lead, rest) = match prompt.strip_prefix("\r\n") {
+        Some(rest) => ("\r\n", rest),
+        None => ("", prompt),
+    };
+    let question = Question {
+        id: NEXT.fetch_add(1, Ordering::Relaxed),
+        kind,
+        subject: subject.clone(),
+        prompt: format!("{lead}{}", ordo_exec::visible::field(rest)),
+    };
+    loop {
+        let answer = human.ask(&question);
+        if answer.id == question.id && answer.subject == question.subject {
+            return answer.line;
+        }
+    }
+}
+
+/// What the human said to a yes/no question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum YesNo {
+    /// `y` or `yes`.
+    Yes,
+    /// Anything else.
+    No,
+    /// Ctrl-C or end of input.
+    Stop,
+}
+
+/// Asks a yes/no question.
+pub(crate) fn yes_no(human: &mut dyn Human, subject: &Subject, prompt: &str) -> YesNo {
+    match ask(human, Kind::YesNo, subject, prompt) {
+        Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => YesNo::Yes,
+        Line::Text(_) => YesNo::No,
+        Line::Interrupt | Line::Eof => YesNo::Stop,
+    }
+}
+
+/// Asks a yes/no question; anything but `y` or `yes` is no.
+pub(crate) fn yes(human: &mut dyn Human, subject: &Subject, prompt: &str) -> bool {
+    yes_no(human, subject, prompt) == YesNo::Yes
+}
+
+/// What the human said to a request for a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Note {
+    /// The note, trimmed, not empty.
+    Text(String),
+    /// Nothing but spaces.
+    Empty,
+    /// Ctrl-C.
+    Interrupt,
+    /// End of input.
+    Eof,
+}
+
+/// Asks for a note.
+pub(crate) fn note(human: &mut dyn Human, subject: &Subject, prompt: &str) -> Note {
+    match ask(human, Kind::Note, subject, prompt) {
+        Line::Text(t) if t.trim().is_empty() => Note::Empty,
+        Line::Text(t) => Note::Text(t.trim().to_owned()),
+        Line::Interrupt => Note::Interrupt,
+        Line::Eof => Note::Eof,
+    }
+}
+
+/// What the human said to a hash question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Approval {
+    /// The document's first 8 hex digits.
+    Approved,
+    /// `n`, or end of input.
+    Declined,
+    /// Ctrl-C.
+    Interrupt,
+}
+
+/// Asks for the first 8 hex digits of the document sha256 `subject` names, or `n`; anything
+/// else prints `wrong` and asks again. With `sha256` missing there is nothing that approves
+/// (D29: an output changed).
+pub(crate) fn hash(
+    human: &mut dyn Human,
+    kind: Kind,
+    subject: &Subject,
+    prompt: &str,
+    wrong: &str,
+) -> Approval {
+    let short = subject.sha256.as_deref().and_then(|s| s.get(..8));
+    loop {
+        match ask(human, kind, subject, prompt) {
+            Line::Text(t) if Some(t.trim()) == short => return Approval::Approved,
+            Line::Text(t) if matches!(t.trim(), "n" | "N" | "no") => return Approval::Declined,
+            Line::Text(_) => crate::out::say!(human, "{wrong}"),
+            Line::Interrupt => return Approval::Interrupt,
+            Line::Eof => return Approval::Declined,
+        }
+    }
+}
+
+/// The run approval: the short hash of the approval document of `run`.
+pub(crate) fn approve_run(human: &mut dyn Human, run: &str, sha256: &str) -> bool {
+    let answer = hash(
+        human,
+        Kind::RunHash,
+        &Subject::document(run, sha256),
+        "approve: type the first 8 hex digits of the document sha256, or n to decline: ",
+        "that is not the document's hash",
+    );
+    answer == Approval::Approved
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    type Reply = Box<dyn Fn(&Question) -> Answer>;
+
+    /// A client that answers from a script; each entry says how to build the answer.
+    #[derive(Default)]
+    struct Script {
+        answers: VecDeque<Reply>,
+        shown: String,
+        asked: usize,
+    }
+
+    impl Script {
+        fn then(mut self, f: impl Fn(&Question) -> Answer + 'static) -> Script {
+            self.answers.push_back(Box::new(f));
+            self
+        }
+
+        fn line(self, line: Line) -> Script {
+            self.then(move |q| q.answer(line.clone()))
+        }
+
+        fn text(self, text: &str) -> Script {
+            self.line(Line::Text(text.to_owned()))
+        }
+    }
+
+    impl Sink for Script {
+        fn out(&mut self, text: &str) {
+            self.shown.push_str(text);
+        }
+        fn err(&mut self, _: &str) {}
+    }
+
+    impl Human for Script {
+        fn ask(&mut self, q: &Question) -> Answer {
+            self.asked += 1;
+            match self.answers.pop_front() {
+                Some(f) => f(q),
+                None => q.answer(Line::Eof),
+            }
+        }
+        fn interrupted(&mut self) -> bool {
+            false
+        }
+        fn live(&mut self, _: Stream, _: &str) {}
+        fn enter_passthrough(&mut self) {}
+        fn leave_passthrough(&mut self) {}
+        fn write_passthrough(&mut self, _: &[u8]) {}
+        fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn an_answer_to_another_question_never_approves_d100() {
+        let typed = || Line::Text(SHA[..8].to_owned());
+        let other_id = move |q: &Question| Answer {
+            id: q.id + 1,
+            ..q.answer(typed())
+        };
+        let other_run = move |q: &Question| Answer {
+            subject: Subject::document("r-other", SHA),
+            ..q.answer(typed())
+        };
+        let other_doc = move |q: &Question| Answer {
+            subject: Subject::document("r-1", &SHA.replace('0', "f")),
+            ..q.answer(typed())
+        };
+        let mut h = Script::default()
+            .then(other_id)
+            .then(other_run)
+            .then(other_doc)
+            .text("n");
+        assert!(!approve_run(&mut h, "r-1", SHA));
+        assert_eq!(h.asked, 4);
+        let mut h = Script::default().text(&SHA[..8]);
+        assert!(approve_run(&mut h, "r-1", SHA));
+    }
+
+    #[test]
+    fn only_the_first_eight_digits_approve() {
+        let mut h = Script::default()
+            .text("0123456")
+            .text(SHA)
+            .text("y")
+            .text("");
+        assert!(!approve_run(&mut h, "r-1", SHA));
+        assert_eq!(h.shown.matches("not the document's hash").count(), 4);
+        for line in [Line::Interrupt, Line::Eof] {
+            assert!(!approve_run(&mut Script::default().line(line), "r-1", SHA));
+        }
+    }
+
+    #[test]
+    fn without_a_hash_to_type_nothing_approves_d29() {
+        let mut h = Script::default().text("").text(&SHA[..8]).text("no");
+        let got = hash(&mut h, Kind::StepHash, &Subject::run("r-1"), "p", "wrong");
+        assert_eq!(got, Approval::Declined);
+        assert_eq!(h.asked, 3);
+    }
+
+    #[test]
+    fn yes_is_only_yes_and_a_note_is_never_blank() {
+        for (text, want) in [
+            ("y", true),
+            ("Y ", true),
+            ("yes", true),
+            ("", false),
+            ("yep", false),
+        ] {
+            let got = yes(&mut Script::default().text(text), &Subject::none(), "?");
+            assert_eq!(got, want, "{text:?}");
+        }
+        let mut h = Script::default().text("  ").text(" fine ");
+        assert_eq!(note(&mut h, &Subject::none(), "?"), Note::Empty);
+        assert_eq!(
+            note(&mut h, &Subject::none(), "?"),
+            Note::Text("fine".into())
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_one_safe_line_after_its_own_line_break_d110() {
+        let mut h = Script::default().then(|q| {
+            assert_eq!(q.prompt, "\r\na\\nb\\x1b[2J? ");
+            q.answer(Line::Eof)
+        });
+        assert!(!yes(&mut h, &Subject::none(), "\r\na\nb\u{1b}[2J? "));
+    }
+}

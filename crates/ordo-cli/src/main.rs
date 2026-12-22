@@ -2,22 +2,10 @@
 //! prune). Every command carries its agent mode in `after_help` (spec section 13.1).
 
 mod agent;
-mod approve;
-mod artifacts;
-mod blackout;
-mod choices;
-mod ctx;
-mod driver;
-mod echeck;
+mod line;
 mod out;
-mod pipeline;
-mod prun;
 mod read;
-mod recovery;
-mod rrun;
-mod runs;
 mod term;
-mod trees;
 
 use crate::out::{note, say};
 use std::io::Write;
@@ -26,6 +14,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+pub(crate) use ordo_operator::{ctx, runs};
 pub(crate) use ordo_store::exit;
 
 use exit::{CmdResult, Exit, Fail};
@@ -273,11 +262,11 @@ fn main() -> ExitCode {
         } => read::log(project, &id, step, &stream, raw, tail),
         Command::Doctor { json } => read::doctor(project, json),
         Command::Help { topic } => help(topic.as_deref()),
-        Command::Approve { id } => approve::approve(project, id.as_deref()),
-        Command::Start { pipeline, inputs } => approve::start(project, &pipeline, &inputs),
-        Command::Release { run } => approve::release(project, &run),
-        Command::Prune => approve::prune(project),
-        Command::Dismiss { name } => approve::dismiss(project, &name),
+        Command::Approve { id } => line::approve(project, id.as_deref()),
+        Command::Start { pipeline, inputs } => line::start(project, &pipeline, &inputs),
+        Command::Release { run } => line::release(project, &run),
+        Command::Prune => line::prune(project),
+        Command::Dismiss { name } => line::dismiss(project, &name),
     };
     match result {
         Ok(exit) => exit.into(),
