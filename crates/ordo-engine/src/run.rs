@@ -87,6 +87,9 @@ pub struct Run {
     /// D95: the first cancel during the finally phase after a succeeded main phase, with
     /// whether a finally step had failed before it.
     finally_cancel: Option<bool>,
+    /// The current finally step's offer was accepted: its checks are repeated before the spawn,
+    /// the trees against what that offer showed (D123).
+    accepted: bool,
     spawned: bool,
     result: Option<(RunState, &'static str)>,
 }
@@ -108,6 +111,7 @@ impl Run {
             cancelling: false,
             cancelled_finally: false,
             finally_cancel: None,
+            accepted: false,
             spawned: false,
             result: None,
         }
@@ -196,6 +200,7 @@ impl Run {
     fn begin(&mut self, index: usize) -> Vec<Action> {
         self.current = index;
         self.cancelling = false;
+        self.accepted = false;
         let main = self.plan.main.len();
         if index == main && !self.spawned {
             for k in main..self.outcomes.len() {
@@ -281,6 +286,12 @@ impl Run {
             self.sub = Sub::Process;
             return vec![Action::StartStep];
         }
+        // D123: an offer can stay open for hours, so its answer covers the trees it showed.
+        let again = std::mem::take(&mut self.accepted);
+        if again && !changed {
+            self.sub = Sub::Process;
+            return vec![Action::StartStep];
+        }
         let k = self.current - self.plan.main.len();
         let always = self.plan.finally.get(k).is_some_and(|f| f.always);
         let auto = (always || self.result.is_none()) && !self.cancelled_finally;
@@ -292,6 +303,7 @@ impl Run {
         self.sub = Sub::Offer;
         vec![Action::AskFinally {
             tree_changed: changed,
+            again,
         }]
     }
 
@@ -457,7 +469,11 @@ impl Run {
             (S::Running | S::Blocked, Input::BlackoutClear) if self.sub == Sub::Blackout => {
                 self.state = S::Running;
                 self.sub = Sub::Trees;
-                vec![Action::CheckTrees]
+                vec![if self.accepted {
+                    Action::CheckTreesSinceOffer
+                } else {
+                    Action::CheckTrees
+                }]
             }
             (S::Running, Input::BlackoutBlocked { until }) if self.sub == Sub::Blackout => {
                 self.state = S::Blocked;
@@ -493,8 +509,8 @@ impl Run {
             }
             (S::WaitingHuman, Input::FinallyAccepted) if self.sub == Sub::Offer => {
                 self.state = S::Running;
-                self.sub = Sub::Process;
-                vec![Action::StartStep]
+                self.accepted = true;
+                self.check_blackout()
             }
             (S::WaitingHuman, Input::FinallyDeclined) if self.sub == Sub::Offer => {
                 self.set(StepOutcome::Skipped, None);
@@ -710,7 +726,8 @@ pub(crate) mod tests {
                 Action::StartStep,
                 Action::CheckTrees,
                 Action::AskFinally {
-                    tree_changed: false
+                    tree_changed: false,
+                    again: false
                 },
             ]
         );
@@ -772,10 +789,14 @@ pub(crate) mod tests {
                 exited(false, &[]),
                 Input::TreesChecked { changed: true },
                 Input::FinallyAccepted,
+                checked(),
                 exited(true, &[]),
             ],
         );
-        assert!(a.contains(&Action::AskFinally { tree_changed: true }));
+        assert!(a.contains(&Action::AskFinally {
+            tree_changed: true,
+            again: false
+        }));
         assert_eq!(
             a.last(),
             Some(&Action::End {
@@ -860,7 +881,8 @@ pub(crate) mod tests {
         assert_eq!(
             a.last(),
             Some(&Action::AskFinally {
-                tree_changed: false
+                tree_changed: false,
+                again: false
             }),
             "D66: an always step after a cancelled finally step is offered"
         );
@@ -874,6 +896,76 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(r.outcome(3), Some(StepOutcome::Skipped));
+    }
+
+    /// A failed main step, then the offer of one `offer` finally step with its own locks.
+    fn at_offer() -> Run {
+        let mut r = Run::new(plan(&[RUN], &[(false, true)]));
+        let a = feed(
+            &mut r,
+            vec![
+                Input::Approved,
+                Input::LocksAcquired,
+                checked(),
+                exited(false, &[]),
+                Input::LocksAcquired,
+                checked(),
+            ],
+        );
+        let offer = Action::AskFinally {
+            tree_changed: false,
+            again: false,
+        };
+        assert_eq!(a.last(), Some(&offer));
+        r
+    }
+
+    #[test]
+    fn an_accepted_offer_is_checked_again_before_the_spawn_with_its_locks_held_d123() {
+        let mut r = at_offer();
+        let mut all = Vec::new();
+        let mut step = |i: Input| {
+            let a = r.input(i).unwrap_or_else(|e| panic!("{e}"));
+            all.extend(a.clone());
+            a
+        };
+        assert_eq!(step(Input::FinallyAccepted), [Action::CheckBlackout]);
+        let until = "2026-12-20T14:00:00Z".to_owned();
+        let blocked = Input::BlackoutBlocked {
+            until: until.clone(),
+        };
+        assert_eq!(step(blocked), [Action::WaitForBlackout { until }]);
+        let clear = step(Input::BlackoutClear);
+        assert_eq!(clear, [Action::CheckTreesSinceOffer]);
+        // The trees moved: offered again, never spawned on the old answer.
+        let changed = Input::TreesChecked { changed: true };
+        let again = Action::AskFinally {
+            tree_changed: true,
+            again: true,
+        };
+        assert_eq!(step(changed), [again]);
+        assert_eq!(step(Input::FinallyAccepted), [Action::CheckBlackout]);
+        let clear = step(Input::BlackoutClear);
+        assert_eq!(clear, [Action::CheckTreesSinceOffer]);
+        // Unchanged since the second offer: it is not offered a third time.
+        assert_eq!(step(checked()), [Action::StartStep]);
+        assert!(!all.contains(&Action::ReleaseStepLocks), "{all:?}");
+        let end = r.input(exited(true, &[])).unwrap_or_default();
+        assert_eq!(end[0], Action::ReleaseStepLocks);
+    }
+
+    #[test]
+    fn a_cancel_in_the_wait_after_an_accepted_offer_skips_the_step_d123() {
+        let mut r = at_offer();
+        for i in [
+            Input::FinallyAccepted,
+            Input::BlackoutBlocked { until: "x".into() },
+        ] {
+            r.input(i).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let a = r.input(Input::Cancel).unwrap_or_default();
+        assert_eq!(a[0], Action::ReleaseStepLocks);
+        assert_eq!(r.outcome(1), Some(StepOutcome::Skipped));
     }
 
     #[test]
@@ -933,6 +1025,7 @@ pub(crate) mod tests {
                 ended(Cause::Cancelled),
                 checked(),
                 Input::FinallyAccepted,
+                checked(),
                 exited(true, &[]),
             ],
         );
@@ -1006,6 +1099,7 @@ pub(crate) mod tests {
                 ended(Cause::Cancelled),
                 checked(),
                 Input::FinallyAccepted,
+                checked(),
                 exited(true, &[]),
             ],
         );

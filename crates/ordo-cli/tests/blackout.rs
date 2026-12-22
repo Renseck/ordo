@@ -89,3 +89,41 @@ fn a_step_in_a_blackout_waits_blocked_and_an_override_with_a_note_starts_it_d49_
     assert_eq!(r["tzdb"]["crate_version"], "0.1.10", "{r}");
     assert!(r["tzdb"]["iana"].as_str().is_some(), "{r}");
 }
+
+#[test]
+fn an_overridden_window_is_not_asked_for_again_after_an_accepted_finally_offer_d123() {
+    let f = Fixture::new("blackout-offer");
+    f.edit_project(
+        "name = \"Example\"\n",
+        "name = \"Example\"\npipelines = [\".ordo/pipelines/*.toml\"]\n",
+    );
+    let main = PIPE
+        .replace("echo ran-a", "exit 3")
+        .replace("  locks = [\"host:a\"]\n", "");
+    let finally = "[[finally]]\nid = \"after\"\ntype = \"run\"\nwhen = \"offer\"\nexecutor = \"sh\"\nscript = \"echo ran-after\"\nlocks = [\"host:a\"]\nno_gates = \"demo\"\n";
+    f.put(".ordo/pipelines/bo.toml", &format!("{main}{finally}"));
+    window_now(&f);
+    let mut pty = f.pty(&["start", "bo"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("blocked: blackout on host:a");
+    pty.type_bytes(b"\x03");
+    pty.expect("o to override with a note");
+    pty.type_line("o");
+    pty.expect("override note");
+    pty.type_line("agreed");
+    pty.expect("run finally step after");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 1, "{}", pty.text());
+    assert!(pty.text().contains("ran-after"), "{}", pty.text());
+    assert_eq!(pty.text().matches("blocked: blackout").count(), 1);
+    let r = record(&f);
+    assert_eq!(r["finally"][0]["outcome"], "passed", "{r}");
+    let overrides = r["approvals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["what"] == "override:after")
+        .count();
+    assert_eq!(overrides, 1, "{r}");
+}

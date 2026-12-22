@@ -77,7 +77,8 @@ D30). An approve step shows its own document (the items its `show` names) and as
 waivable gate asks for a note (approval `waiver:<step>/<gate>`). Finally steps run in order after the main steps:
 `always` steps run, `offer` steps run after a success and are asked for after a failure, a cancel or a decline
 (approval `finally:<id>`); a finally step whose tree changed is asked for, not run; none run when no run step was
-spawned (D46).
+spawned (D46). An accepted offer covers the trees as they were when it was shown: before the step starts, the blackout
+windows and the trees are checked again, and trees that moved meanwhile make ordo offer the step again (D123).
 
 ## P1b in line mode
 

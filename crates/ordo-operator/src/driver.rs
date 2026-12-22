@@ -1061,10 +1061,10 @@ pub fn execute(
                     by: &by,
                 };
                 match blackout.take() {
-                    Some(hit) => Some(crate::blackout::wait(
+                    Some(mut hit) => Some(crate::blackout::wait(
                         config,
                         &w,
-                        hit,
+                        &mut hit,
                         &p.run_id,
                         &mut approvals,
                         &journal,
@@ -1112,6 +1112,7 @@ pub fn execute(
             Action::AcquireStepLocks
             | Action::ReleaseStepLocks
             | Action::AskApproval
+            | Action::CheckTreesSinceOffer
             | Action::AskFinally { .. } => {
                 return Err(Fail::new(
                     Exit::Internal,

@@ -49,11 +49,12 @@ pub struct Waiting<'a> {
 }
 
 /// Waits as `blocked` until no window applies (the window ended) or the human overrides with a
-/// note (recorded as an approval) or cancels (D49, D88). Ctrl-C asks which.
+/// note (recorded as an approval) or cancels (D49, D88). Ctrl-C asks which. `hit` is left at the
+/// window it waited for last.
 pub fn wait(
     config: &ProjectConfig,
     w: &Waiting,
-    mut hit: Hit,
+    hit: &mut Hit,
     run: &str,
     approvals: &mut Vec<Approval>,
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
@@ -103,7 +104,7 @@ pub fn wait(
             }
         }
         match check(config, w.locks, w.expected) {
-            Some(next) => hit = next,
+            Some(next) => *hit = next,
             None => {
                 let _ = journal(CLEARED, json!({ "ended": until }));
                 return Input::BlackoutClear;
