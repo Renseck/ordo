@@ -2,7 +2,7 @@
 //! input form, after its own `y`, from definitions that passed the policy. The run exists from
 //! the take, so the command's rc, output and values are recorded even when the run is declined.
 
-use crate::human::{Human, Subject, operator, yes};
+use crate::human::{Human, Phase, Subject, operator, yes};
 use crate::out::say;
 use crate::requests::Cancelled;
 use std::path::PathBuf;
@@ -153,11 +153,27 @@ pub fn from_events(events: &[Event]) -> (Vec<Approval>, Vec<ChoicesRecord>) {
     (approvals, records)
 }
 
+/// Runs the choices command of input `name` as [`run_in`] does, and tells the client.
+pub fn run(
+    project: &Project,
+    store: &ProjectStore,
+    pre: &mut PreRun,
+    name: &str,
+    cmd: &ChoicesCommand,
+    human: &mut dyn Human,
+    checks: &Checks,
+) -> Result<Vec<String>, FormEnd> {
+    human.phase(Phase::Choices);
+    let values = run_in(project, store, pre, name, cmd, human, checks);
+    human.phase(Phase::Form);
+    values
+}
+
 /// Runs the choices command of input `name` (D36, D98): gates its executor like a run (the
 /// check result, the tree's HEAD and dirty policy), shows it, asks `y`, tries the executor's
 /// locks, re-checks the tree, runs it, and returns its values. Every outcome is journaled in
 /// the run.
-pub fn run(
+fn run_in(
     project: &Project,
     store: &ProjectStore,
     pre: &mut PreRun,
@@ -221,12 +237,14 @@ pub fn run(
                       "timeout": cmd.timeout, "text": text })
     .to_string();
     let rule = "-".repeat(72);
+    human.view(true);
     say!(
         human,
         "{rule}\nchoices command for input {name}, on executor {} (timeout {}):\n{rule}\n{text}{rule}",
         cmd.executor,
         cmd.timeout
     );
+    human.view(false);
     if !yes(
         human,
         &Subject::run(&pre.run_id),

@@ -1487,7 +1487,8 @@ A run whose thread fails inside a living console (D128) is repaired alone, witho
 tree is confirmed dead, its sensitive files are deleted, `interrupted` and `ended` are journaled, the record is written.
 Its locks are released only after the tree is confirmed dead. It ends `interrupted`, reason `internal-error`, exit 4; a
 pipeline run is offered for recovery like a run after a crash, in the same console too. When the tree cannot be
-confirmed dead, or `ended` cannot be written, nothing more is deleted or claimed and the next start repairs it.
+confirmed dead, or `ended` cannot be written, nothing more is deleted or claimed and the next start repairs it. From
+before `ended` is written until its recovery is looked for, nothing is taken or started (D127).
 
 Before step 1, every operator-client start retries every sensitive file recorded `deleted: false`, under the same
 target rules, and journals an `artifact-deleted` event for each attempt (D85).

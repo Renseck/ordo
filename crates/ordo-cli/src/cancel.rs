@@ -5,13 +5,12 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ordo_operator::human::{self, Human};
-use ordo_store::cancel::{FinallyStep, Request, SCHEMA};
+use ordo_operator::human::{self, Human, Interrupt};
+use ordo_operator::requests::cancel_question;
+use ordo_store::cancel::{Request, SCHEMA};
 use ordo_store::locks::console_lock_free;
-use ordo_store::view::{
-    CANCEL_REQUESTED, Observed, cancelled_before, ended, finally_step, observe,
-};
-use ordo_store::{Event, ProjectStore, QueueState};
+use ordo_store::view::{CANCEL_REQUESTED, Observed, ended, finally_step, observe};
+use ordo_store::{ProjectStore, QueueState};
 use serde_json::Value;
 
 use ordo_exec::visible::field;
@@ -51,7 +50,7 @@ pub fn cancel(flag: Option<&Path>, id: &str, timeout: Option<&str>) -> CmdResult
     let _held = ordo_operator::interrupts::hold();
     let mut term = Term::start();
     let step = finally_step(&events);
-    if !human::ask_yes(&mut term, &question(&target, step.as_ref(), &events)) {
+    if !human::ask_yes(&mut term, &cancel_question(&target, step.as_ref(), &events)) {
         return Ok(Exit::Ok);
     }
     let request = Request {
@@ -68,26 +67,6 @@ pub fn cancel(flag: Option<&Path>, id: &str, timeout: Option<&str>) -> CmdResult
         .map_err(|e| Fail::new(Exit::State, format!("the cancel request: {e}")))?;
     say!("cancel requested; waiting for the run to end");
     wait(&store, &request, limit, &mut term)
-}
-
-/// What `ordo cancel` asks: in the finally phase, about the step the run is at.
-fn question(target: &str, step: Option<&FinallyStep>, events: &[Event]) -> String {
-    let before = if cancelled_before(events) {
-        " and was already cancelled"
-    } else {
-        ""
-    };
-    let Some(s) = step else {
-        return match before {
-            "" => format!("cancel the run {target}? [y/N] "),
-            _ => format!("the run {target} was already cancelled; cancel the run again? [y/N] "),
-        };
-    };
-    format!(
-        "the run {target} is in its finally phase{before}; cancel its finally step {} ({})? [y/N] ",
-        field(&s.id),
-        s.n
-    )
 }
 
 /// The run `id` names, or the submission itself while the operator client has it and no run
@@ -141,7 +120,7 @@ fn wait(
             print(&o)?;
             return Ok(exit);
         }
-        let stopped = term.interrupted();
+        let stopped = term.interrupted() != Interrupt::No;
         if stopped {
             note!("ordo: stopped waiting; the cancel request stays");
         }

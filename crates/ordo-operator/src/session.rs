@@ -135,7 +135,7 @@ impl Session {
     /// Removes the cancel requests nobody took (D107): none is for a run of this session yet.
     /// One line per request.
     pub fn sweep(&self) -> Vec<String> {
-        crate::requests::sweep(&self.store)
+        crate::requests::sweep(&self.store, &|_| false)
     }
 
     /// Runs every executor's check once (D34) and shows each result.
@@ -159,10 +159,19 @@ impl Session {
     /// Shows a prepared offer and runs it once the human typed its hash; `n` declines it, and it
     /// is not made again (D91).
     pub fn answer_offer<H: Human>(&self, offer: &Ready, human: &mut H) -> CmdResult {
+        self.flow(human, |store, human| self.answer_in(store, offer, human))
+    }
+
+    /// The same inside a flow, with that flow's store.
+    pub(crate) fn answer_in(
+        &self,
+        store: &ProjectStore,
+        offer: &Ready,
+        human: &mut dyn Human,
+    ) -> CmdResult {
         let (project, p) = (&offer.project, &offer.prepared);
-        self.flow(human, |store, human| {
-            rrun::approve_and_run(project, store, p, &self.table, human)
-        })
+        human.definitions(&project.config);
+        rrun::approve_and_run(project, store, p, &self.table, human)
     }
 
     /// `ordo release <run>` in this session (spec 12.4).
@@ -182,6 +191,7 @@ impl Session {
     /// `ordo prune` in this session (spec 12.5), with `[retention]` as it is now.
     pub fn prune(&self, human: &mut dyn Human) -> CmdResult {
         let project = self.read_definitions()?;
+        human.definitions(&project.config);
         let list = prune::list(&project.config, &self.store, human)?;
         list.ask(&self.store, human)
     }

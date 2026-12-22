@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use ordo_exec::stream::Stream;
-use ordo_operator::human::{Answer, Human, Line, Question, Sink};
+use ordo_operator::human::{Answer, Human, Interrupt, Line, Question, Sink};
 
 /// Whether this process runs in an agent context: stdin or stdout is not a terminal, or
 /// `CLAUDECODE` is set (spec 13.1; not enforcement, section 14.3).
@@ -197,16 +197,16 @@ impl Human for Term {
 
     /// Ctrl-C, as a console control event or (raw mode) as a byte typed while no prompt is
     /// open. Other keys typed meanwhile stay pending for the next prompt.
-    fn interrupted(&mut self) -> bool {
+    fn interrupted(&mut self) -> Interrupt {
         if ordo_exec::take_interrupt() {
-            return true;
+            return Interrupt::Pressed;
         }
         self.fill(Duration::ZERO);
         let Some(at) = self.pending.iter().position(|b| *b == CTRL_C) else {
-            return false;
+            return Interrupt::No;
         };
         self.pending.drain(..=at);
-        true
+        Interrupt::Pressed
     }
 
     fn live(&mut self, stream: Stream, text: &str) {
