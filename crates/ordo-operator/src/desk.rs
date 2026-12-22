@@ -104,6 +104,8 @@ pub(crate) struct State {
     /// The runs whose recovery was approved here and still runs: a look at the runs that began
     /// before the approval does not offer them again.
     pub(crate) recovering: BTreeSet<String>,
+    /// The flow that has the terminal (D104).
+    pub(crate) foreground: Option<u64>,
     pub(crate) chores: Vec<Chore>,
     pub(crate) closed: bool,
     /// Text that belongs to no flow, redacted.
@@ -187,8 +189,13 @@ impl State {
         }
     }
 
+    /// `flow` no longer has the terminal.
+    pub(crate) fn take_back(&mut self, flow: u64) {
+        self.foreground.take_if(|f| *f == flow);
+    }
+
     /// Closes the client's own questions about `flow`: what they ask is no longer true.
-    fn withdraw_own(&mut self, flow: u64) {
+    pub(crate) fn withdraw_own(&mut self, flow: u64) {
         self.close(|o| o.flow == flow && o.about != About::Flow);
     }
 
@@ -420,6 +427,18 @@ impl Human for Routed {
     fn live(&mut self, _: Stream, _text: &str) {
         #[cfg(test)]
         assert!(!_text.contains("PANIC-NOW"), "on purpose");
+    }
+
+    fn shares_terminal(&self) -> bool {
+        true
+    }
+
+    fn has_terminal(&mut self) -> bool {
+        self.desk.read(|s| s.foreground == Some(self.flow))
+    }
+
+    fn release_terminal(&mut self) {
+        self.desk.with(|s| s.take_back(self.flow));
     }
 
     fn enter_passthrough(&mut self) {}

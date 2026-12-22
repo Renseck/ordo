@@ -1016,7 +1016,11 @@ pub fn execute(
     locks.extend(p.executor.locks.iter().cloned());
     locks.sort();
     locks.dedup();
-    let mut engine = BlockRun::new();
+    let mut engine = if p.block.tty && human.shares_terminal() {
+        BlockRun::sharing_terminal()
+    } else {
+        BlockRun::new()
+    };
     let mut held: Option<Locks> = None;
     let mut blocked = None;
     // A block has no pipeline locks, so it is never refused by the lock order (D103).
@@ -1024,6 +1028,7 @@ pub fn execute(
     let mut ran: Option<Ran> = None;
     let mut started_at = None;
     let mut blackout = None;
+    let mut overridden = crate::blackout::Overridden::default();
     let mut actions: VecDeque<Action> = engine.input(Input::Approved).map_err(engine_fail)?.into();
     let mut ended: Option<(RunState, Option<&'static str>)> = None;
     // D84: the run directory is created after approval, before the step; without it the run
@@ -1076,7 +1081,8 @@ pub fn execute(
             }
             Action::CheckBlackout => {
                 // D88: blocks are checked like any run step.
-                let hit = crate::blackout::check(config, &locks, None);
+                let hit = crate::blackout::check(config, &locks, None)
+                    .filter(|h| !overridden.covers(0, h));
                 let until = hit.as_ref().map(|h| h.until.to_string());
                 blackout = hit;
                 Some(match until {
@@ -1092,15 +1098,22 @@ pub fn execute(
                     by: &by,
                 };
                 match blackout.take() {
-                    Some(mut hit) => Some(crate::blackout::wait(
-                        config,
-                        &w,
-                        &mut hit,
-                        &p.run_id,
-                        &mut approvals,
-                        &journal,
-                        human,
-                    )),
+                    Some(mut hit) => {
+                        let given = approvals.len();
+                        let input = crate::blackout::wait(
+                            config,
+                            &w,
+                            &mut hit,
+                            &p.run_id,
+                            &mut approvals,
+                            &journal,
+                            human,
+                        );
+                        if approvals.len() > given {
+                            overridden.note(0, hit);
+                        }
+                        Some(input)
+                    }
                     None => Some(Input::BlackoutClear),
                 }
             }
@@ -1109,6 +1122,11 @@ pub fn execute(
                 let changed = p.checked.recheck(config, &config.policy.adhoc, None).0;
                 let _ = journal("tree-checked", json!({ "changed": changed }));
                 Some(Input::TreesChecked { changed })
+            }
+            Action::AwaitTerminal => Some(wait_for_terminal(&p.run_id, STEP_ID, &journal, human)),
+            Action::ReleaseTerminal => {
+                human.release_terminal();
+                None
             }
             Action::StartStep => {
                 let job = block_job(&p, locks.clone(), &NoRefs)?;
@@ -1361,6 +1379,32 @@ pub fn lock_failed(
     let _ = journal(LOCK_FAILED, json!({ "error": e.to_string() }));
     note!(human, "ordo: {}", field(&e.to_string()));
     Input::LocksFailed
+}
+
+/// Waits until the human gives the run the terminal for tty step `step`, or cancels (D104).
+/// Nothing of the step exists meanwhile. A cancel wins over a terminal given at the same time.
+pub fn wait_for_terminal(
+    run: &str,
+    step: &str,
+    journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
+    human: &mut dyn Human,
+) -> Input {
+    let _ = journal("waiting", json!({ "next": format!("terminal {step}") }));
+    say!(human, "step {step} waits for the terminal");
+    human.phase(Phase::Terminal { id: step.into() });
+    let input = loop {
+        if human.cancel_request(run) || wants_cancel(human, run, "cancel the run? [y/N] ") {
+            human.release_terminal();
+            break Input::Cancel;
+        }
+        if human.has_terminal() {
+            let _ = journal("terminal-granted", json!({ "id": step }));
+            break Input::TerminalGranted;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    human.phase(Phase::Run);
+    input
 }
 
 /// Waits until `attempt` takes the locks, or the human cancels. Why it waits is shown and
