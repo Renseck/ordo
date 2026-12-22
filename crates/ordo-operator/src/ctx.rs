@@ -368,6 +368,13 @@ pub fn state(project: &Project, write: bool, human: &mut dyn Sink) -> Result<Sta
             format!("the state dir {} is read-only", dir.display()),
         ));
     }
+    check_root(project, &state.store)?;
+    Ok(state)
+}
+
+/// The collision check (spec 4.3): the state dir belongs to this project's root, or to a clone
+/// it declares.
+pub fn check_root(project: &Project, store: &ProjectStore) -> Result<(), Fail> {
     let root = project.root.to_string_lossy().into_owned();
     let clones: Vec<String> = project
         .config
@@ -376,9 +383,7 @@ pub fn state(project: &Project, write: bool, human: &mut dyn Sink) -> Result<Sta
         .map(|c| c.path.clone())
         .collect();
     let now = ordo_store::files::rfc3339(jiff::Timestamp::now());
-    state
-        .store
+    store
         .check_root(&project.config.id, &root, &clones, &now)
-        .map_err(|e| Fail::new(Exit::State, e.to_string()))?;
-    Ok(state)
+        .map_err(|e| Fail::new(Exit::State, e.to_string()))
 }
