@@ -1732,7 +1732,8 @@ Rejected:
 
 Decision: the palette's table (command and flag → tab and key, or "agent only: effect shown in ...", or "CLI only")
 lives in `ordo-tui`. `ordo-cli` passes `Cli::command()` (clap) to `ordo-tui` when it starts the console, so the
-palette shows every command's long help without `ordo-tui` depending on `ordo-cli`. Tests in `ordo-cli`: every
+palette shows every command's long help without `ordo-tui` depending on `ordo-cli`, and reads a typed line with clap
+(D9), as a shell line. Tests in `ordo-cli`: every
 subcommand and argument of `Cli::command()` has a palette entry and every entry a command; `docs/console.md`'s command
 table lists exactly the palette's entries (as `tests/docs.rs` does for `docs/cli.md`); every `record.json` schema path
 has a rendered place or a "JSON tab only" entry; every `doctor --json` and `status --json` field has a place. (S17)

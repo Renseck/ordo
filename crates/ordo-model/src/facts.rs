@@ -404,12 +404,18 @@ pub struct Doctor {
 }
 
 /// The names of the top-level fields and, as `<field>.<name>`, of the fields below them that
-/// `name` (`status`, `doctor` or `wait`) can print, the conditional ones included.
+/// `name` can have, the conditional ones included: what `status`, `doctor`, `wait`, `runs`,
+/// `executors` or `pipelines` prints with `--json`, or a `record`. The keys of a map are left
+/// out: `executors.check` is of every executor in a record.
 pub fn field_names(name: &str) -> Vec<String> {
     let schema = match name {
         "status" => schemars::schema_for!(Status),
         "doctor" => schemars::schema_for!(Doctor),
         "wait" => schemars::schema_for!(Observation),
+        "runs" => schemars::schema_for!(Runs),
+        "executors" => schemars::schema_for!(Executors),
+        "pipelines" => schemars::schema_for!(Pipelines),
+        "record" => schemars::schema_for!(crate::record::RunRecord),
         _ => return Vec::new(),
     };
     let root = schema.to_value();
@@ -431,8 +437,10 @@ fn collect(root: &serde_json::Value, at: &serde_json::Value, prefix: &str, out: 
             collect(root, one, prefix, out);
         }
     }
-    if at["items"].is_object() {
-        collect(root, &at["items"], prefix, out);
+    for part in ["items", "additionalProperties"] {
+        if at[part].is_object() {
+            collect(root, &at[part], prefix, out);
+        }
     }
     for (name, below) in at["properties"].as_object().into_iter().flatten() {
         let path = format!("{prefix}{name}");
@@ -471,6 +479,7 @@ mod tests {
             assert!(has("wait", name), "{name}: {:?}", field_names("wait"));
         }
         assert!(!has("status", "queue_error") && !has("wait", "lock_error"));
+        assert!(has("record", "executors.check_rc") && has("record", "finally.gates.name"));
         assert!(field_names("nope").is_empty());
     }
 

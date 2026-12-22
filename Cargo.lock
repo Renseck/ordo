@@ -823,6 +823,7 @@ dependencies = [
  "ordo-model",
  "ordo-operator",
  "ordo-store",
+ "ordo-tui",
  "portable-pty",
  "regex",
  "serde_json",
@@ -919,6 +920,7 @@ dependencies = [
 name = "ordo-tui"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "insta",
  "ordo-exec",
  "ordo-model",

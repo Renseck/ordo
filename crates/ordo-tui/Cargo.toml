@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+clap.workspace = true
 ordo-exec.workspace = true
 ordo-model.workspace = true
 ordo-operator.workspace = true

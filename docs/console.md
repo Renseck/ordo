@@ -9,13 +9,15 @@ the commands themselves.
 Places are written `<tab> · <pane or tab of the record view>` with the key that acts, e.g. `3 Runs · c`. "Palette"
 means the `:` command palette (spec 17.4).
 
+What is not built yet is one list, `NOT_BUILT` in `crates/ordo-tui/src/area.rs`, with the task that builds each part.
+
 ## Commands and arguments
 
 | Command or argument | Mode | Console place | What the console shows or does |
 |---|---|---|---|
-| `ordo --project <dir>` | all | 9 Settings · project | the value and its source (flag, discovery); a project switch (D106) |
+| `ordo --project <dir>` | all | 9 Settings · project; project switch | the value and its source (flag, discovery); a project switch (D106) |
 | `ordo --version` | all | 7 Health · this ordo | the binary version, as `--version` prints it |
-| `ordo <command> --help` | all | 8 Tools · commands; palette | every command's long help with its `Agent: <mode>` line, from the clap tree |
+| `ordo <command> --help` | all | palette; 8 Tools · commands | every command's long help with its `Agent: <mode>` line, from the clap tree |
 | `ordo help` | safe | 8 Tools · commands | the long help of `ordo` |
 | `ordo help exit-codes` | safe | 8 Tools · exit codes | the binary's exit-code table, from the same table |
 | `ordo schema <name>` | safe | 8 Tools · schemas · Enter | the schema as `ordo schema <name>` prints it |
@@ -39,15 +41,15 @@ means the `:` command palette (spec 17.4).
 | `ordo wait --until <terminal\|released>` | agent only | 3 Runs · agent sees | the exit code under each condition (a terminal unreleased run keeps `--until released` waiting) |
 | `ordo wait --timeout <dur>` | agent only | 3 Runs · agent sees | a line that the column is a snapshot, so exit 6 has no counterpart |
 | `ordo wait --json` | agent only | 3 Runs · agent sees · J | the JSON `wait --json` prints now, from the same code (D101) |
-| `ordo status` | safe | header, 1 Needs you, 2 Queue, 3 Runs, 5 Obligations, 7 Health | the overview: operator client, queue, active runs with blackout ends, leftovers, unreadable runs, recoveries that deleted nothing, obligations |
+| `ordo status` | safe | 1 Needs you; header; 2 Queue; 3 Runs; 5 Obligations; 7 Health | the overview: operator client, queue, active runs with blackout ends, leftovers, unreadable runs, recoveries that deleted nothing, obligations |
 | `ordo status <id>` | safe | 3 Runs · agent sees | as `wait --json` for one id |
 | `ordo status --json` | safe | 7 Health · status · J | the JSON `status --json` prints |
 | `ordo runs` | safe | 3 Runs | runs, newest first |
 | `ordo runs --state <state>` | safe | 3 Runs · s | the state filter |
 | `ordo runs --limit <n>` | safe | 3 Runs · l | the limit; the CLI's default is 20, the console's is `runs_limit` in `console.toml` |
 | `ordo runs --json` | safe | 3 Runs · J | run, state, title, released per row |
-| `ordo show <id>` | safe | 3 Runs · Enter (record view) | header, trees, approvals, definitions, inputs, per-step status lines, gate tables, infos, warnings, waivers, the D29 declined note; for a submission id that has no run yet, its queue state |
-| `ordo show --json` | safe | record view · JSON | the record as `show --json` prints it, in the view chosen (A: agent or operator) |
+| `ordo show <id>` | safe | record view; 3 Runs · Enter | header, trees, approvals, definitions, inputs, per-step status lines, gate tables, infos, warnings, waivers, the D29 declined note; for a submission id that has no run yet, its queue state |
+| `ordo show --json` | safe | record view · JSON · J | the record as `show --json` prints it, in the view chosen (A: agent or operator) |
 | `ordo show --output` | safe | record view · Output | the normalised output of every run step; withheld (exit 8) in the Agent view before release |
 | `ordo log <id>` | safe | 3 Runs · log pane; record view · Output | a step's stored output |
 | `ordo log --step <n>` | safe | 3 Runs · log pane · n, p | the step chosen (the CLI's default is 1) |
@@ -58,13 +60,13 @@ means the `:` command palette (spec 17.4).
 | `ordo doctor` | safe | 7 Health · doctor | every field, labelled as doctor's |
 | `ordo doctor --json` | safe | 7 Health · doctor · J | the JSON `doctor --json` prints |
 | `ordo approve` | interactive | 2 Queue · Enter | take an entry; the approval view; the hash on the prompt line |
-| `ordo approve <sub-id>` | interactive | palette `:approve <sub-id>` | the same for one entry |
+| `ordo approve <sub-id>` | interactive | 2 Queue · Enter; approval view | the same for one entry |
 | `ordo start <pipeline>` | interactive | 4 Pipelines · Enter | the input form, choices commands, then the approval view |
 | `ordo start --input <k=v>` | interactive | 4 Pipelines · input form | values typed in the form |
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
-| `ordo cancel <id>` | interactive | 3 Runs · c; Ctrl-C on the focused run; Ctrl-] in passthrough | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
+| `ordo cancel <id>` | interactive | 3 Runs · c, Ctrl-C; passthrough · Ctrl-] | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
 | `ordo cancel --timeout <dur>` | interactive | none (D132) | the console's cancel does not wait for the end |
 | `ordo console` | interactive | the console itself | its refusals (exit 14, 13, 11, 10) are printed before the screen opens |
 
@@ -73,7 +75,7 @@ means the `:` command palette (spec 17.4).
 | Item | Console place | What the console shows |
 |---|---|---|
 | `ORDO_STATE_DIR` | header, 9 Settings, 7 Health | its value in the header in the alarm colour with its word; not editable |
-| `CLAUDECODE`, stdin or stdout not a terminal | none | `ordo console` refuses with exit 14, as every interactive command |
+| `CLAUDECODE`, stdin or stdout not a terminal | start refusal | `ordo console` refuses with exit 14, as every interactive command |
 | user config `state_dir` | 9 Settings · state dir | the value and its source (user config, OS default); a change applies at the next start (D106) |
 | user config path | 9 Settings, 7 Health | the path doctor reports |
 | `console.toml` | 9 Settings · view defaults | every key, its value and source (`default`, `console.toml`, `session`); `S` saves after a diff and y/N (D108) |
@@ -84,18 +86,18 @@ means the `:` command palette (spec 17.4).
 |---|---|---|
 | 0 | done; a succeeded run | 3 Runs · exit |
 | 1 | a failed run | 3 Runs · exit |
-| 2 | usage | palette argument errors; 8 Tools · validate |
+| 2 | usage | palette (argument errors); 8 Tools · validate |
 | 3 | a cancelled run | 3 Runs · exit |
 | 4 | interrupted, `unknown_on_target`, operator client died | 3 Runs · exit |
 | 5 | rejected or withdrawn; after a decline at an approve step (D29); dismiss without a note | 3 Runs · exit; 5 Obligations outcome line |
 | 6 | `wait --timeout` | 3 Runs · agent sees (snapshot line) |
 | 8 | output withheld | record view · Agent view (⊘, and the line naming exit 8) |
-| 10 | invalid definition, config or submission; a block invalid when taken | 3 Runs · exit; 8 Tools · validate; the console's start refusal (project config, pipelines, user config, `console.toml`); 2 Queue outcome line (a failed re-read, D129) |
-| 11 | policy refusal | 3 Runs · exit and reason; 4 Pipelines (`policy-definitions`); the console's start refusal (ref, forbid); 2 Queue outcome line (a failed re-read, D129) |
+| 10 | invalid definition, config or submission; a block invalid when taken | 3 Runs · exit; 8 Tools · validate; start refusal (project config, pipelines, user config, `console.toml`); 2 Queue outcome line (a failed re-read, D129) |
+| 11 | policy refusal | 3 Runs · exit and reason; 4 Pipelines (`policy-definitions`); start refusal (ref, forbid); 2 Queue outcome line (a failed re-read, D129) |
 | 12 | not found; dismiss of an obligation that is not open | palette (`:show` of an unknown id); 2 Queue outcome line (withdrawn or taken meanwhile); 5 Obligations outcome line |
-| 13 | project or state error; release refused on a raw-file mismatch; a tty block without the outer job (D27) | record view · r refusal; 3 Runs · exit and reason `no-outer-job`; the console's start refusal; 2 Queue outcome line (a failed re-read, D129); 7 Health · p outcome line |
-| 14 | operator command in an agent context | the console's own refusal |
-| 70 | internal error | an error line naming `internal` |
+| 13 | project or state error; release refused on a raw-file mismatch; a tty block without the outer job (D27) | record view · r refusal; 3 Runs · exit and reason `no-outer-job`; start refusal; 2 Queue outcome line (a failed re-read, D129); 7 Health · p outcome line |
+| 14 | operator command in an agent context | start refusal |
+| 70 | internal error | 3 Runs · exit, reason `internal-error` (D128); 3 Runs · m (messages) |
 
 ## Diagnostics on stderr
 
@@ -128,12 +130,15 @@ means the `:` command palette (spec 17.4).
 | queue entry `.withdrawn` | 2 Queue, `– withdrawn` (shown or hidden with `w`) |
 | run states (`queued`, `awaiting_start`, `blocked`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled`, `interrupted`, `rejected`, `withdrawn`) | 3 Runs, each with its glyph and word (spec 17.2) |
 | step outcomes (`passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted`, `unknown_on_target`) | record view · Steps and gates; 3 Runs · step list |
-| run, step and gate reasons, warning codes | shown verbatim with their codes wherever the outcome is shown; `docs/cli.md` lists the codes |
+| run, step and gate reasons, warning codes | 3 Runs and record view, verbatim with their codes wherever the outcome is shown (`docs/cli.md` lists the codes) |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
 | a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
 | `next` values (`start`, `approve <step>`, `waiver <step>`, `finally <step>`, `terminal <step>`, `release`, `none`) | 3 Runs · agent sees |
 
 ## record.json (record_schema 1)
+
+A step in `finally[]` has the fields of one in `steps[]`, and the same places. A test compares the names here and in
+the tables for `status`, `wait` and `doctor` with what those can hold.
 
 | Field | Console place |
 |---|---|
@@ -148,28 +153,28 @@ means the `:` command palette (spec 17.4).
 | `trees[].executor`, `tree`, `workdir`, `head`, `dirty`, `policy` | record view · Summary (trees) |
 | `trees[].dirty_ignore`, `filters_ran`, `filters_undefined`, `global_config`, `error`, `gitlinks` | record view · Summary (trees, expanded) |
 | `approvals[].what`, `by`, `at`, `sha256` | record view · Approvals |
-| `approvals[].lints[]` (severity, message, line), `approvals[].note` | record view · Approvals |
+| `approvals[].lints[].severity`, `message`, `line`, `approvals[].note` | record view · Approvals |
 | `inputs` | record view · Summary |
 | `executors.<name>.snapshot_sha256`, `verified`, `check` | record view · Summary (executors) |
 | `executors.<name>.check_rc`, `check_detail` | record view · Summary (executors) |
 | `executors.<name>.check_output` | record view · Summary (executors), ⊘ in the Agent view |
-| `steps[]` and `finally[]`: `n`, `stage`, `id`, `type`, `executor`, `rc_expected`, `rc`, `outcome`, `reason`, `started`, `ended` | record view · Steps and gates |
+| `steps[].n`, `stage`, `id`, `type`, `executor`, `rc_expected`, `rc`, `outcome`, `reason`, `started`, `ended` | record view · Steps and gates |
 | `steps[].handoff`, `handoff_sha256`, `handoff_encoding`, `io`, `killed`, `normaliser`, `lossy_chars`, `locks`, `no_gates` | record view · Steps and gates (step details) |
-| `steps[].text` | record view · Steps and gates; ⊘ for a pipeline run in the Agent view (D71) |
+| `steps[].text` | record view · Steps and gates (⊘ for a pipeline run in the Agent view, D71) |
 | `steps[].gates[].name`, `declared`, `actual`, `result` | record view · Steps and gates (gate table) |
-| `steps[].gates[].source`, `resolved`, `reason`, `line`, `input_waived`, `waiver` | record view · Steps and gates (gate details); `resolved` ⊘ for a pipeline run in the Agent view |
+| `steps[].gates[].source`, `resolved`, `reason`, `line`, `input_waived`, `waiver` | record view · Steps and gates (gate details; `resolved` ⊘ for a pipeline run in the Agent view) |
 | `steps[].parsed`, `infos`, `vars`, `warnings`, `redactions` | record view · Steps and gates |
 | `steps[].parsers[].parser`, `outcome`, `rc`, `stderr` | record view · Steps and gates (parsers) |
 | `steps[].parsers[].error`, `text` | record view · Steps and gates (parsers), ⊘ in the Agent view (D93) |
 | `steps[].artifacts[].name`, `sha256`, `role`, `deleted`, `sensitive`, `detail` | record view · Artifacts, combined with the `artifact-deleted` events (D85) |
-| `steps[].output.out`, `output.err` (`bytes`, `lines`, `sha256`) | record view · Output |
+| `steps[].output.out.bytes`, `lines`, `sha256`, `steps[].output.err.bytes`, `lines`, `sha256` | record view · Output |
 | `tzdb.iana`, `tzdb.crate_version` | record view · Summary |
 | `choices[].input`, `executor`, `text`, `rc`, `reason`, `values` | record view · Choices |
 | `choices[].output`, `stderr` | record view · Choices, ⊘ in the Agent view (D93) |
 | `obligations.opened`, `obligations.closed` | record view · Summary |
 | `cancel.source`, `at`, `by`, `requester` (D107) | record view · Summary |
 | derived by `show`: `released`, `release_mismatch` | record view · Agent view banner |
-| journal-derived: `recovered_by` (D91) | record view · Summary; 3 Runs |
+| derived from the journal: `recovered_by` (D91) | record view · Summary; 3 Runs |
 | `events.jsonl` (not shown by any CLI command) | record view · Journal (read-only) |
 
 ## status --json
@@ -203,7 +208,7 @@ means the `:` command palette (spec 17.4).
 |---|---|
 | `schema`, `version` | 7 Health · doctor |
 | `state_dir`, `state_dir_how`, `override` | 7 Health · doctor; 9 Settings |
-| `state_dir_error`, `project_error` | the console's start refusal; 7 Health · doctor |
+| `state_dir_error`, `project_error` | start refusal; 7 Health · doctor |
 | `in_wsl` | 7 Health · doctor |
 | `user_config` | 7 Health · doctor; 9 Settings |
 | `project` | 7 Health · doctor |
@@ -213,8 +218,8 @@ means the `:` command palette (spec 17.4).
 | `locks_observable`, `operator_client_running` | 7 Health · doctor |
 | `mode` | 7 Health · doctor (`read-write (not probed)`), next to the console's own write probe, each labelled (D121) |
 | `sensitive_leftovers`, `unreadable_runs`, `unverified_recovery`, `obligations` | 7 Health; 5 Obligations |
-| executors: program resolves, can be verified (D121) | 7 Health · doctor; 6 Project |
-| definitions source and policy result (D121) | 7 Health · doctor; header |
+| `executors[].name`, `program_resolves`, `check_declared`, `can_be_verified`, `why_not` (D121) | 7 Health · doctor; 6 Project |
+| `definitions.source`, `ref`, `commit`, `policy`, `error` (D121) | 7 Health · doctor; header |
 
 ## Prompts
 
@@ -234,7 +239,7 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | release y/N | 1 Needs you; record view |
 | dismissal note | 5 Obligations |
 | prune y/N | 7 Health |
-| leaving a take (D105) | the approval view |
+| leaving a take (D105) | approval view |
 | check re-run y/N (D111) | 6 Project |
 | leftover retry y/N (D112) | 7 Health |
 | saving view defaults y/N (D108) | 9 Settings |
