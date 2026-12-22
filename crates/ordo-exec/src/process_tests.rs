@@ -8,7 +8,7 @@ use ordo_model::project::{FileEncoding, FileHandoff};
 
 use crate::env::child_env;
 use crate::process::{Control, End, StepSpec, run_step, sha256_hex};
-use crate::redact::Rules;
+use crate::redact::{Rule, Rules};
 use crate::shells::{self, Shell};
 use crate::stream::StepStreams;
 
@@ -81,6 +81,23 @@ fn stdin_handoff_runs_the_text_with_only_the_allowlisted_environment() {
     assert_eq!((run.rc, run.killed, run.end), (Some(3), false, End::Exited));
     assert_eq!(String::from_utf8_lossy(&out).trim(), "cargo=unset path=set");
     assert_eq!(err, b"err\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn why_a_step_did_not_run_is_redacted_d139() {
+    let dir = temp("unspawned");
+    let rule = Rule::new("token", "tok-[a-z]+").unwrap_or_else(|e| panic!("{e}"));
+    let mut streams = StepStreams::create(&dir.join("step"), Rules::new(vec![rule]))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let absent = dir.join("tok-abc").join("sh");
+    let run = run_step(&spec(&absent, &["-s"], ""), &mut streams, &mut Never);
+    let End::Spawn(why) = run.end else {
+        panic!("{:?}", run.end);
+    };
+    assert!(why.contains("[REDACTED:token]"), "{why}");
+    assert!(!why.contains("tok-abc"), "{why}");
+    assert_eq!(streams.rules_mut().counts()["token"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -212,6 +229,53 @@ fn a_cancel_kills_a_grandchild_of_a_pipe_step() {
         crate::kill::gone(pid),
         "grandchild {pid} survived the cancel"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Panics where [`CancelOnGrandchild`] cancels.
+#[derive(Default)]
+struct PanicOnGrandchild(CancelOnGrandchild);
+
+impl Control for PanicOnGrandchild {
+    fn cancel_requested(&mut self) -> bool {
+        assert!(!self.0.cancel_requested(), "on purpose");
+        false
+    }
+    fn now(&self) -> String {
+        "t".into()
+    }
+    fn output(&mut self, stream: crate::stream::Stream, bytes: &[u8]) {
+        self.0.output(stream, bytes);
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_panic_leaves_no_process_and_no_handoff_file_of_a_pipe_step_d128() {
+    let Some(sh) = shells::for_test(Shell::Sh) else {
+        return;
+    };
+    let dir = temp("panic");
+    let mut control = PanicOnGrandchild::default();
+    let s = file_spec(
+        &sh,
+        &["{script}"],
+        &dir,
+        crate::kill::GRANDCHILD,
+        ".sh",
+        None,
+    );
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&s, &dir, &mut control);
+    }));
+    assert!(ran.is_err());
+    let out = &control.0.out;
+    let pid = crate::kill::grandchild_pid(out)
+        .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(out)));
+    // Dead when the unwinding is over, not some time after it.
+    assert!(!crate::kill::alive(pid));
+    assert!(!crate::tree_left_behind());
+    assert!(!dir.join("handoff").join("r-test").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

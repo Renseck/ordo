@@ -14,7 +14,7 @@ use ordo_exec::stream::StepStreams;
 use ordo_exec::template::Template;
 use ordo_model::pipeline::ChoicesCommand;
 use ordo_model::record::{Approval, CheckState, ChoicesRecord, RunState};
-use ordo_store::locks::{LockError, acquire_all};
+use ordo_store::locks::LockError;
 use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
 
@@ -22,6 +22,7 @@ use crate::ctx::{Project, var};
 use crate::driver::StepControl;
 use crate::echeck::Checks;
 use crate::exit::{Exit, Fail};
+use crate::locks::Locks;
 use crate::runs::{self, event, now};
 
 /// The journal event of a choices command's approval; its `sha256` names the `approval.json`
@@ -257,7 +258,7 @@ pub fn run(
             pre.approvals.push(approval);
         }
     }
-    let held = match acquire_all(store.dir(), &executor.locks) {
+    let held = match Locks::acquire(store.dir(), &executor.locks) {
         Ok(h) => h,
         Err(LockError::Busy(lock)) => return Err(invalid(format!("lock {lock} is busy"))),
         Err(e) => return Err(invalid(e.to_string())),
@@ -267,6 +268,7 @@ pub fn run(
     let fields = json!({ "input": name, "changed": changed });
     let _ = store.append_event(&pre.run_id, &event("tree-checked", pre.start, fields));
     if changed {
+        held.release();
         return Err(FormEnd::Refused {
             state: RunState::Failed,
             reason: TREE_CHANGED.to_owned(),
@@ -278,7 +280,7 @@ pub fn run(
         });
     }
     let result = execute(project, store, pre, name, cmd, text, human);
-    drop(held);
+    held.release();
     result.map_err(|e| match e {
         // D124: a cancelled command declines the form.
         Stopped::Cancelled => FormEnd::Declined,

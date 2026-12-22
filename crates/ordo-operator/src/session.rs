@@ -3,6 +3,7 @@
 //! mode takes them all in one go; the console shows them on its start screen.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ordo_store::ProjectStore;
@@ -13,9 +14,10 @@ use crate::ctx::{self, Project};
 use crate::driver::internal;
 use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
+use crate::failure::{OnFailure, Unrepaired};
 use crate::human::{Human, Sink};
 use crate::rrun::{self, Candidate, Candidates, Offer, Ready};
-use crate::runs;
+use crate::{approve, prune, runs};
 
 /// One operator client on one project. It holds `console.lock` for as long as it lives.
 pub struct Session {
@@ -28,12 +30,20 @@ pub struct Session {
     pub(crate) outer: Result<(), String>,
     pub(crate) table: Admission,
     pub(crate) checks: Checks,
+    pub(crate) on_failure: OnFailure,
+    pub(crate) unrepaired: Mutex<Vec<Unrepaired>>,
+    /// Whether a flow was started: crash recovery is over then.
+    pub(crate) flows: AtomicBool,
 }
 
 impl Session {
     /// Loads the project, takes `console.lock`, installs the interrupt handler and puts this
     /// process in its outer job. Nothing of the project is changed or run.
-    pub fn open(flag: Option<&Path>, out: &mut dyn Sink) -> Result<Session, Fail> {
+    pub fn open(
+        flag: Option<&Path>,
+        on_failure: OnFailure,
+        out: &mut dyn Sink,
+    ) -> Result<Session, Fail> {
         let project = ctx::load_project(flag)?;
         let state = ctx::state(&project, true, out)?;
         if !ordo_store::statedir::locks_observable(&state.facts, &state.resolved) {
@@ -42,7 +52,15 @@ impl Session {
                 "locks do not cross WSL and Windows (D15): run the operator client where the state dir is local",
             ));
         }
-        let store = state.store;
+        Session::start(project, state.store, on_failure)
+    }
+
+    /// As [`Session::open`], for a project and a state dir found already.
+    pub(crate) fn start(
+        project: Project,
+        store: ProjectStore,
+        on_failure: OnFailure,
+    ) -> Result<Session, Fail> {
         let console = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))?;
         let Some(console) = console else {
             return Err(Fail::new(
@@ -59,6 +77,9 @@ impl Session {
             outer,
             table: Admission::default(),
             checks: Checks::default(),
+            on_failure,
+            unrepaired: Mutex::default(),
+            flows: AtomicBool::new(false),
         })
     }
 
@@ -100,8 +121,14 @@ impl Session {
     }
 
     /// Crash recovery (spec 11.6), one line per action. It marks every run without an end, so
-    /// it is called before this session starts one.
+    /// it refuses once this session started a flow.
     pub fn recover(&self) -> Result<Vec<String>, Fail> {
+        if self.flows.load(Ordering::SeqCst) {
+            return Err(Fail::new(
+                Exit::Internal,
+                "crash recovery runs before the first run of an operator client, never after",
+            ));
+        }
         runs::recover(&self.store, &self.project().config).map_err(internal("crash recovery"))
     }
 
@@ -131,8 +158,31 @@ impl Session {
 
     /// Shows a prepared offer and runs it once the human typed its hash; `n` declines it, and it
     /// is not made again (D91).
-    pub fn answer_offer(&self, offer: &Ready, human: &mut dyn Human) -> CmdResult {
+    pub fn answer_offer<H: Human>(&self, offer: &Ready, human: &mut H) -> CmdResult {
         let (project, p) = (&offer.project, &offer.prepared);
-        rrun::approve_and_run(project, &self.store, p, &self.table, human)
+        self.flow(human, |store, human| {
+            rrun::approve_and_run(project, store, p, &self.table, human)
+        })
+    }
+
+    /// `ordo release <run>` in this session (spec 12.4).
+    pub fn release(&self, run: &str, human: &mut dyn Human) -> CmdResult {
+        match approve::show_release(&self.store, run, human)? {
+            Some(record) => approve::ask_release(&self.store, record, human),
+            None => Ok(Exit::Ok),
+        }
+    }
+
+    /// `ordo dismiss <name>` in this session (D50, D90).
+    pub fn dismiss(&self, name: &str, human: &mut dyn Human) -> CmdResult {
+        approve::show_obligation(&self.store, name, human)?;
+        approve::ask_dismissal(&self.store, name, human)
+    }
+
+    /// `ordo prune` in this session (spec 12.5), with `[retention]` as it is now.
+    pub fn prune(&self, human: &mut dyn Human) -> CmdResult {
+        let project = self.read_definitions()?;
+        let list = prune::list(&project.config, &self.store, human)?;
+        list.ask(&self.store, human)
     }
 }

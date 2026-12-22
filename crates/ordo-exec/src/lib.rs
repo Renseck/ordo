@@ -46,6 +46,12 @@ pub fn take_interrupt() -> bool {
     kill::take_interrupt()
 }
 
+/// Whether this thread ended a process tree that was not confirmed dead (D128): then nothing the
+/// tree may still use is released or deleted.
+pub fn tree_left_behind() -> bool {
+    kill::tree_left_behind()
+}
+
 /// Ends ordo with `code` the way an interrupt does: every step's tree is killed first.
 pub fn end_now(code: i32) -> ! {
     kill::end_now(code)

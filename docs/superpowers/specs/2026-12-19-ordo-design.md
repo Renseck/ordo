@@ -161,6 +161,7 @@ projects/<project-id>/
   queue/<sub-id>.taken.json    taken by the operator client
   queue/<sub-id>.withdrawn.json  withdrawn by the agent
   runs/<run-id>/events.jsonl   append-only journal
+  runs/<run-id>/events.lock    lock file only, held for one append (D138)
   runs/<run-id>/record.json    written at the end of the run
   runs/<run-id>/steps/<n>/{out.raw, err.raw, index.jsonl}
   obligations/<name>.json
@@ -831,6 +832,8 @@ Cursor addressing across lines is not resolved. The normaliser version is record
   form; a match in either replaces the matched raw bytes (or, when the match exists only after normalisation, the
   whole raw line) with `[REDACTED:<rule>]` and counts it per rule.
 - Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value.
+- Why a step or a check did not run is redacted before it is recorded or shown; a PTY spawn error names the program,
+  never the command line (D139).
 - The operator's screen in passthrough is not redacted.
 - Documented escapes: a secret that straddles the 64 KiB buffer limit; a secret assembled across lines by cursor
   movement.
@@ -1594,6 +1597,9 @@ main phase ended), written when the run arrives at a finally step, before that s
   reason `journal-failed` and the run goes on as after any failed step. The same holds for every event crash
   recovery reads.
 
+- A last line without its newline is one that a crash or a full disk cut short. Readers skip it; the next append cuts it
+  off first (D138).
+
 ### 12.2 Streams
 
 - `steps/<n>/out.raw`, `err.raw`: stored bytes (redacted).
@@ -2127,10 +2133,10 @@ agent_view = false      # whether a record opens in the Agent view
 ### 17.7 VERIFY for the console
 
 Settled by the P2 probes: rendering (V36), the alternate screen around passthrough (V38, section 9.2), terminal restore
-(V39, section 11.5), resize (V40), local time (V43), the cancel request under Windows file sharing (V44) and the
-`console.lock` probe (V45, by D122). Open, in whole or in part: input hand-over for Ctrl-] and paste (V37); a grandchild
-that survives both the per-run cancel and the close of its PTY (V42); a signal between a PTY child's fork and its slot
-(V46). `docs/roadmap.md` has each result.
+(V39, section 11.5), resize (V40), local time (V43), the cancel request under Windows file sharing (V44), the
+`console.lock` probe (V45, by D122) and input hand-over (V37). Open, in whole or in part: a grandchild that survives
+both the per-run cancel and the close of its PTY (V42); a signal between a PTY child's fork and its slot (V46).
+`docs/roadmap.md` has each result.
 No task relies on one of them before it is settled.
 
 ## 18. Testing
@@ -2171,7 +2177,7 @@ handover follows P1a. The task ranges are in the roadmap's P1 row.
 
 P2 is one phase with this spec's section 17 and three generated plans, task numbers continuous (`P2-T<n>`): P2a (the
 operator library and line mode, P2-T1..P2-T12), P2b (the console up to the real terminal and passthrough,
-P2-T13..P2-T33) and P2c (the other tabs and the project switch, P2-T34..P2-T42) (D57, D126). P2's exit criteria hold
+P2-T13..P2-T33) and P2c (the other tabs and the project switch, P2-T34..P2-T43) (D57, D126). P2's exit criteria hold
 after P2c.
 
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
