@@ -36,6 +36,27 @@ pub fn check(config: &ProjectConfig, locks: &[String], expected: Option<&str>) -
     blocked(windows, locks, Timestamp::now(), expected)
 }
 
+/// The window the human overrode with a note, and for which step: a repeated check of that step
+/// does not ask for the note again (D123).
+#[derive(Default)]
+pub struct Overridden(Option<(usize, Hit)>);
+
+impl Overridden {
+    /// Notes that `hit` was overridden for step `step`.
+    pub fn note(&mut self, step: usize, hit: Hit) {
+        self.0 = Some((step, hit));
+    }
+
+    /// Whether `hit` was overridden for step `step`.
+    pub fn covers(&self, step: usize, hit: &Hit) -> bool {
+        let Some((known_step, known)) = &self.0 else {
+            return false;
+        };
+        *known_step == step
+            && (&known.resource, &known.lock, known.until) == (&hit.resource, &hit.lock, hit.until)
+    }
+}
+
 /// What the wait needs to record.
 pub struct Waiting<'a> {
     /// The approval `what` of an override: `override:<step>` or `override:choices:<input>`.

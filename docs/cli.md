@@ -179,7 +179,9 @@ can carry earlier steps' values.
 - `--until terminal` (default) returns when the run ended; `--until released` when its record is released (or needs
   no release). Either way it exits with the run's outcome code (0, 1, 3, 4, 5, 10, 11, 13).
 - `--json`: `{ "schema": 1, "id", "run", "state", "outcome", "reason", "failed_gates", "released", "next", "note" }`;
-  `next` is `start`, `approve <step>`, `waiver <step>`, `finally <step>`, `release` or `none`.
+  `next` is `start`, `approve <step>`, `waiver <step>`, `finally <step>`, `terminal <step>`, `release` or `none`.
+  `terminal <step>`: a tty step in the console waits, with nothing of it started, until the human gives it the
+  terminal (D104).
 - A run declined at an approve step: exit 5 with note `declined at approve step <id>; earlier steps may have run,
   see the record`; `show` prints the same line under its header.
 - A queued block with no operator client running: one stderr line `ordo: no operator client running; waiting`, and

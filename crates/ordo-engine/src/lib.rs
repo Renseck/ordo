@@ -61,6 +61,8 @@ pub enum Input {
         /// When the window ends (RFC 3339 UTC).
         until: String,
     },
+    /// The human gave the run the terminal (D104).
+    TerminalGranted,
 }
 
 /// How a step ended, as the executor and the gate evaluation report it.
@@ -131,6 +133,11 @@ pub enum Action {
     CheckTrees,
     /// Re-check them against what the finally offer just accepted showed (D123).
     CheckTreesSinceOffer,
+    /// Wait, with nothing of the step started, until the human gives the run the terminal
+    /// (D104).
+    AwaitTerminal,
+    /// The run gives the terminal back.
+    ReleaseTerminal,
     /// Start the step.
     StartStep,
     /// Kill the running step's tree.
@@ -189,6 +196,13 @@ impl BlockRun {
     /// A run whose document is shown to the human.
     pub fn new() -> BlockRun {
         BlockRun(Run::new(Plan::block()))
+    }
+
+    /// The same for a block whose step waits for the terminal before its spawn (D104).
+    pub fn sharing_terminal() -> BlockRun {
+        let mut plan = Plan::block();
+        plan.terminal.insert(0);
+        BlockRun(Run::new(plan))
     }
 
     /// The run's state.
