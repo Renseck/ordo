@@ -1,0 +1,664 @@
+//! The read commands' facts (D101, spec 13.1), as values of [`ordo_model::facts`]: gathered here
+//! for the command line and the console, printed by neither. What could not be read is carried
+//! as an error next to the value, never taken as empty. Nothing here executes a step, a check or
+//! a choices command.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ordo_config::check::{BlockError, check_block, lints};
+use ordo_config::inputs::{check_given, discover};
+use ordo_exec::env::resolve_program;
+use ordo_exec::shells::{self, Shell};
+use ordo_model::Submission;
+use ordo_model::facts::{
+    ActiveRun, DefinitionsFacts, Doctor, ExecutorFacts, ExecutorReadiness, Executors, InputFacts,
+    Obligations, OpenObligation, OperatorClient, PipelineFacts, Pipelines, RunRow, Runs, SCHEMA,
+    ShellFacts, Status, StoreFacts, TreeKind, Unreadable,
+};
+use ordo_model::pipeline::{InputValue, Pipeline};
+use ordo_model::project::{Executor, Handoff};
+use ordo_model::record::ApprovalLint;
+use ordo_store::ProjectStore;
+use ordo_store::locks::console_lock_free;
+use ordo_store::view::{seen, state_name};
+use serde_json::Value;
+
+use crate::ctx::{self, Project, Source, State, var};
+use crate::exit::{Exit, Fail};
+use crate::runs;
+
+/// Whether lock state can be read here (D15).
+pub fn observable(state: &State) -> bool {
+    ordo_store::statedir::locks_observable(&state.facts, &state.resolved)
+}
+
+/// `ordo status` without an id.
+pub fn status(project: &Project, state: &State) -> Status {
+    let store = &state.store;
+    let (queued, queue_error) = match store.queued() {
+        Ok(q) => (q, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    let (operator_client, lock_error) = operator_client(state);
+    let (active, active_unreadable) = active(store);
+    let leftovers = runs::all_leftovers(store);
+    Status {
+        schema: SCHEMA,
+        project: project.config.id.clone(),
+        operator_client,
+        queued,
+        active,
+        sensitive_leftovers: leftovers.files,
+        unreadable_runs: leftovers.unreadable,
+        unverified_recovery: crate::recovery::unverified(store),
+        obligations: obligations(store),
+        queue_error,
+        lock_error,
+        active_unreadable,
+    }
+}
+
+/// Whether an operator client runs, and why its lock could not be probed: it is then taken as
+/// running, as every reader of the lock does.
+fn operator_client(state: &State) -> (OperatorClient, Option<String>) {
+    if !observable(state) {
+        return (OperatorClient::Unknown, None);
+    }
+    match console_lock_free(state.store.dir()) {
+        Ok(true) => (OperatorClient::NotRunning, None),
+        Ok(false) => (OperatorClient::Running, None),
+        Err(e) => (OperatorClient::Running, Some(e.to_string())),
+    }
+}
+
+/// The runs that have not ended, and those that could not be read.
+fn active(store: &ProjectStore) -> (Vec<ActiveRun>, Vec<Unreadable>) {
+    let runs = match store.runs() {
+        Ok(r) => r,
+        Err(e) => return (Vec::new(), vec![unreadable(None, format!("runs: {e}"))]),
+    };
+    let (mut active, mut bad) = (Vec::new(), Vec::new());
+    for run in runs {
+        match seen(store, &run) {
+            Ok(s) if s.ended => {}
+            Ok(s) => active.push(ActiveRun {
+                run,
+                state: s.state,
+                title: s.title,
+                blackout_until: s.blackout_until,
+            }),
+            Err(e) => bad.push(unreadable(Some(run), e.message)),
+        }
+    }
+    (active, bad)
+}
+
+fn unreadable(run: Option<String>, detail: String) -> Unreadable {
+    Unreadable { run, detail }
+}
+
+/// The open obligations (section 11.7).
+pub fn obligations(store: &ProjectStore) -> Obligations {
+    let list = match store.open_obligations() {
+        Ok(l) => l,
+        Err(e) => {
+            return Obligations::Unreadable {
+                error: e.to_string(),
+            };
+        }
+    };
+    let text = |o: &Value, k: &str| o[k].as_str().map(str::to_owned);
+    let one = |o: &Value| OpenObligation {
+        name: text(o, "name"),
+        run: text(o, "run"),
+        step: text(o, "step"),
+        opened_at: text(o, "opened_at"),
+    };
+    Obligations::Open(list.iter().map(one).collect())
+}
+
+/// `ordo runs`: at most `limit` runs, newest first; `want` keeps one state, by its name.
+pub fn runs(store: &ProjectStore, want: Option<&str>, limit: usize) -> Result<Runs, Fail> {
+    let all = store
+        .runs()
+        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
+    let mut out = Runs {
+        schema: SCHEMA,
+        runs: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    for run in all.into_iter().rev() {
+        let s = match seen(store, &run) {
+            Ok(s) => s,
+            Err(e) => {
+                out.unreadable.push(unreadable(Some(run), e.message));
+                continue;
+            }
+        };
+        if want.is_some_and(|w| w != state_name(s.state)) {
+            continue;
+        }
+        out.runs.push(RunRow {
+            run,
+            state: s.state,
+            title: s.title,
+            released: s.released,
+        });
+        if out.runs.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Which of a step's stored streams to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// `out.raw`.
+    Out,
+    /// `err.raw`.
+    Err,
+    /// Both, interleaved by the index (approximate order, spec 9.2).
+    Merged,
+}
+
+/// A step's stored bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// The bytes that could be read.
+    pub bytes: Vec<u8>,
+    /// What could not be read, and why. A file that is not there is no error: the step wrote
+    /// none.
+    pub errors: Vec<String>,
+}
+
+/// The stored output of step `step` of `run`. The caller decides whether it may be shown (hard
+/// rule 4): this reads the files and asks nothing.
+pub fn output(store: &ProjectStore, run: &str, step: u32, stream: Stream) -> Output {
+    let dir = store.run_dir(run).join("steps").join(step.to_string());
+    let mut errors = Vec::new();
+    let mut read = |name: &str| match std::fs::read(dir.join(name)) {
+        Ok(b) => b,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("{name}: {e}"));
+            }
+            Vec::new()
+        }
+    };
+    let bytes = match stream {
+        Stream::Out => read("out.raw"),
+        Stream::Err => read("err.raw"),
+        Stream::Merged => {
+            let (out, err, index) = (read("out.raw"), read("err.raw"), read("index.jsonl"));
+            match String::from_utf8(index) {
+                Ok(index) => merged(&out, &err, &index, &mut errors),
+                Err(e) => {
+                    errors.push(format!("index.jsonl: {e}"));
+                    Vec::new()
+                }
+            }
+        }
+    };
+    Output { bytes, errors }
+}
+
+/// The two streams interleaved by the index.
+fn merged(out: &[u8], err: &[u8], index: &str, errors: &mut Vec<String>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (i, line) in index.lines().enumerate() {
+        match chunk(out, err, line) {
+            Some(c) => bytes.extend_from_slice(c),
+            None => errors.push(format!("index.jsonl: line {} names no output", i + 1)),
+        }
+    }
+    bytes
+}
+
+fn chunk<'a>(out: &'a [u8], err: &'a [u8], line: &str) -> Option<&'a [u8]> {
+    let e: Value = serde_json::from_str(line).ok()?;
+    let from = usize::try_from(e["offset"].as_u64()?).ok()?;
+    let len = usize::try_from(e["len"].as_u64()?).ok()?;
+    let src = if e["stream"] == "err" { err } else { out };
+    src.get(from..from.checked_add(len)?)
+}
+
+/// Whether an executor's program resolves on this host; `None` for one of another OS.
+pub fn program_resolves(e: &Executor) -> Option<bool> {
+    (e.os == ordo_exec::env::host_os()).then(|| {
+        resolve_program(
+            &e.program,
+            var("PATH").as_deref(),
+            var("PATHEXT").as_deref(),
+        )
+        .is_some()
+    })
+}
+
+/// `ordo executors`.
+pub fn executors(project: &Project) -> Executors {
+    let one = |(name, e): (&String, &Executor)| ExecutorFacts {
+        name: name.clone(),
+        dialect: e.dialect,
+        os: e.os,
+        target: e.target,
+        handoff: e.handoff,
+        tty: e.handoff == Handoff::File,
+        tree: if e.workdir.is_some() {
+            TreeKind::Git
+        } else {
+            TreeKind::None
+        },
+        locks: e.locks.clone(),
+        program_resolves: program_resolves(e),
+    };
+    Executors {
+        schema: SCHEMA,
+        executors: project.config.executors.iter().map(one).collect(),
+    }
+}
+
+/// `ordo pipelines`: glob choices are discovered, choices commands are not run (D36).
+pub fn pipelines(project: &Project) -> Result<Pipelines, Fail> {
+    let tree = ctx::definitions_tree(project)?;
+    let from_ref = matches!(project.source, Source::Ref { .. });
+    let mut list = Vec::new();
+    for (id, loaded) in &project.defs.pipelines {
+        let p = &loaded.pipeline;
+        let choices = discover(p, tree.as_ref()).map_err(|e| Fail::new(Exit::Invalid, e))?;
+        let command = p
+            .inputs
+            .values()
+            .any(|s| s.choices.as_ref().is_some_and(|c| c.command.is_some()));
+        list.push(PipelineFacts {
+            id: id.clone(),
+            kind: p.kind,
+            title: p.title.clone(),
+            path: loaded.path.clone(),
+            inputs: inputs(p, &choices),
+            needs_definitions_ref: command && !from_ref,
+        });
+    }
+    Ok(Pipelines {
+        schema: SCHEMA,
+        pipelines: list,
+    })
+}
+
+fn inputs(p: &Pipeline, choices: &BTreeMap<String, Vec<String>>) -> Vec<InputFacts> {
+    p.inputs
+        .iter()
+        .map(|(name, spec)| InputFacts {
+            name: name.clone(),
+            input_type: spec.input_type,
+            multi: spec.multi,
+            pattern: spec.pattern.clone(),
+            choices: choices.get(name).cloned(),
+        })
+        .collect()
+}
+
+/// What `validate` reads (D53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A block submission (JSON).
+    Block,
+    /// A pipeline start request (JSON).
+    Start,
+    /// A pipeline file (TOML).
+    Pipeline,
+    /// A project config (TOML).
+    Project,
+}
+
+impl Kind {
+    /// Parses `--kind`.
+    pub fn parse(text: &str) -> Result<Kind, Fail> {
+        match text {
+            "block" => Ok(Kind::Block),
+            "start" => Ok(Kind::Start),
+            "pipeline" => Ok(Kind::Pipeline),
+            "project" => Ok(Kind::Project),
+            other => Err(Fail::new(
+                Exit::Usage,
+                format!("--kind {other}: block, start, pipeline or project"),
+            )),
+        }
+    }
+
+    /// D53: the first non-whitespace character after an optional UTF-8 byte order mark decides:
+    /// `{` is JSON (a block or a start request by its `kind`), anything else TOML (a pipeline
+    /// when it has a top-level `kind` key, else a project config).
+    pub fn detect(text: &str) -> Kind {
+        let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if body.trim_start().starts_with('{') {
+            return match ordo_config::submission_kind(body).as_deref() {
+                Some("start") => Kind::Start,
+                _ => Kind::Block,
+            };
+        }
+        if ordo_config::toml_has_key(body, "kind") == Some(true) {
+            Kind::Pipeline
+        } else {
+            Kind::Project
+        }
+    }
+}
+
+/// Checks a block submission against the project, and returns it with the lints of its script.
+pub fn checked_block(
+    project: &Project,
+    text: &str,
+) -> Result<(Submission, Vec<ApprovalLint>), Fail> {
+    let block = ordo_config::submission_from_json(text)
+        .map_err(|e| Fail::new(Exit::Invalid, format!("submission: {e}")))?;
+    match check_block(&project.config, &block) {
+        Ok(()) => {}
+        Err(BlockError::Invalid(errors)) => {
+            return Err(Fail::new(Exit::Invalid, errors.join("; ")));
+        }
+        Err(BlockError::Forbidden(hits)) => return Err(forbidden(&hits)),
+    }
+    let found = lints(&project.config, &block.script);
+    Ok((block, found))
+}
+
+fn forbidden(hits: &[String]) -> Fail {
+    Fail::new(Exit::Policy, format!("forbidden: {}", hits.join("; ")))
+}
+
+/// Checks a start request's pipeline and given inputs against the definitions (section 7.4):
+/// input names, types, string patterns and glob choices; exit 10 otherwise.
+pub fn checked_start<'a>(
+    project: &'a Project,
+    id: &str,
+    given: &BTreeMap<String, InputValue>,
+) -> Result<&'a Pipeline, Fail> {
+    let loaded = project
+        .defs
+        .pipelines
+        .get(id)
+        .ok_or_else(|| Fail::new(Exit::Invalid, format!("pipeline {id} is not defined")))?;
+    let tree = ctx::definitions_tree(project)?;
+    let choices =
+        discover(&loaded.pipeline, tree.as_ref()).map_err(|e| Fail::new(Exit::Invalid, e))?;
+    check_given(&loaded.pipeline, given, &choices)
+        .map_err(|e| Fail::new(Exit::Invalid, e.join("; ")))?;
+    Ok(&loaded.pipeline)
+}
+
+/// `ordo validate` (D53) of `text`, which came from `name`; the lints of a block. The project is
+/// loaded only for what needs one: a project config is checked on its own.
+pub fn validate(
+    project: &mut dyn FnMut() -> Result<Project, Fail>,
+    name: &str,
+    text: &str,
+    kind: Kind,
+) -> Result<Vec<ApprovalLint>, Fail> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if kind == Kind::Project {
+        return project_config(body).map(|()| Vec::new());
+    }
+    let project = project()?;
+    match kind {
+        Kind::Block => checked_block(&project, body).map(|(_, lints)| lints),
+        Kind::Start => {
+            let request = ordo_config::start_from_json(body)
+                .map_err(|e| Fail::new(Exit::Invalid, format!("start request: {e}")))?;
+            checked_start(&project, &request.pipeline, &request.inputs)?;
+            Ok(Vec::new())
+        }
+        Kind::Pipeline | Kind::Project => pipeline_file(&project, name, body).map(|()| Vec::new()),
+    }
+}
+
+fn project_config(body: &str) -> Result<(), Fail> {
+    let config = ordo_config::project_from_toml(body)
+        .map_err(|e| Fail::new(Exit::Invalid, format!("project config: {e}")))?;
+    let errors = ordo_config::check::check_project(&config);
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(Fail::new(Exit::Invalid, errors.join("; ")))
+}
+
+fn pipeline_file(project: &Project, name: &str, body: &str) -> Result<(), Fail> {
+    let pipe = ordo_config::pipeline_from_toml(name, body)
+        .map_err(|e| Fail::new(Exit::Invalid, format!("pipeline: {e}")))?;
+    let (errors, forbid) =
+        ordo_config::pipeline::check_pipeline(&project.config, &pipe, &project.defs.scripts);
+    if !errors.is_empty() {
+        return Err(Fail::new(Exit::Invalid, errors.join("; ")));
+    }
+    if !forbid.is_empty() {
+        return Err(forbidden(&forbid));
+    }
+    Ok(())
+}
+
+/// Whether the operator client can put itself in its own job object (D27): tried on this
+/// process, which then stays in it until it exits. Unix needs none.
+fn outer_job() -> String {
+    if !cfg!(windows) {
+        return "not needed (process groups)".into();
+    }
+    match ordo_exec::contain_self() {
+        Ok(()) => "available".into(),
+        Err(e) => format!("unavailable: {e} (tty steps are refused, D27)"),
+    }
+}
+
+/// Where the definitions came from and what the policy said when they were loaded (D121).
+fn definitions(project: &Result<Project, Fail>) -> Option<DefinitionsFacts> {
+    let facts = |source: &str, policy: &str| DefinitionsFacts {
+        source: source.into(),
+        git_ref: None,
+        commit: None,
+        policy: policy.into(),
+        error: None,
+    };
+    match project {
+        Ok(p) => Some(match &p.source {
+            Source::Ref { name, commit, .. } => DefinitionsFacts {
+                git_ref: Some(name.clone()),
+                commit: Some(commit.clone()),
+                ..facts("ref", "passed")
+            },
+            Source::Worktree => facts("worktree", "no ref"),
+        }),
+        Err(f) if f.exit == Exit::Policy => Some(DefinitionsFacts {
+            error: Some(f.message.clone()),
+            ..facts("ref", "refused")
+        }),
+        Err(_) => None,
+    }
+}
+
+/// Per executor whether its program resolves and whether the operator client can verify it
+/// (D121): a check is declared and the definitions passed the policy (D33). No check runs here.
+fn readiness(project: &Project) -> Vec<ExecutorReadiness> {
+    let from_ref = matches!(project.source, Source::Ref { .. });
+    let one = |(name, e): (&String, &Executor)| {
+        let why = match (e.check.is_some(), from_ref) {
+            (false, _) => Some("no check declared"),
+            (true, false) => Some("definitions from the working tree (D33)"),
+            (true, true) => None,
+        };
+        ExecutorReadiness {
+            name: name.clone(),
+            program_resolves: program_resolves(e),
+            check_declared: e.check.is_some(),
+            can_be_verified: why.is_none(),
+            why_not: why.map(str::to_owned),
+        }
+    };
+    project.config.executors.iter().map(one).collect()
+}
+
+/// `ordo doctor`; `agent_context` is the client's own finding. It changes nothing outside this
+/// process.
+pub fn doctor(flag: Option<&Path>, agent_context: bool) -> Result<Doctor, Fail> {
+    let facts = ctx::facts()?;
+    let resolved = ordo_store::statedir::resolve(&facts);
+    let project = ctx::load_project(flag);
+    let shells = [Shell::Bash, Shell::Sh, Shell::Pwsh]
+        .into_iter()
+        .map(|s| ShellFacts {
+            shell: format!("{s:?}").to_lowercase(),
+            path: shells::locate(s).ok().map(|p| p.display().to_string()),
+        })
+        .collect();
+    let store = match (&project, &resolved) {
+        (Ok(p), Ok(r)) => Some(store_facts(p, r, &facts)),
+        _ => None,
+    };
+    let resolved = resolved.as_ref();
+    Ok(Doctor {
+        schema: SCHEMA,
+        version: env!("CARGO_PKG_VERSION").into(),
+        state_dir: resolved.map(|r| r.root.display().to_string()).ok(),
+        state_dir_how: resolved.map(|r| r.how.describe().to_owned()).ok(),
+        state_dir_error: resolved.err().map(ToString::to_string),
+        override_dir: facts.override_dir.as_ref().map(|d| d.display().to_string()),
+        in_wsl: facts.in_wsl,
+        user_config: facts
+            .user_config_path
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        project: project.as_ref().map(|p| p.config.id.clone()).ok(),
+        project_error: project.as_ref().err().map(|f| f.message.clone()),
+        definitions: definitions(&project),
+        executors: project.as_ref().map(readiness).ok(),
+        shells,
+        agent_context,
+        outer_job: outer_job(),
+        store,
+    })
+}
+
+fn store_facts(
+    project: &Project,
+    resolved: &ordo_store::statedir::Resolved,
+    facts: &ordo_store::statedir::Facts,
+) -> StoreFacts {
+    let dir = resolved.project_dir(&project.config.id);
+    let locks_observable = ordo_store::statedir::locks_observable(facts, resolved);
+    let (operator_client_running, lock_error) = match console_lock_free(&dir) {
+        _ if !locks_observable => (None, None),
+        Ok(free) => (Some(!free), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let mode =
+        dir.is_dir().then(
+            || match std::fs::metadata(&dir).map(|m| m.permissions().readonly()) {
+                Ok(true) => "read-only".to_owned(),
+                _ => "read-write (not probed)".to_owned(),
+            },
+        );
+    let store = ProjectStore::new(dir);
+    let leftovers = runs::all_leftovers(&store);
+    StoreFacts {
+        locks_observable,
+        operator_client_running,
+        mode,
+        sensitive_leftovers: leftovers.files,
+        unreadable_runs: leftovers.unreadable,
+        unverified_recovery: crate::recovery::unverified(&store),
+        obligations: obligations(&store),
+        lock_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ordo_store::statedir::{Facts, How, Resolved};
+
+    const CONFIG: &str = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors]\n\
+        [policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n\
+        [policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n";
+
+    /// A project and an empty state dir under the temp dir.
+    fn fixture(tag: &str) -> (Project, State) {
+        let root = std::env::temp_dir().join(format!("ordo-facts-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let resolved = Resolved {
+            root: root.clone(),
+            how: How::Override,
+        };
+        let dir = resolved.project_dir("p");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let project = Project {
+            root,
+            config: ordo_config::project_from_toml(CONFIG).unwrap_or_else(|e| panic!("{e}")),
+            source: Source::Worktree,
+            defs: Default::default(),
+        };
+        let state = State {
+            store: ProjectStore::new(dir),
+            resolved,
+            facts: Facts::default(),
+        };
+        (project, state)
+    }
+
+    #[test]
+    fn an_empty_state_dir_has_no_errors() {
+        let (project, state) = fixture("empty");
+        let s = status(&project, &state);
+        assert_eq!(s.operator_client, OperatorClient::NotRunning);
+        assert_eq!((s.queue_error, s.lock_error), (None, None));
+        assert!(s.queued.is_empty() && s.active.is_empty() && s.active_unreadable.is_empty());
+        let _ = std::fs::remove_dir_all(&project.root);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_an_error_and_never_an_empty_list() {
+        let (project, state) = fixture("broken");
+        let dir = state.store.dir().to_path_buf();
+        // A file where a directory belongs, and the other way round.
+        std::fs::write(dir.join("queue"), "x").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(dir.join("console.lock")).unwrap_or_else(|e| panic!("{e}"));
+        let run = dir.join("runs").join("r-1");
+        std::fs::create_dir_all(&run).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(run.join("events.jsonl"), "{broken\n{}\n").unwrap_or_else(|e| panic!("{e}"));
+        let s = status(&project, &state);
+        assert!(s.queue_error.is_some());
+        // Linux opens a directory for reading and locks it, so there it reads as a free lock.
+        if cfg!(windows) {
+            assert!(s.lock_error.is_some(), "a directory opens as a file");
+            assert_eq!(s.operator_client, OperatorClient::Running);
+        }
+        let bad: Vec<_> = s
+            .active_unreadable
+            .iter()
+            .map(|u| u.run.as_deref())
+            .collect();
+        assert_eq!(bad, [Some("r-1")]);
+        let list = runs(&state.store, None, 20).unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(list.runs.is_empty());
+        assert_eq!(list.unreadable.len(), 1);
+        let _ = std::fs::remove_dir_all(&project.root);
+    }
+
+    #[test]
+    fn output_reports_unreadable_files_and_index_lines_but_not_absent_files() {
+        let (project, state) = fixture("output");
+        let store = &state.store;
+        assert_eq!(output(store, "r-1", 1, Stream::Merged), Output::default());
+        let dir = store.run_dir("r-1").join("steps").join("1");
+        std::fs::create_dir_all(dir.join("err.raw")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(dir.join("out.raw"), "one\ntwo\n").unwrap_or_else(|e| panic!("{e}"));
+        let index = "{\"stream\":\"out\",\"offset\":4,\"len\":4}\nbad\n\
+                     {\"stream\":\"out\",\"offset\":4,\"len\":9}\n";
+        std::fs::write(dir.join("index.jsonl"), index).unwrap_or_else(|e| panic!("{e}"));
+        let got = output(store, "r-1", 1, Stream::Merged);
+        assert_eq!(got.bytes, b"two\n");
+        assert_eq!(got.errors.len(), 3, "{:?}", got.errors);
+        assert!(got.errors[0].starts_with("err.raw: "));
+        assert_eq!(got.errors[1], "index.jsonl: line 2 names no output");
+        assert_eq!(output(store, "r-1", 1, Stream::Out).errors, [""; 0]);
+        let _ = std::fs::remove_dir_all(&project.root);
+    }
+}

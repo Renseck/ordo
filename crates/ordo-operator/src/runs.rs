@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use ordo_model::facts::{Leftover, Unreadable};
 use ordo_model::record::{
     Definition, DefinitionSource, ObligationsRecord, RunKind, RunRecord, RunState,
 };
@@ -13,26 +14,6 @@ use serde_json::Value;
 pub use ordo_store::view::{
     INVALID, NO_OUTER_JOB, POLICY_PREFIX, ended, exit_for, raw_mismatches, release_hash, state_name,
 };
-
-/// A sensitive artifact that is not known to be deleted (spec 11.8, D85).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Leftover {
-    /// The run.
-    pub run: String,
-    /// The producing step's number.
-    pub n: u32,
-    /// The artifact's name.
-    pub name: String,
-    /// Why it is left: the last attempt's detail.
-    pub detail: Option<String>,
-}
-
-impl Leftover {
-    /// As JSON for `status --json` and `doctor --json`.
-    pub fn to_json(&self) -> Value {
-        serde_json::json!({ "run": self.run, "n": self.n, "name": self.name, "detail": self.detail })
-    }
-}
 
 /// The run's sensitive artifacts not known to be deleted: the record's `deleted: false`
 /// entries, then the journal's `artifact-deleted` events, the last attempt per artifact winning
@@ -71,31 +52,6 @@ pub fn leftovers(run: &str, record: Option<&RunRecord>, events: &[Event]) -> Vec
             detail,
         })
         .collect()
-}
-
-/// A run, or the runs directory, that could not be read: its sensitive artifacts are unknown,
-/// so it is listed, never taken as clean.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unreadable {
-    /// The run; `None` when the runs directory itself could not be listed.
-    pub run: Option<String>,
-    /// What could not be read, and why.
-    pub detail: String,
-}
-
-impl Unreadable {
-    /// As JSON for `status --json` and `doctor --json`.
-    pub fn to_json(&self) -> Value {
-        serde_json::json!({ "run": self.run, "detail": self.detail })
-    }
-
-    /// The line `status`, `doctor` and the start's recovery report print.
-    pub fn line(&self) -> String {
-        match &self.run {
-            Some(run) => format!("run unreadable: {run}: {}", self.detail),
-            None => format!("runs unreadable: {}", self.detail),
-        }
-    }
 }
 
 /// Every run's leftovers in the project's state dir, and the runs that could not be read.
@@ -539,16 +495,17 @@ mod tests {
         );
         let unverified = crate::recovery::unverified(&store);
         assert!(
-            unverified.iter().any(
-                |(r, why)| r.as_deref() == Some("r-j") && why.starts_with("journal unreadable")
-            ),
+            unverified
+                .iter()
+                .any(|u| u.run.as_deref() == Some("r-j")
+                    && u.reason.starts_with("journal unreadable")),
             "{unverified:?}"
         );
         std::fs::remove_dir_all(&runs).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(&runs, "not a directory").unwrap_or_else(|e| panic!("{e}"));
         let unverified = crate::recovery::unverified(&store);
         assert!(
-            matches!(unverified.as_slice(), [(None, why)] if why.starts_with("runs unreadable")),
+            matches!(unverified.as_slice(), [u] if u.run.is_none() && u.reason.starts_with("runs unreadable")),
             "{unverified:?}"
         );
         assert!(crate::recovery::retry_leftovers(&store).is_err());
