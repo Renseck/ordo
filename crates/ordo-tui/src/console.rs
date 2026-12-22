@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use clap::Command;
+use clap::{ArgMatches, Command};
 use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
@@ -23,6 +23,8 @@ use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
+use crate::prompt::ends_line;
+use crate::queue::{Act, QueueTab};
 use crate::quiet::Quiet;
 use crate::read::Snapshot;
 use crate::text::Text;
@@ -100,6 +102,21 @@ impl View {
     }
 }
 
+/// What a line of the console's own is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineFor {
+    /// The filter of the tab's list.
+    Filter,
+}
+
+impl LineFor {
+    fn label(self) -> &'static str {
+        match self {
+            LineFor::Filter => "filter",
+        }
+    }
+}
+
 /// The console.
 pub struct Console {
     supervisor: Arc<Supervisor>,
@@ -109,6 +126,9 @@ pub struct Console {
     /// The last one is on top, and has the keys.
     views: Vec<View>,
     palette: Option<Palette>,
+    /// What is typed in a line of the console's own.
+    line: Option<(LineFor, String)>,
+    queue: QueueTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -133,6 +153,8 @@ impl Console {
             tab: Tab::NeedsYou,
             views: Vec::new(),
             palette: None,
+            line: None,
+            queue: QueueTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -179,6 +201,26 @@ impl Console {
             self.to = to;
         }
         self.typed.follow(to);
+        self.drop_empty_view();
+        let project = self.supervisor.session().project();
+        let (entries, error) = match &self.seen.queue {
+            Ok(entries) => (entries.as_slice(), None),
+            Err(why) => (&[][..], Some(why.as_str())),
+        };
+        self.queue.update(entries, error, &self.flows, &project);
+    }
+
+    /// The view of a flow that ended before it showed anything has nothing to read; how it
+    /// ended is told below.
+    fn drop_empty_view(&mut self) {
+        let Some(View::Flow(pane)) = self.views.last() else {
+            return;
+        };
+        let id = pane.flow;
+        let ended = self.flow(id).is_some_and(|f| f.ended.is_some());
+        if ended && self.supervisor.text(id).is_empty() {
+            self.views.pop();
+        }
     }
 
     /// The question of the flow on the screen is the one the prompt line shows. One the human
@@ -206,7 +248,7 @@ impl Console {
     /// The question that keys go to: a cancel or leave question, or the one of the flow on the
     /// screen while the human answers it there. A question that is only listed gets none.
     fn asking(&self) -> Option<&Asked> {
-        if self.start.is_some() || self.palette.is_some() {
+        if self.start.is_some() || self.palette.is_some() || self.line.is_some() {
             return None;
         }
         let active = self.asked.iter().find(|a| a.active)?;
@@ -246,9 +288,11 @@ impl Console {
             self.start_key(key);
         } else if self.palette.is_some() {
             self.palette_key(key, paste);
+        } else if self.line.is_some() {
+            self.line_key(key, paste);
         } else if let Some(asked) = self.asking().cloned() {
             self.answer_key(&asked, key, paste, now);
-        } else if !self.view_key(key, now) {
+        } else if !self.view_key(key, now) && !self.tab_key(key) {
             self.global_key(key);
         }
     }
@@ -393,12 +437,25 @@ impl Console {
                 self.palette = None;
                 self.say(&text);
             }
-            Went::To { at, .. } => {
+            Went::To { at, args, .. } => {
                 self.palette = None;
                 if let Area::Tab(tab) = at.area {
                     self.open(tab);
+                    self.go_to(tab, args.as_ref());
                 }
             }
+        }
+    }
+
+    /// Selects what the arguments of a typed command name.
+    fn go_to(&mut self, tab: Tab, args: Option<&ArgMatches>) {
+        let id = args.and_then(|a| a.try_get_one::<String>("id").ok().flatten());
+        let Some(id) = id else {
+            return;
+        };
+        self.filter("");
+        if tab == Tab::Queue && !self.queue.select(id) {
+            self.say(&format!("{id} is not in the queue (exit 12)"));
         }
     }
 
@@ -451,6 +508,97 @@ impl Console {
         true
     }
 
+    /// A key for the line of the console's own.
+    fn line_key(&mut self, key: KeyEvent, paste: Option<String>) {
+        let Some((what, text)) = &mut self.line else {
+            return;
+        };
+        let mut ended = false;
+        match (key.code, paste) {
+            (_, Some(paste)) => {
+                let (typed, end) = ends_line(&paste);
+                text.extend(typed.chars().filter(|c| !c.is_control()));
+                ended = end;
+            }
+            (KeyCode::Enter, _) => ended = true,
+            (KeyCode::Backspace, _) => _ = text.pop(),
+            (KeyCode::Esc, _) => text.clear(),
+            _ if is_ctrl_c(key) => text.clear(),
+            _ => text.extend(typed_char(key)),
+        }
+        let given = (*what, text.clone());
+        if ended || key.code == KeyCode::Esc || is_ctrl_c(key) {
+            self.line = None;
+        }
+        match given {
+            // The list narrows while it is typed.
+            (LineFor::Filter, text) => self.filter(&text),
+        }
+    }
+
+    fn filter(&mut self, text: &str) {
+        if self.tab == Tab::Queue {
+            self.queue.filter(text);
+        }
+    }
+
+    /// A key for the open tab; whether it was one.
+    fn tab_key(&mut self, key: KeyEvent) -> bool {
+        if self.tab != Tab::Queue || !self.views.is_empty() {
+            return false;
+        }
+        if let Some(to) = movement(key) {
+            self.queue.go(to);
+            return true;
+        }
+        let act = match key.code {
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.queue.next_pane();
+                None
+            }
+            KeyCode::Enter => self.queue.enter(),
+            _ => match typed_char(key) {
+                Some('/') => {
+                    self.line = Some((LineFor::Filter, String::new()));
+                    self.filter("");
+                    None
+                }
+                Some(c) => match self.queue.key(c) {
+                    Some(act) => act,
+                    None => return false,
+                },
+                None => return false,
+            },
+        };
+        if let Some(act) = act {
+            self.act(act);
+        }
+        true
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::Take(sub) => {
+                let flow = self.supervisor.take(&sub);
+                self.launched(&FlowKind::Take(sub), flow);
+            }
+            Act::Watch(flow) => self.watch(flow, true),
+            Act::Say(text) => self.say(&text),
+            Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
+        }
+    }
+
+    /// Shows a flow that was started, or says why it was not.
+    fn launched(&mut self, kind: &FlowKind, flow: Result<u64, Fail>) {
+        match flow {
+            Ok(id) => {
+                self.says.clear();
+                self.watch(id, true);
+            }
+            Err(f) => self.say(&format!("{kind}: exit {}: {}", f.exit.code(), f.message)),
+        }
+    }
+
     fn global_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
             self.close();
@@ -458,6 +606,7 @@ impl Console {
         }
         if key.code == KeyCode::Esc {
             self.says.clear();
+            self.filter("");
             return;
         }
         match typed_char(key) {
@@ -526,6 +675,8 @@ impl Console {
             (Area::StartUp, "")
         } else if self.palette.is_some() {
             (Area::Palette, "")
+        } else if self.line.is_some() {
+            (Area::PromptLine, "a line of the console")
         } else if let Some(asked) = self.asking() {
             flow::answers(asked, self.flow(asked.flow))
         } else {
@@ -555,6 +706,7 @@ impl Console {
     fn paint(&mut self, f: &mut Frame) {
         let theme = self.setup.theme;
         let (header, keys) = (self.header(), self.keys());
+        let line = self.line.as_ref();
         let chrome = Chrome {
             header: &header,
             tab: self.start.is_none().then_some(self.tab),
@@ -562,6 +714,7 @@ impl Console {
             says: &self.says,
             asked: self.asked.iter().find(|a| a.active),
             typed: self.asking().map(|_| &self.typed),
+            line: line.map(|(l, t)| (l.label(), t.as_str())),
         };
         let body = chrome.draw(f, theme);
         self.small = body.is_none();
@@ -597,6 +750,10 @@ impl Console {
                 return;
             }
             None => {}
+        }
+        if self.tab == Tab::Queue {
+            self.queue.draw(f, body, theme);
+            return;
         }
         let area = pane(f, body, self.tab.title(), true, theme);
         let mut text = Text::default();
@@ -652,5 +809,7 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
 
 #[cfg(test)]
 mod answers;
+#[cfg(test)]
+mod queue;
 #[cfg(test)]
 mod tests;

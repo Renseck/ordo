@@ -133,27 +133,50 @@ impl ProjectStore {
         write_atomic(&self.tmp(), &self.queue_path(id, ""), bytes)
     }
 
-    /// The queued submission ids, oldest first.
-    pub fn queued(&self) -> io::Result<Vec<String>> {
-        let dir = self.dir.join("queue");
-        let entries = match std::fs::read_dir(&dir) {
+    /// Every queue entry with its state, oldest first.
+    pub fn queue_entries(&self) -> io::Result<Vec<(String, QueueState)>> {
+        let entries = match std::fs::read_dir(self.dir.join("queue")) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let mut ids = Vec::new();
+        let mut out = Vec::new();
         for entry in entries {
             let name = entry?.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".json") else {
+            let Some(name) = name.strip_suffix(".json") else {
                 continue;
             };
-            if id.contains('.') {
-                continue;
-            }
-            ids.push(id.to_owned());
+            let (id, state) = match name.split_once('.') {
+                None => (name, QueueState::Queued),
+                Some((id, "taken")) => (id, QueueState::Taken),
+                Some((id, "withdrawn")) => (id, QueueState::Withdrawn),
+                Some(_) => continue,
+            };
+            out.push((id.to_owned(), state));
         }
-        ids.sort();
-        Ok(ids)
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    fn entries_in(&self, state: QueueState) -> io::Result<Vec<String>> {
+        let all = self.queue_entries()?.into_iter();
+        Ok(all.filter(|(_, s)| *s == state).map(|(id, _)| id).collect())
+    }
+
+    /// Reads the file of a queue entry in this state.
+    pub fn read_entry(&self, id: &str, state: QueueState) -> io::Result<Vec<u8>> {
+        let suffix = match state {
+            QueueState::Queued => "",
+            QueueState::Taken => ".taken",
+            QueueState::Withdrawn => ".withdrawn",
+            QueueState::Absent => return Err(io::ErrorKind::NotFound.into()),
+        };
+        std::fs::read(self.queue_path(id, suffix))
+    }
+
+    /// The queued submission ids, oldest first.
+    pub fn queued(&self) -> io::Result<Vec<String>> {
+        self.entries_in(QueueState::Queued)
     }
 
     /// The state of queue entry `id`.
@@ -194,20 +217,7 @@ impl ProjectStore {
 
     /// Taken entries without a run (left by a crash between take and run creation).
     pub fn orphaned_takes(&self) -> io::Result<Vec<String>> {
-        let entries = match std::fs::read_dir(self.dir.join("queue")) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut ids = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(id) = name.strip_suffix(".taken.json") {
-                ids.push(id.to_owned());
-            }
-        }
-        ids.sort();
-        Ok(ids)
+        self.entries_in(QueueState::Taken)
     }
 
     /// A run's directory.

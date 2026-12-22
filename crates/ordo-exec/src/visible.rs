@@ -69,6 +69,28 @@ pub fn text(s: &str) -> String {
     out
 }
 
+/// Bytes of one or more lines as [`text`] shows them; a byte that is no UTF-8 is shown as
+/// `\xNN`, so what is not text can be read too.
+pub fn bytes(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    for (n, line) in b.split(|b| *b == b'\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let mut col = 0;
+        for chunk in line.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                col = put(&mut out, c, col);
+            }
+            for b in chunk.invalid() {
+                let _ = write!(out, "\\x{b:02x}");
+                col += 4;
+            }
+        }
+    }
+    out
+}
+
 /// A one-line field (a title, a note, a name): `\n` is shown as `\n`, so the field cannot draw
 /// a line of its own.
 pub fn field(s: &str) -> String {
@@ -216,6 +238,13 @@ impl LiveEcho {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_that_are_no_utf8_are_shown_as_such() {
+        assert_eq!(bytes(b"a\xff\tb\n\x1b\xc3"), "a\\xff   b\n\\x1b\\xc3");
+        let same = "h\u{e9}\t\u{202e}x\r\n\n";
+        assert_eq!(bytes(same.as_bytes()), text(same));
+    }
 
     #[test]
     fn controls_and_invisible_characters_are_shown_and_nothing_is_dropped_d110() {

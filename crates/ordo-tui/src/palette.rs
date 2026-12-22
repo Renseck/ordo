@@ -602,6 +602,7 @@ mod tests {
                     .arg(option("step").default_value("1")),
             )
             .subcommand(Command::new("approve").arg(Arg::new("id")))
+            .subcommand(Command::new("start").arg(Arg::new("pipeline")))
             .subcommand(
                 Command::new("submit")
                     .subcommand(Command::new("block").arg(Arg::new("file").required(true))),
@@ -627,8 +628,9 @@ mod tests {
         assert!(enter("log r-1 --nope").contains("unexpected argument '--nope'"));
         assert!(enter("log --step 2").contains("required arguments"));
         assert!(enter("prune --help").contains("Offers old runs"));
-        assert!(enter("approve").contains("close the console and use ordo approve"));
-        assert!(enter("submit block x").contains("ordo status shows the effect"));
+        assert_eq!(enter("approve"), "to approve");
+        assert!(enter("start x").contains("close the console and use ordo start"));
+        assert_eq!(enter("submit block x"), "to submit block <file>");
         assert_eq!(enter("xyz"), "no ordo command \"xyz\"");
         assert_eq!(enter("log 'r-1"), "a ' is not closed");
     }

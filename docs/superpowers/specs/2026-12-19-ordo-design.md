@@ -1956,7 +1956,7 @@ ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state R
 ────────────────────────────────────────────────────────────────────────
  1 Needs you  2 Queue  3 Runs  4 Pipelines  5 Obligations  6 Project  7 Health  8 Tools  9 Settings
 ────────────────────────────────────────────────────────────────────────
- list pane                        │ detail pane                       (Tab moves the focus)
+ list pane, next to or above its detail pane                        (Tab moves the focus)
 ────────────────────────────────────────────────────────────────────────
  prompt line: hashes, y/N answers and notes are typed here, never in a pane
  footer: the focused pane's keys, then the global keys
@@ -2010,7 +2010,7 @@ One operator job per tab:
 | Tab | The operator ... | CLI it covers |
 |---|---|---|
 | 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, unreleased records. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
-| 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission as written (`J`, byte for byte, escaped per D110); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
+| 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission, with its lints and the refusal a take would end in now, and its file as written (`J`, byte for byte, escaped per D110, a byte that is not UTF-8 as `\xNN`); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
 | 3 Runs | watches runs (state filter `s`, limit `l`, newest first), streams a step's stored output, cancels, gives a tty step the terminal, opens records, reads the text a run's flow wrote (`m`, D136); per run shows what `wait --json` returns and the exit code it would return | `runs`, `show`, `log`, `cancel`, `wait`, `status <id>` |
 | 4 Pipelines | lists pipelines (id, kind, untemplated title, file path, inputs with type and pattern, discovered glob choices, the "needs definitions ref" marker) and starts one: input form, choices commands, then the approval view. A pipeline that needs a definitions ref is offered and refused with its reason (`policy-definitions`, exit 11), never hidden | `pipelines`, `start` |
 | 5 Obligations | sees open obligations (opener run and step, when, earlier openers), dismissed ones from `obligations/dismissed.jsonl`, the obligation warnings of runs; dismisses with a note | `dismiss`, `status` |

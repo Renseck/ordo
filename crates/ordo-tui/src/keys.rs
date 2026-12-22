@@ -82,7 +82,7 @@ const STREAM: Hint = key("o", "out, err, merged");
 const RAW: Hint = key("R", "text or raw");
 
 /// Every pane with its keys.
-pub const PANES: [Pane; 25] = [
+pub const PANES: [Pane; 26] = [
     pane(
         Area::Tab(Tab::NeedsYou),
         "",
@@ -104,6 +104,7 @@ pub const PANES: [Pane; 25] = [
             key("Enter", "take"),
             key("w", "withdrawn entries"),
             key("J", "the submission's file"),
+            key("Tab", "to the submission"),
             FILTER,
         ],
     ),
@@ -195,6 +196,11 @@ pub const PANES: [Pane; 25] = [
             key("c Ctrl-C", "cancel"),
             key("Esc", "close; a take or a start asks first"),
         ],
+    ),
+    typing(
+        Area::PromptLine,
+        "a line of the console",
+        &[key("Enter", "give it"), key("Esc Ctrl-C", "drop it")],
     ),
     typing(
         Area::PromptLine,

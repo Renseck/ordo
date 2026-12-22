@@ -13,6 +13,7 @@ pub mod list;
 pub mod palette;
 pub mod pane;
 pub mod prompt;
+mod queue;
 pub mod quiet;
 pub mod read;
 pub mod text;

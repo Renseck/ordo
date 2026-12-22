@@ -49,6 +49,17 @@ pub fn pane(f: &mut Frame, area: Rect, title: &str, focused: bool, theme: Theme)
     below(area, 1)
 }
 
+/// Two areas, a list above what it is about: the list takes what `rows` need with the title, at
+/// most two fifths of the height.
+pub fn stacked(area: Rect, rows: usize) -> (Rect, Rect) {
+    let most = area.height * 2 / 5;
+    let height = u16::try_from(rows + 1)
+        .unwrap_or(u16::MAX)
+        .clamp(5, most.max(5));
+    let height = height.min(area.height);
+    (Rect { height, ..area }, below(area, height))
+}
+
 /// Two areas next to each other with a vertical line between them; the left one takes
 /// `percent` of the width.
 pub fn beside(f: &mut Frame, area: Rect, percent: u16, theme: Theme) -> (Rect, Rect) {
