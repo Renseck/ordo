@@ -1,9 +1,12 @@
-//! ordo-store: state dir resolution and mode, queue, journal, records and locks (spec section 4).
+//! ordo-store: state dir resolution and mode, queue, journal, records and locks (spec section 4),
+//! and what a run looks like from outside (D101).
 
+pub mod exit;
 pub mod files;
 pub mod locks;
 pub mod obligations;
 pub mod project;
 pub mod statedir;
+pub mod view;
 
 pub use project::{Event, ProjectStore, QueueState};

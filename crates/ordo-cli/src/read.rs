@@ -7,292 +7,24 @@ use ordo_exec::visible::field;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ordo_model::RunRecord;
-use ordo_model::record::RunState;
 use ordo_store::locks::console_lock_free;
-use ordo_store::{Event, ProjectStore, QueueState};
+use ordo_store::view::{Seen, Target, declined_note, observe, seen, show_json, target};
+use ordo_store::{ProjectStore, QueueState};
 use serde_json::{Value, json};
 
 use crate::ctx::{self, State};
 use crate::exit::{CmdResult, Exit, Fail};
-use crate::runs::{self, exit_for, state_name};
+use crate::runs::{self, state_name};
 
-/// What an id names now.
-enum Target {
-    /// A queued (or taken, not yet created) submission.
-    Queued { id: String, state: QueueState },
-    /// A run.
-    Run { id: String, sub: Option<String> },
+/// Whether lock state can be read here (D15).
+fn observable(state: &State) -> bool {
+    ordo_store::statedir::locks_observable(&state.facts, &state.resolved)
 }
 
-fn target(store: &ProjectStore, id: &str) -> Result<Target, Fail> {
-    if ordo_store::files::is_id('r', id) {
-        if !store.run_dir(id).is_dir() {
-            return Err(Fail::new(Exit::NotFound, format!("no run {id}")));
-        }
-        return Ok(Target::Run {
-            id: id.into(),
-            sub: None,
-        });
-    }
-    if !ordo_store::files::is_id('s', id) {
-        return Err(Fail::new(
-            Exit::Usage,
-            format!("{id:?} is neither a run nor a submission id"),
-        ));
-    }
-    let run = store
-        .run_for_submission(id)
-        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    if let Some(run) = run {
-        return Ok(Target::Run {
-            id: run,
-            sub: Some(id.into()),
-        });
-    }
-    match store.queue_state(id) {
-        QueueState::Absent => Err(Fail::new(Exit::NotFound, format!("no submission {id}"))),
-        state => Ok(Target::Queued {
-            id: id.into(),
-            state,
-        }),
-    }
-}
-
-/// A run as the journal and record say now.
-struct Seen {
-    state: RunState,
-    reason: Option<String>,
-    outcome: Option<String>,
-    ended: bool,
-    /// The record's release verifies (the journal alone never counts).
-    released: bool,
-    /// The record carries a release whose hash no longer matches: read as unreleased.
-    release_mismatch: bool,
-    release_required: bool,
-    record: Option<RunRecord>,
-    title: String,
-    /// Raw files whose sha256 no longer matches the record (D54), as `step <n> <stream>`.
-    raw_mismatch: Vec<String>,
-    /// What the run waits for from the human (`approve <step>`, `waiver <step>`, `finally
-    /// <step>`), from the last journal event when it is `waiting`.
-    next: Option<String>,
-    /// While blocked by a blackout window: when it ends (D88).
-    blackout_until: Option<String>,
-}
-
-fn str_of(e: &Event, k: &str) -> Option<String> {
-    e.str_field(k).map(str::to_owned)
-}
-
-fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
-    let events = store
-        .events(run)
-        .map_err(|e| Fail::new(Exit::Internal, format!("{run}: {e}")))?;
-    let record = store
-        .read_record(run)
-        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    let created = events.first();
-    let title = created.and_then(|e| str_of(e, "title")).unwrap_or_default();
-    let release_required = created
-        .and_then(|e| e.fields.get("release_required"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let check = record
-        .as_ref()
-        .map_or(runs::ReleaseCheck::Absent, runs::check_release);
-    let released = check == runs::ReleaseCheck::Verified;
-    let release_mismatch = check == runs::ReleaseCheck::Mismatch;
-    if let Some(end) = runs::ended(&events) {
-        let state = end
-            .str_field("state")
-            .and_then(|s| serde_json::from_value(Value::String(s.into())).ok())
-            .unwrap_or(RunState::Failed);
-        return Ok(Seen {
-            state,
-            reason: str_of(end, "reason"),
-            outcome: str_of(end, "outcome"),
-            ended: true,
-            released,
-            release_mismatch,
-            release_required,
-            record,
-            title,
-            raw_mismatch: Vec::new(),
-            next: None,
-            blackout_until: None,
-        });
-    }
-    let last_block = events.iter().rposition(|e| e.ev == "blocked");
-    let last_acquired = events
-        .iter()
-        .rposition(|e| e.ev == "lock-acquired" || e.ev == crate::blackout::CLEARED);
-    let next = events
-        .last()
-        .filter(|e| e.ev == "waiting")
-        .and_then(|e| str_of(e, "next"));
-    let state = match (last_block, last_acquired) {
-        _ if next.is_some() => RunState::WaitingHuman,
-        (Some(b), a) if a.is_none_or(|a| a < b) => RunState::Blocked,
-        _ if events.iter().any(|e| e.ev == "approved") => RunState::Running,
-        _ => RunState::AwaitingStart,
-    };
-    let blackout_until = last_block
-        .filter(|_| state == RunState::Blocked)
-        .and_then(|b| str_of(&events[b], "until"));
-    Ok(Seen {
-        state,
-        reason: None,
-        outcome: None,
-        ended: false,
-        released,
-        release_mismatch,
-        release_required,
-        record,
-        title,
-        raw_mismatch: Vec::new(),
-        next,
-        blackout_until,
-    })
-}
-
-/// D29: the note for a run declined at an approve step.
-fn declined_note(record: Option<&RunRecord>) -> Option<String> {
-    let step = record?.steps.iter().find(|s| {
-        s.step_type == ordo_model::record::StepType::Approve
-            && s.reason.as_deref() == Some("declined")
-    })?;
-    Some(format!(
-        "declined at approve step {}; earlier steps may have run, see the record",
-        step.id
-    ))
-}
-
-impl Seen {
-    fn withheld(&self) -> bool {
-        (self.release_required || self.release_mismatch) && !self.released
-    }
-
-    /// Prints the mismatch warning on stderr, when there is one.
-    fn warn(&self, run: &str) {
-        if self.release_mismatch && self.raw_mismatch.is_empty() {
-            note!("ordo: release hash mismatch for {run}");
-        }
-        for m in &self.raw_mismatch {
-            note!("ordo: output hash mismatch for {run} {m}");
-        }
-    }
-
-    /// D54: once the release verifies, re-hashes the raw files; a mismatch reads as withheld,
-    /// like a release hash mismatch.
-    fn rehash(&mut self, store: &ProjectStore, run: &str) {
-        if !self.released {
-            return;
-        }
-        let Some(record) = &self.record else {
-            return;
-        };
-        self.raw_mismatch = runs::raw_mismatches(record, &store.run_dir(run));
-        if !self.raw_mismatch.is_empty() {
-            self.released = false;
-            self.release_mismatch = true;
-        }
-    }
-}
-
-fn failed_gates(record: Option<&RunRecord>) -> Vec<String> {
-    record
-        .into_iter()
-        .flat_map(|r| r.steps.iter().chain(&r.finally))
-        .flat_map(|s| s.gates.iter())
-        .filter(|g| g.result == ordo_model::record::GateResult::Fail)
-        .map(|g| g.name.clone())
-        .collect()
-}
-
-/// The record as the agent may see it: before release, without output summaries, actual
-/// values, parsed values, vars and infos, in main and finally steps. A pipeline step's text and
-/// its gates' resolved operands are withheld too: the text carries earlier steps' `::set` values
-/// (D28) and a resolved operand can carry an earlier gate's actual value (D39).
-fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
-    let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
-    if let Some(o) = v.as_object_mut() {
-        o.insert("released".into(), Value::Bool(!withheld));
-        if mismatch {
-            o.insert("release_mismatch".into(), Value::Bool(true));
-        }
-    }
-    if !withheld {
-        return v;
-    }
-    let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
-    // D93: a choices command's output is withheld; its values stay.
-    for c in v["choices"].as_array_mut().into_iter().flatten() {
-        if let Some(o) = c.as_object_mut() {
-            o.remove("output");
-            o.remove("stderr");
-        }
-    }
-    // D93: the executor check's output is withheld; its status stays.
-    for e in v["executors"].as_object_mut().into_iter().flatten() {
-        if let Some(o) = e.1.as_object_mut() {
-            o.remove("check_output");
-        }
-    }
-    for list in ["steps", "finally"] {
-        for step in v[list].as_array_mut().into_iter().flatten() {
-            withhold_step(step, pipeline);
-        }
-    }
-    v
-}
-
-fn withhold_step(step: &mut Value, pipeline: bool) {
-    let Some(s) = step.as_object_mut() else {
-        return;
-    };
-    for k in [
-        "parsed",
-        "infos",
-        "vars",
-        "output",
-        "redactions",
-        "lossy_chars",
-    ] {
-        s.remove(k);
-    }
-    if pipeline {
-        s.remove("text");
-    }
-    // A parser's error describes the output it read (D93): withheld with it.
-    for parser in s
-        .get_mut("parsers")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(p) = parser.as_object_mut() {
-            p.remove("error");
-            // A parser script's final text carries the step's var values, like its step text.
-            if pipeline {
-                p.remove("text");
-            }
-        }
-    }
-    for gate in s
-        .get_mut("gates")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        let Some(g) = gate.as_object_mut() else {
-            continue;
-        };
-        g.remove("actual");
-        g.remove("line");
-        if pipeline {
-            g.remove("resolved");
-        }
+/// Prints the mismatch warnings on stderr, when there are any.
+fn warn(seen: &Seen, run: &str) {
+    for w in seen.warnings(run) {
+        note!("ordo: {w}");
     }
 }
 
@@ -377,7 +109,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     };
     let mut seen = seen(store, &run)?;
     seen.rehash(store, &run);
-    seen.warn(&run);
+    warn(&seen, &run);
     if output && seen.withheld() {
         return Err(Fail::new(
             Exit::Withheld,
@@ -385,12 +117,7 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
         ));
     }
     if as_json {
-        let v = match &seen.record {
-            Some(r) => visible(r, seen.withheld(), seen.release_mismatch),
-            None => {
-                json!({ "record_schema": 1, "run": run, "state": state_name(seen.state), "title": seen.title, "released": false })
-            }
-        };
+        let v = show_json(&run, &seen);
         println!("{v}");
         return Ok(Exit::Ok);
     }
@@ -473,7 +200,7 @@ pub fn log(
     };
     let mut seen = seen(store, &run)?;
     seen.rehash(store, &run);
-    seen.warn(&run);
+    warn(&seen, &run);
     if seen.withheld() {
         return Err(Fail::new(
             Exit::Withheld,
@@ -568,86 +295,6 @@ pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool
     Ok(Exit::Ok)
 }
 
-/// One `wait`/`status` observation.
-struct Observed {
-    json: Value,
-    exit: Option<Exit>,
-    note_once: Option<&'static str>,
-}
-
-fn observe(state: &State, id: &str, until_released: bool) -> Result<Observed, Fail> {
-    let store = &state.store;
-    let observable = ordo_store::statedir::locks_observable(&state.facts, &state.resolved);
-    let console_free = observable.then(|| console_lock_free(store.dir()).unwrap_or(false));
-    match target(store, id)? {
-        Target::Queued { id, state: q } => {
-            let (name, exit) = match q {
-                QueueState::Withdrawn => ("withdrawn", Some(Exit::Rejected)),
-                QueueState::Taken => ("awaiting_start", None),
-                _ => ("queued", None),
-            };
-            let note = match console_free {
-                None => Some("operator client status unknown"),
-                Some(true) if exit.is_none() => Some("no operator client running; waiting"),
-                _ => None,
-            };
-            let json = json!({ "schema": 1, "id": id, "run": null, "state": name, "outcome": null,
-                "failed_gates": [], "released": false, "next": if exit.is_some() { "none" } else { "start" }, "note": note });
-            Ok(Observed {
-                json,
-                exit,
-                note_once: note.filter(|_| console_free == Some(true)),
-            })
-        }
-        Target::Run { id: run, sub } => {
-            let s = seen(store, &run)?;
-            let failed = failed_gates(s.record.as_ref());
-            let next = match s.state {
-                RunState::WaitingHuman => s.next.clone().unwrap_or_else(|| "waiver block".into()),
-                _ if s.ended && s.withheld() => "release".into(),
-                _ => "none".into(),
-            };
-            // D88: a run blocked by a blackout says until when.
-            let declined = declined_note(s.record.as_ref()).or_else(|| {
-                s.blackout_until
-                    .as_ref()
-                    .map(|u| format!("blocked by blackout until {u}"))
-            });
-            let mut note: Option<&str> = declined.as_deref();
-            let mut exit = None;
-            // --until released: once released, the run's own outcome code, as without it.
-            if s.ended && (!until_released || s.released || !s.release_required) {
-                exit = Some(exit_for(s.state, s.outcome.as_deref(), s.reason.as_deref()));
-            } else if !s.ended {
-                match console_free {
-                    None => note = Some("operator client status unknown"),
-                    Some(true) => {
-                        note = Some(
-                            "operator client not running; outcome recorded at next console start",
-                        );
-                        exit = Some(Exit::Interrupted);
-                    }
-                    Some(false) => {}
-                }
-            }
-            // D91: an interrupted run names the recovery run offered for its finally steps.
-            let recovered_by = store
-                .events(&run)
-                .ok()
-                .and_then(|e| crate::rrun::recovered_by(&e));
-            let json = json!({ "schema": 1, "id": sub.unwrap_or_else(|| run.clone()), "run": run,
-                "state": state_name(s.state), "outcome": s.outcome, "reason": s.reason, "failed_gates": failed,
-                "released": s.released, "release_mismatch": s.release_mismatch, "next": next, "note": note,
-                "recovered_by": recovered_by });
-            Ok(Observed {
-                json,
-                exit,
-                note_once: None,
-            })
-        }
-    }
-}
-
 /// `ordo wait <id> [--until terminal|released] [--timeout <dur>] [--json]`.
 pub fn wait(
     flag: Option<&Path>,
@@ -672,11 +319,12 @@ pub fn wait(
         .map_err(|e| Fail::new(Exit::Usage, format!("--timeout: {e}")))?;
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false)?;
+    let observable = observable(&state);
     let started = Instant::now();
     let mut said = false;
     let mut warned = false;
     loop {
-        let o = observe(&state, id, until_released)?;
+        let o = observe(&state.store, observable, id, until_released)?;
         if let Some(note) = o.note_once.filter(|_| !said) {
             note!("ordo: {note}");
             said = true;
@@ -725,14 +373,13 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false)?;
     if let Some(id) = id {
-        let o = observe(&state, id, false)?;
+        let o = observe(&state.store, observable(&state), id, false)?;
         print_observed(&o.json, as_json);
         return Ok(Exit::Ok);
     }
     let store = &state.store;
     let queued = store.queued().unwrap_or_default();
-    let observable = ordo_store::statedir::locks_observable(&state.facts, &state.resolved);
-    let console = if !observable {
+    let console = if !observable(&state) {
         "unknown"
     } else if console_lock_free(store.dir()).unwrap_or(false) {
         "not running"
