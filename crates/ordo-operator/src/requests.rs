@@ -360,6 +360,18 @@ impl<H: Human> Human for Attended<H> {
         self.human.live(stream, text);
     }
 
+    fn shares_terminal(&self) -> bool {
+        self.human.shares_terminal()
+    }
+
+    fn has_terminal(&mut self) -> bool {
+        self.human.has_terminal()
+    }
+
+    fn release_terminal(&mut self) {
+        self.human.release_terminal();
+    }
+
     fn enter_passthrough(&mut self) {
         self.human.enter_passthrough();
     }

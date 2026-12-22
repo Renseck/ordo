@@ -29,7 +29,7 @@ use crate::artifacts::StepArtifacts;
 use crate::ctx::{Project, Source};
 use crate::driver::{
     Job, Ran, ask_waivers, engine_fail, internal, lock_failed, print_gates, redact_rules, run_job,
-    step_timeout, unspawned, wait_for_locks,
+    step_timeout, unspawned, wait_for_locks, wait_for_terminal,
 };
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::locks::{Locks, tree_left_behind};
@@ -76,7 +76,7 @@ fn step_own_locks(p: &PPrepared, s: &PStep) -> Vec<String> {
     own_locks(&p.run_locks, &r.locks, executor)
 }
 
-fn plan(p: &PPrepared) -> Plan {
+fn plan(p: &PPrepared, sharing: bool) -> Plan {
     let main = p.steps[..p.main]
         .iter()
         .map(|s| match s.kind {
@@ -93,7 +93,14 @@ fn plan(p: &PPrepared) -> Plan {
             step_locks: !step_own_locks(p, s).is_empty(),
         })
         .collect();
-    Plan { main, finally }
+    let tty = |s: &PStep| s.run().is_some_and(|r| r.step.tty);
+    let steps = p.steps.iter().enumerate();
+    let terminal = steps.filter(|(_, s)| sharing && tty(s));
+    Plan {
+        main,
+        finally,
+        terminal: terminal.map(|(i, _)| i).collect(),
+    }
 }
 
 /// What the run's steps left so far, by global index.
@@ -256,9 +263,7 @@ struct Driver<'a> {
     blackout: Option<ordo_config::blackout::Hit>,
     /// The finally step last journaled as the current one (D107).
     finally_at: Option<usize>,
-    /// The window the human overrode with a note, and for which step: the repeated check does
-    /// not ask for that note again (D123).
-    overridden: Option<(usize, ordo_config::blackout::Hit)>,
+    overridden: crate::blackout::Overridden,
     /// The trees at the last re-check: what a finally offer shows, and an accepted one covers
     /// (D123).
     trees_now: Vec<TreeRecord>,
@@ -770,12 +775,7 @@ impl<'a> Driver<'a> {
         let Some(hit) = hit else {
             return Ok(Input::BlackoutClear);
         };
-        let same = |(step, known): &(usize, ordo_config::blackout::Hit)| {
-            *step == self.engine.current()
-                && (&known.resource, &known.lock, known.until)
-                    == (&hit.resource, &hit.lock, hit.until)
-        };
-        if self.overridden.as_ref().is_some_and(same) {
+        if self.overridden.covers(self.engine.current(), &hit) {
             return Ok(Input::BlackoutClear);
         }
         let until = hit.until.to_string();
@@ -811,9 +811,15 @@ impl<'a> Driver<'a> {
             human,
         );
         if self.approvals.len() > given {
-            self.overridden = Some((self.engine.current(), hit));
+            self.overridden.note(self.engine.current(), hit);
         }
         Ok(input)
+    }
+
+    fn await_terminal(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
+        let (store, run, start) = (self.store, &self.p.run_id, self.start);
+        let journal = |ev: &str, fields: Value| store.append_event(run, &event(ev, start, fields));
+        Ok(wait_for_terminal(run, &self.step()?.id, &journal, human))
     }
 
     fn waivers(&mut self, gates: &[String], human: &mut dyn Human) -> Result<Vec<Input>, Fail> {
@@ -853,6 +859,11 @@ impl<'a> Driver<'a> {
             Action::WaitForBlackout { .. } => Some(self.wait_blackout(human)?),
             Action::CheckTrees => Some(self.check_trees(false)),
             Action::CheckTreesSinceOffer => Some(self.check_trees(true)),
+            Action::AwaitTerminal => Some(self.await_terminal(human)?),
+            Action::ReleaseTerminal => {
+                human.release_terminal();
+                None
+            }
             Action::StartStep => Some(self.start_step(human)?),
             Action::KillStep => None,
             Action::AskWaiver { gates } => {
@@ -922,9 +933,9 @@ pub fn execute(
         store,
         p,
         engine: if p.recovery.is_some() {
-            Run::recovery(plan(p))
+            Run::recovery(plan(p, human.shares_terminal()))
         } else {
-            Run::new(plan(p))
+            Run::new(plan(p, human.shares_terminal()))
         },
         done: Done {
             ran: (0..p.steps.len()).map(|_| None).collect(),
@@ -956,7 +967,7 @@ pub fn execute(
         journal_failed: vec![None; p.steps.len()],
         blackout: None,
         finally_at: None,
-        overridden: None,
+        overridden: Default::default(),
         trees_now: Vec::new(),
         obligations: ObligationsRecord::default(),
     };

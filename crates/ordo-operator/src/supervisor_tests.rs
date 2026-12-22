@@ -627,6 +627,94 @@ fn a_document_that_was_declined_or_refused_stays_in_the_text_d136() {
     assert!(!text.contains("tok-def"), "{text}");
 }
 
+/// Queues a tty block, takes and approves it, and waits until it waits for the terminal.
+fn at_terminal(c: &Console, n: u8, lock: &str) -> (u64, String) {
+    let id = format!("s-20260101T00000{n}Z-00aa");
+    let block = serde_json::json!({ "schema": 1, "kind": "block", "title": "typed",
+        "executor": "sh", "script": "echo TYPED", "no_gates": "demo", "tty": true,
+        "locks": [lock] });
+    let queued = c.f.store().enqueue(&id, block.to_string().as_bytes());
+    queued.unwrap_or_else(|e| panic!("{e}"));
+    let flow = ok(c.s.take(&id));
+    c.approve(flow);
+    waits(c, flow);
+    (flow, c.run(flow))
+}
+
+fn waits(c: &Console, flow: u64) {
+    c.until("terminal wait", |s| {
+        let at = |f: &crate::supervisor::FlowView| {
+            f.id == flow && matches!(f.phase, Phase::Terminal { .. })
+        };
+        s.flows().iter().any(at).then_some(())
+    });
+}
+
+#[test]
+fn one_tty_step_at_a_time_has_the_terminal_and_the_others_wait_unspawned_d104() {
+    let Some(c) = Console::new("terminal") else {
+        return;
+    };
+    c.s.find_offers();
+    let (a, run_a) = at_terminal(&c, 1, "host:a");
+    let (b, run_b) = at_terminal(&c, 2, "host:b");
+    // Nothing of the step exists, its locks are held, and `wait` names what the human must do.
+    for (run, lock) in [(&run_a, "host:a"), (&run_b, "host:b")] {
+        let store = c.f.store();
+        let seen = ok(ordo_store::view::seen(&store, run));
+        assert_eq!(seen.state, ordo_model::record::RunState::WaitingHuman);
+        assert_eq!(seen.next.as_deref(), Some("terminal block"));
+        assert!(!c.f.events(run).iter().any(|e| e == "step-started"));
+        assert!(!c.f.free(lock));
+    }
+    let files = std::fs::read_dir(c.f.root.join("handoff")).map_or(0, Iterator::count);
+    assert_eq!(files, 0, "no hand-off file");
+    // A pipe step of another run goes on meanwhile, and has no use for the terminal.
+    let sub = c.queue(3, "echo piped");
+    let piped = ok(c.s.take(&sub));
+    c.approve(piped);
+    assert_eq!(c.end(piped).exit, Exit::Ok);
+    assert!(why(c.s.give_terminal(piped)).contains("no step of it waits"));
+
+    // What a cancel question asks is no longer so once the step has the terminal.
+    ok(c.s.cancel(a));
+    c.question(a, false);
+    ok(c.s.give_terminal(a));
+    assert!(c.s.questions().is_empty());
+    assert_eq!(c.end(a).exit, Exit::Ok);
+    assert_eq!(c.s.foreground(), None);
+    let out = c.f.events(&run_a);
+    let at = |ev: &str| out.iter().position(|e| e == ev);
+    assert!(at("terminal-granted") < at("step-started"), "{out:?}");
+
+    // A cancel of the run, and one requested by an agent's `ordo cancel`, end the wait.
+    ok(c.s.cancel(b));
+    c.say(b, false, "y");
+    assert_eq!(c.end(b).exit, Exit::Cancelled);
+    assert!(!c.f.events(&run_b).iter().any(|e| e == "step-started"));
+    let (d, run_d) = at_terminal(&c, 4, "host:d");
+    let asked = c.f.store().request_cancel(&request(&run_d));
+    asked.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.end(d).exit, Exit::Cancelled);
+    assert!(c.f.free("host:d"));
+}
+
+#[test]
+fn trees_that_move_during_the_terminal_wait_fail_the_step_and_free_the_terminal_d123() {
+    let Some(c) = Console::new("moved") else {
+        return;
+    };
+    let repo = c.git_tree();
+    c.s.find_offers();
+    let (flow, run) = at_terminal(&c, 1, "host:a");
+    std::fs::write(repo.join("new.txt"), "x").unwrap_or_else(|e| panic!("{e}"));
+    ok(c.s.give_terminal(flow));
+    assert_eq!(c.end(flow).exit, Exit::Failed);
+    assert_eq!(c.record(flow).reason.as_deref(), Some("tree-changed"));
+    assert_eq!(c.s.foreground(), None);
+    assert!(!c.f.events(&run).iter().any(|e| e == "step-started"));
+}
+
 fn request(id: &str) -> Request {
     Request {
         schema: SCHEMA,

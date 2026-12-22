@@ -1588,8 +1588,9 @@ cannot be read is listed as unreadable, never as clean. Leftovers are retried at
 P1 adds `waiting` (`next`: `approve <step>`, `waiver <step>`, `finally <step>`), `step-approved`, `step-declined`,
 `finally-accepted`, `finally-declined` and `artifact-deleted` (D85, appended also after `ended`). P2 adds
 `cancel-requested` (D107: the request's fields, `applied`, `reason`) and `finally-step` (`n`, `id`, and `main`, how the
-main phase ended), written when the run arrives at a finally step, before that step's locks and checks; and
-`lock-failed` (`error`).
+main phase ended), written when the run arrives at a finally step, before that step's locks and checks;
+`lock-failed` (`error`); and `terminal-granted` (`id`), written when a tty step that waited for the console's terminal
+(`waiting`, `next`: `terminal <step>`) got it, before its checks are repeated.
 
 - `step-ended` is written when each step ends, with its exported vars (each with `redacted` when redaction changed
   it, D92). A failed write is a recorded warning and leaves the step counted as in flight (D91).
