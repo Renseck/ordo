@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The fixtures of the flow tests, for the tests of a client.
+testing = []
+
 [dependencies]
 jiff.workspace = true
 ordo-config.workspace = true

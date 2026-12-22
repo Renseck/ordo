@@ -32,8 +32,10 @@ pub mod session;
 pub mod supervisor;
 #[cfg(test)]
 mod supervisor_tests;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod trees;
+
+pub use ordo_store::exit::{CmdResult, Exit, Fail};
 
 pub(crate) use ordo_store::exit;

@@ -234,7 +234,11 @@ pub const PANES: [Pane; 18] = [
     typing(
         Area::StartUp,
         "",
-        &[key("Enter", "continue to the console")],
+        &[
+            key("Enter", "continue to the console"),
+            SCROLL,
+            key("Ctrl-C", "quit"),
+        ],
     ),
     typing(
         Area::Passthrough,
@@ -259,6 +263,12 @@ pub fn footer(pane: &Pane) -> Vec<Hint> {
     let known = |g: &&Hint| IN_FOOTER.contains(&g.keys) && !pane.typing;
     let global = GLOBAL.iter().filter(known);
     pane.keys.iter().chain(global).copied().collect()
+}
+
+/// The footer of a part that is not built yet: the global keys that lead away from it.
+pub fn unbuilt() -> Vec<Hint> {
+    let known = |g: &&Hint| IN_FOOTER.contains(&g.keys);
+    GLOBAL.iter().filter(known).copied().collect()
 }
 
 /// Every key of the console, for `?`.

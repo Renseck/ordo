@@ -23,6 +23,8 @@ use crate::{approve, prune, runs};
 pub struct Session {
     /// The definitions as last read; a run keeps the copy it was approved with (D129).
     current: Mutex<Arc<Project>>,
+    /// Why they could not be read again the last time.
+    stale: Mutex<Option<String>>,
     pub(crate) store: ProjectStore,
     _console: ConsoleLock,
     /// Whether this process is in its own job (D27): without it tty steps are refused when
@@ -72,6 +74,7 @@ impl Session {
         let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
         Ok(Session {
             current: Mutex::new(Arc::new(project)),
+            stale: Mutex::default(),
             store,
             _console: console,
             outer,
@@ -98,6 +101,20 @@ impl Session {
     /// recovery offer. An error leaves everything as it was; the copy read earlier is not an
     /// answer to it.
     pub fn read_definitions(&self) -> Result<Arc<Project>, Fail> {
+        let read = self.read_again();
+        let why = read.as_ref().err().map(|f| f.message.clone());
+        *self.stale.lock().unwrap_or_else(PoisonError::into_inner) = why;
+        read
+    }
+
+    /// Why the definitions could not be read again the last time that was tried; `None` once
+    /// they were.
+    pub fn stale(&self) -> Option<String> {
+        let stale = self.stale.lock();
+        stale.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn read_again(&self) -> Result<Arc<Project>, Fail> {
         let before = self.project();
         let project = Arc::new(ctx::load_project(Some(&before.root))?);
         if project.config.id != before.config.id {

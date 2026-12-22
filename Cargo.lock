@@ -926,6 +926,7 @@ dependencies = [
  "ordo-model",
  "ordo-operator",
  "ratatui",
+ "serde_json",
 ]
 
 [[package]]

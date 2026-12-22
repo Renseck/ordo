@@ -16,6 +16,8 @@ ratatui.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+ordo-operator = { workspace = true, features = ["testing"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true
