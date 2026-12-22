@@ -45,6 +45,11 @@ digits to approve, or `n` to decline. The run then executes in that terminal; pi
 asks `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program. A failed waivable gate asks for a note;
 an empty note does not waive. The command exits with the run's code, as `wait` would.
 
+Text that an agent wrote or a step printed is shown with every control and invisible character as a visible escape
+(`\x1b`, `\u{202e}`), here and in the text output of every agent command (D110); a line break inside a one-line field
+reads `\n`. The live output of a pipe step passes colour and style sequences only, and the style is reset before a
+prompt and when the step ends. `--json` output and `log --raw` are the stored bytes; a `tty` block's terminal is its own.
+
 ## Pipelines in line mode
 
 `ordo validate` decides what it reads from the first non-whitespace character after an optional UTF-8 byte order

@@ -1,9 +1,11 @@
 //! Blackout windows in the operator client (spec 11.2; D49, D88, D94): the check before a run
 //! step or a choices command, the wait as `blocked`, and the override with a note.
 
+use crate::out::say;
 use jiff::{SignedDuration, Timestamp};
 use ordo_config::blackout::{Hit, TZDB_CRATE, blocked, tzdb_version};
 use ordo_engine::Input;
+use ordo_exec::visible::field;
 use ordo_model::ProjectConfig;
 use ordo_model::record::{Approval, TzdbRecord};
 use serde_json::{Value, json};
@@ -62,9 +64,10 @@ pub fn wait(
             "blocked",
             json!({ "reason": "blackout", "lock": hit.lock, "resource": hit.resource, "until": until }),
         );
-        println!(
+        say!(
             "blocked: blackout on {} (window {}) until {until}; waiting (Ctrl-C to cancel or override)",
-            hit.lock, hit.resource
+            field(&hit.lock),
+            field(&hit.resource)
         );
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -135,9 +138,11 @@ pub fn for_choices(
     term: &mut Term,
 ) -> Option<Result<Approval, ()>> {
     let hit = check(config, locks, None)?;
-    println!(
+    say!(
         "blackout on {} (window {}) until {}: the choices command for {input} does not run",
-        hit.lock, hit.resource, hit.until
+        field(&hit.lock),
+        field(&hit.resource),
+        hit.until
     );
     let note = match term.ask("override note (empty: stop the form): ") {
         Line::Text(n) if !n.trim().is_empty() => n.trim().to_owned(),

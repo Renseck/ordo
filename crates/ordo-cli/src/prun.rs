@@ -5,6 +5,7 @@
 //! waivers and finally offers ask the human in this terminal. Only the operator client calls it,
 //! after the human approved (hard rule 3).
 
+use crate::out::{note, say};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
@@ -381,7 +382,7 @@ impl<'a> Driver<'a> {
 
     fn wait(&mut self, holder: &str, term: &mut Term) -> Result<Input, Fail> {
         let _ = self.journal("blocked", json!({ "lock": holder }));
-        println!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
+        say!("blocked: lock {holder} is held by another run; waiting (Ctrl-C to cancel)");
         let locks = match self.want {
             Want::Run => self.p.run_locks.clone(),
             Want::Step => step_own_locks(self.p, self.step()?),
@@ -514,7 +515,7 @@ impl<'a> Driver<'a> {
             // Written before the spawn; without it nothing is spawned (12.1).
             unspawned(&job, config, Cause::Journal, &e.to_string())?
         } else {
-            println!("--- step {} {}", s.n, s.id);
+            say!("--- step {} {}", s.n, s.id);
             run_job(&job, config, self.store, term)?
         };
         if let Ok(c) = consumed
@@ -572,7 +573,7 @@ impl<'a> Driver<'a> {
             match term.ask(&prompt) {
                 Line::Text(t) if !changed && t.trim() == &sha[..8] => break Input::StepApproved,
                 Line::Text(t) if !matches!(t.trim(), "n" | "N" | "no") => {
-                    println!("that is not the step document's hash");
+                    say!("that is not the step document's hash");
                 }
                 Line::Interrupt => break Input::Cancel,
                 _ => break Input::StepDeclined,
@@ -602,14 +603,14 @@ impl<'a> Driver<'a> {
         let s = self.step()?;
         let _ = self.journal("waiting", json!({ "next": format!("finally {}", s.id) }));
         if tree_changed {
-            println!(
+            say!(
                 "TREE CHANGED since approval: finally step {} is not run automatically",
                 s.id
             );
         }
         let always = s.finally == Some(ordo_model::pipeline::FinallyWhen::Always);
         if always {
-            println!(
+            say!(
                 "ALWAYS: finally step {} is a cleanup that runs after every outcome",
                 s.id
             );
@@ -841,7 +842,7 @@ pub fn execute(
     // them the run fails and no step runs (so no finally step either, D46).
     let dirs = crate::artifacts::create_dirs(p.executors.values().map(|e| &e.executor), &p.run_id);
     if let Err((reason, message)) = dirs {
-        eprintln!("ordo: {message}");
+        note!("ordo: {message}");
         actions.clear();
         ended = Some((RunState::Failed, Some(reason)));
     }
@@ -1021,17 +1022,17 @@ fn finish(
         json!({ "state": runs::state_name(state), "reason": reason, "outcome": worst }),
     )
     .map_err(internal("journal"))?;
-    println!(
+    say!(
         "{}: {}{}",
         p.run_id,
         runs::state_name(state),
         reason.map(|r| format!(" ({r})")).unwrap_or_default()
     );
     if reason == Some("declined") && !record.steps.is_empty() {
-        println!("declined at an approve step; earlier steps ran, see the record");
+        say!("declined at an approve step; earlier steps ran, see the record");
     }
     if p.release_required {
-        println!("the agent sees output after `ordo release {}`", p.run_id);
+        say!("the agent sees output after `ordo release {}`", p.run_id);
     }
     Ok(exit_for(state, worst, reason))
 }

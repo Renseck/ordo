@@ -2,6 +2,8 @@
 //! `submit pipeline`, `withdraw`.
 //! None of them executes or approves anything (hard rule 4).
 
+use crate::out::{note, say};
+use ordo_exec::visible::field;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
@@ -51,7 +53,7 @@ fn checked_block(project: &Project, text: &str) -> Result<Submission, Fail> {
             .line
             .map(|l| format!(" (line {l})"))
             .unwrap_or_default();
-        eprintln!("ordo: lint {}: {}{at}", lint.severity, lint.message);
+        note!("ordo: lint {}: {}{at}", lint.severity, field(&lint.message));
     }
     Ok(block)
 }
@@ -88,9 +90,12 @@ pub fn executors(flag: Option<&Path>, as_json: bool) -> CmdResult {
         } else {
             "no tree"
         };
-        println!(
+        say!(
             "{name}: {:?} on {:?}, {:?}, {:?} hand-off, {tree}",
-            e.dialect, e.os, e.target, e.handoff
+            e.dialect,
+            e.os,
+            e.target,
+            e.handoff
         );
     }
     Ok(Exit::Ok)
@@ -158,20 +163,20 @@ pub fn validate(flag: Option<&Path>, file: &str, kind: Option<&str>) -> CmdResul
         if !errors.is_empty() {
             return Err(Fail::new(Exit::Invalid, errors.join("; ")));
         }
-        println!("valid project config");
+        say!("valid project config");
         return Ok(Exit::Ok);
     }
     let project = ctx::load_project(flag)?;
     match kind {
         Kind::Block => {
             checked_block(&project, body)?;
-            println!("valid");
+            say!("valid");
         }
         Kind::Start => {
             let request = ordo_config::start_from_json(body)
                 .map_err(|e| Fail::new(Exit::Invalid, format!("start request: {e}")))?;
             checked_start(&project, &request.pipeline, &request.inputs)?;
-            println!("valid start request");
+            say!("valid start request");
         }
         Kind::Pipeline | Kind::Project => {
             let pipe = ordo_config::pipeline_from_toml(file, body)
@@ -190,7 +195,7 @@ pub fn validate(flag: Option<&Path>, file: &str, kind: Option<&str>) -> CmdResul
                     format!("forbidden: {}", forbid.join("; ")),
                 ));
             }
-            println!("valid pipeline");
+            say!("valid pipeline");
         }
     }
     Ok(Exit::Ok)
@@ -259,8 +264,8 @@ fn enqueue(project: &Project, text: &str, as_json: bool) -> CmdResult {
     if as_json {
         println!("{}", json!({ "schema": 1, "id": id }));
     } else {
-        println!("{id}");
-        eprintln!(
+        say!("{id}");
+        note!(
             "ordo: queued; the human approves with `ordo approve {id}`; follow with `ordo wait {id}`"
         );
     }
@@ -304,20 +309,21 @@ pub fn pipelines(flag: Option<&Path>, as_json: bool) -> CmdResult {
         } else {
             ""
         };
-        println!(
+        say!(
             "{}: {}{marker}",
             p["id"].as_str().unwrap_or_default(),
-            p["title"].as_str().unwrap_or_default()
+            field(p["title"].as_str().unwrap_or_default())
         );
         for i in p["inputs"].as_array().into_iter().flatten() {
             let choices = i["choices"]
                 .as_array()
                 .map(|c| {
-                    let names: Vec<&str> = c.iter().filter_map(Value::as_str).collect();
+                    let names: Vec<String> =
+                        c.iter().filter_map(Value::as_str).map(field).collect();
                     format!(" [{}]", names.join(", "))
                 })
                 .unwrap_or_default();
-            println!(
+            say!(
                 "  input {}: {}{choices}",
                 i["name"].as_str().unwrap_or_default(),
                 i["type"].as_str().unwrap_or_default()
@@ -370,6 +376,6 @@ pub fn withdraw(flag: Option<&Path>, id: &str) -> CmdResult {
         .store
         .withdraw(id)
         .map_err(|_| Fail::new(Exit::NotFound, format!("{id} was taken meanwhile")))?;
-    println!("withdrawn {id}");
+    say!("withdrawn {id}");
     Ok(Exit::Ok)
 }

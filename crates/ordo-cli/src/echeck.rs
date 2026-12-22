@@ -3,6 +3,8 @@
 //! with no result. Its output is redacted before it reaches disk; a failed check refuses every
 //! run on that executor (`policy-executor-check`, exit 11).
 
+use crate::out::say;
+use ordo_exec::visible::field;
 use std::collections::BTreeMap;
 
 use ordo_exec::env::{child_env, resolve_program};
@@ -61,7 +63,7 @@ impl CheckResult {
         let detail = self
             .detail
             .as_deref()
-            .map(|d| format!(": {d}"))
+            .map(|d| format!(": {}", field(d)))
             .unwrap_or_default();
         format!("executor {name}: {state}{detail}")
     }
@@ -87,7 +89,7 @@ impl Checks {
             };
             let sha = ordo_exec::process::sha256_hex(table.to_string().as_bytes());
             let r = checks.result(project, store, e, &sha);
-            println!("{}", r.line(name));
+            say!("{}", r.line(name));
         }
         checks
     }
