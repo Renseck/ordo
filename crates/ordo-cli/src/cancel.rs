@@ -39,7 +39,7 @@ pub fn cancel(flag: Option<&Path>, id: &str, timeout: Option<&str>) -> CmdResult
     let events = store.events(&target).unwrap_or_default();
     if ended(&events).is_some() {
         let seen = observe(&store, true, &target, false)?;
-        print(&seen);
+        print(&seen)?;
         return Ok(seen.exit.unwrap_or(Exit::Ok));
     }
     if console_lock_free(store.dir()).map_err(|e| Fail::new(Exit::State, e.to_string()))? {
@@ -138,7 +138,7 @@ fn wait(
         }
         if let Some(exit) = o.exit {
             store.withdraw_cancel(request);
-            print(&o);
+            print(&o)?;
             return Ok(exit);
         }
         let stopped = term.interrupted();
@@ -146,7 +146,7 @@ fn wait(
             note!("ordo: stopped waiting; the cancel request stays");
         }
         if stopped || limit.is_some_and(|l| started.elapsed() >= l) {
-            print(&o);
+            print(&o)?;
             return Ok(Exit::Timeout);
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -155,7 +155,7 @@ fn wait(
 
 /// Why the operator client did not apply this very request, from the run's journal.
 fn not_applied(store: &ProjectStore, r: &Request, o: &Observed) -> Option<String> {
-    let events = store.events(o.json["run"].as_str()?).ok()?;
+    let events = store.events(o.facts.run.as_deref()?).ok()?;
     let mine = events.iter().find(|e| {
         e.ev == CANCEL_REQUESTED
             && e.str_field("at") == Some(&r.at)
@@ -167,8 +167,8 @@ fn not_applied(store: &ProjectStore, r: &Request, o: &Observed) -> Option<String
     Some(mine.str_field("reason").unwrap_or("no reason").to_owned())
 }
 
-fn print(o: &Observed) {
-    crate::read::print_observed(&o.json, false);
+fn print(o: &Observed) -> CmdResult {
+    crate::read::print_observed(&o.facts, false)
 }
 
 fn user() -> String {

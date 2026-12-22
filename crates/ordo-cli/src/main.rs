@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-pub(crate) use ordo_operator::{ctx, runs};
+pub(crate) use ordo_operator::ctx;
 pub(crate) use ordo_store::exit;
 
 use exit::{CmdResult, Exit, Fail};

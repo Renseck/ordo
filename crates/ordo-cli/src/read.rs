@@ -7,18 +7,20 @@ use ordo_exec::visible::field;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ordo_store::locks::console_lock_free;
-use ordo_store::view::{Seen, Target, declined_note, observe, seen, show_json, target};
-use ordo_store::{ProjectStore, QueueState};
+use ordo_model::facts::{Obligations, Observation, Status};
+use ordo_operator::facts::{self, Stream};
+use ordo_store::QueueState;
+use ordo_store::view::{Seen, Target, declined_note, observe, seen, show_json, state_name, target};
 use serde_json::{Value, json};
 
-use crate::ctx::{self, State};
+use crate::ctx;
 use crate::exit::{CmdResult, Exit, Fail};
-use crate::runs::{self, state_name};
 
-/// Whether lock state can be read here (D15).
-fn observable(state: &State) -> bool {
-    ordo_store::statedir::locks_observable(&state.facts, &state.resolved)
+/// Prints `facts` as one line of JSON, its keys sorted.
+pub fn print_json(facts: serde_json::Result<Value>) -> CmdResult {
+    let v = facts.map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
+    println!("{v}");
+    Ok(Exit::Ok)
 }
 
 /// Prints the mismatch warnings on stderr, when there are any.
@@ -219,12 +221,10 @@ pub fn log(
             format!("output withheld until release (`ordo release {run}`)"),
         ));
     }
-    let dir = store.run_dir(&run).join("steps").join(step.to_string());
-    let read = |name: &str| std::fs::read(dir.join(name)).unwrap_or_default();
-    let bytes = match stream {
-        "out" => read("out.raw"),
-        "err" => read("err.raw"),
-        "merged" => merged(&dir),
+    let stream = match stream {
+        "out" => Stream::Out,
+        "err" => Stream::Err,
+        "merged" => Stream::Merged,
         other => {
             return Err(Fail::new(
                 Exit::Usage,
@@ -232,6 +232,7 @@ pub fn log(
             ));
         }
     };
+    let bytes = facts::output(store, &run, step, stream).bytes;
     if raw {
         use std::io::Write;
         let _ = std::io::stdout().write_all(&bytes);
@@ -248,61 +249,16 @@ pub fn log(
     Ok(Exit::Ok)
 }
 
-/// The two streams interleaved by the index (approximate order, spec 9.2).
-fn merged(dir: &Path) -> Vec<u8> {
-    let out = std::fs::read(dir.join("out.raw")).unwrap_or_default();
-    let err = std::fs::read(dir.join("err.raw")).unwrap_or_default();
-    let index = std::fs::read_to_string(dir.join("index.jsonl")).unwrap_or_default();
-    let mut bytes = Vec::new();
-    for line in index.lines() {
-        let Ok(e) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let (Some(offset), Some(len)) = (e["offset"].as_u64(), e["len"].as_u64()) else {
-            continue;
-        };
-        let src = if e["stream"] == "err" { &err } else { &out };
-        let (a, b) = (offset as usize, (offset + len) as usize);
-        if let Some(chunk) = src.get(a..b) {
-            bytes.extend_from_slice(chunk);
-        }
-    }
-    bytes
-}
-
 /// `ordo runs [--state s] [--limit N] [--json]`.
 pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool) -> CmdResult {
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
-    let store = &state.store;
-    let mut rows = Vec::new();
-    for run in store
-        .runs()
-        .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?
-        .iter()
-        .rev()
-    {
-        let Ok(s) = seen(store, run) else { continue };
-        let name = state_name(s.state);
-        if want.is_some_and(|w| w != name) {
-            continue;
-        }
-        rows.push(json!({ "run": run, "state": name, "title": s.title, "released": s.released }));
-        if rows.len() >= limit {
-            break;
-        }
-    }
+    let facts = facts::runs(&state.store, want, limit)?;
     if as_json {
-        println!("{}", json!({ "schema": 1, "runs": rows }));
-        return Ok(Exit::Ok);
+        return print_json(serde_json::to_value(&facts));
     }
-    for r in &rows {
-        say!(
-            "{}  {:<14} {}",
-            r["run"].as_str().unwrap_or(""),
-            r["state"].as_str().unwrap_or(""),
-            field(r["title"].as_str().unwrap_or(""))
-        );
+    for r in &facts.runs {
+        say!("{}  {:<14} {}", r.run, state_name(r.state), field(&r.title));
     }
     Ok(Exit::Ok)
 }
@@ -331,7 +287,7 @@ pub fn wait(
         .map_err(|e| Fail::new(Exit::Usage, format!("--timeout: {e}")))?;
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
-    let observable = observable(&state);
+    let observable = facts::observable(&state);
     let started = Instant::now();
     let mut said = false;
     let mut warned = false;
@@ -341,17 +297,18 @@ pub fn wait(
             note!("ordo: {note}");
             said = true;
         }
-        if o.json["release_mismatch"] == Value::Bool(true) && !warned {
+        let mismatch = o.facts.of_run.as_ref().is_some_and(|r| r.release_mismatch);
+        if mismatch && !warned {
             note!(
                 "ordo: release hash mismatch for {}",
-                o.json["run"].as_str().unwrap_or(id)
+                o.facts.run.as_deref().unwrap_or(id)
             );
             warned = true;
         }
         let expired = limit.is_some_and(|l| started.elapsed() >= l);
         let exit = o.exit.or(expired.then_some(Exit::Timeout));
         if let Some(exit) = exit {
-            print_observed(&o.json, as_json);
+            print_observed(&o.facts, as_json)?;
             return Ok(exit);
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -359,26 +316,25 @@ pub fn wait(
 }
 
 /// The one-observation form of `wait`, `status <id>` and `cancel`.
-pub fn print_observed(v: &Value, as_json: bool) {
+pub fn print_observed(o: &Observation, as_json: bool) -> CmdResult {
     if as_json {
-        println!("{v}");
-        return;
+        return print_json(serde_json::to_value(o));
     }
-    let s = |k: &str| v[k].as_str().unwrap_or("-").to_owned();
     say!(
         "{} {} state {} outcome {} next {}",
-        s("id"),
-        s("run"),
-        s("state"),
-        s("outcome"),
-        s("next")
+        o.id,
+        o.run.as_deref().unwrap_or("-"),
+        state_name(o.state),
+        o.outcome.as_deref().unwrap_or("-"),
+        o.next
     );
-    if let Some(n) = v["note"].as_str() {
+    if let Some(n) = &o.note {
         say!("note: {}", field(n));
     }
-    if let Some(r) = v["recovered_by"].as_str() {
+    if let Some(r) = o.of_run.as_ref().and_then(|r| r.recovered_by.as_ref()) {
         say!("recovered by: {r}");
     }
+    Ok(Exit::Ok)
 }
 
 /// `ordo status [<id>]`: one observation, or the project overview.
@@ -386,115 +342,76 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     if let Some(id) = id {
-        let o = observe(&state.store, observable(&state), id, false)?;
-        print_observed(&o.json, as_json);
-        return Ok(Exit::Ok);
+        let o = observe(&state.store, facts::observable(&state), id, false)?;
+        return print_observed(&o.facts, as_json);
     }
-    let store = &state.store;
-    let queued = store.queued().unwrap_or_default();
-    let console = if !observable(&state) {
-        "unknown"
-    } else if console_lock_free(store.dir()).unwrap_or(false) {
-        "not running"
-    } else {
-        "running"
-    };
-    let mut active = Vec::new();
-    for run in store.runs().unwrap_or_default() {
-        if let Ok(s) = seen(store, &run)
-            && !s.ended
-        {
-            active.push(
-                json!({ "run": run, "state": state_name(s.state), "title": s.title,
-                                "blackout_until": s.blackout_until }),
-            );
-        }
-    }
-    let leftovers = runs::all_leftovers(store);
-    let unverified = ordo_operator::recovery::unverified(store);
-    let obligations = open_obligations(store);
+    let facts = facts::status(&project, &state);
     if as_json {
-        println!(
-            "{}",
-            json!({ "schema": 1, "project": project.config.id, "operator_client": console, "queued": queued, "active": active, "sensitive_leftovers": leftovers.files.iter().map(runs::Leftover::to_json).collect::<Vec<_>>(), "unreadable_runs": leftovers.unreadable.iter().map(runs::Unreadable::to_json).collect::<Vec<_>>(), "unverified_recovery": unverified_json(&unverified), "obligations": obligations })
-        );
-        return Ok(Exit::Ok);
+        return print_json(serde_json::to_value(&facts));
     }
-    say!("project {}: operator client {console}", project.config.id);
+    say!(
+        "project {}: operator client {}",
+        facts.project,
+        facts.operator_client.as_str()
+    );
     say!(
         "queued: {}",
-        if queued.is_empty() {
+        if facts.queued.is_empty() {
             "none".into()
         } else {
-            queued.join(", ")
+            facts.queued.join(", ")
         }
     );
-    for a in &active {
+    for a in &facts.active {
         say!(
             "active: {} {} {}",
-            a["run"].as_str().unwrap_or(""),
-            a["state"].as_str().unwrap_or(""),
-            field(a["title"].as_str().unwrap_or(""))
+            a.run,
+            state_name(a.state),
+            field(&a.title)
         );
-        if let Some(u) = a["blackout_until"].as_str() {
+        if let Some(u) = &a.blackout_until {
             say!("  !!! BLOCKED BY BLACKOUT until {u}");
         }
     }
-    print_leftovers(&leftovers);
-    for (run, why) in &unverified {
-        let run = run.as_deref().unwrap_or("(runs directory)");
-        say!("run {run}: sensitive artifacts and hand-off files not deleted: {why}");
+    print_leftovers(&facts);
+    for u in &facts.unverified_recovery {
+        let run = u.run.as_deref().unwrap_or("(runs directory)");
+        say!(
+            "run {run}: sensitive artifacts and hand-off files not deleted: {}",
+            u.reason
+        );
     }
-    print_obligations(&obligations);
+    print_obligations(&facts.obligations);
     Ok(Exit::Ok)
 }
 
-/// The open obligations (section 11.7) as `status` and `doctor` show them: name, opener and
-/// when; an unreadable directory is shown as such, never as none open.
-fn open_obligations(store: &ProjectStore) -> Value {
-    match store.open_obligations() {
-        Ok(list) => list
-            .iter()
-            .map(|o| {
-                json!({ "name": o["name"], "run": o["run"], "step": o["step"],
-                        "opened_at": o["opened_at"] })
-            })
-            .collect(),
-        Err(e) => json!({ "error": e.to_string() }),
-    }
-}
-
 /// Prints the open obligations, highlighted: they never run anything (section 11.7).
-fn print_obligations(obligations: &Value) {
-    if let Some(e) = obligations["error"].as_str() {
-        say!("obligations: unreadable ({e})");
-        return;
-    }
-    for o in obligations.as_array().into_iter().flatten() {
+fn print_obligations(obligations: &Obligations) {
+    let list = match obligations {
+        Obligations::Open(list) => list,
+        Obligations::Unreadable { error } => {
+            say!("obligations: unreadable ({error})");
+            return;
+        }
+    };
+    let or_empty = |t: &Option<String>| t.clone().unwrap_or_default();
+    for o in list {
         say!(
             "OBLIGATION OPEN: {} (run {} step {} at {})",
-            o["name"].as_str().unwrap_or(""),
-            o["run"].as_str().unwrap_or(""),
-            o["step"].as_str().unwrap_or(""),
-            o["opened_at"].as_str().unwrap_or("")
+            or_empty(&o.name),
+            or_empty(&o.run),
+            or_empty(&o.step),
+            or_empty(&o.opened_at)
         );
     }
 }
 
-/// Runs whose recovery deleted nothing because `approval.json` was missing or did not match
-/// (D85).
-fn unverified_json(list: &[(Option<String>, String)]) -> Value {
-    list.iter()
-        .map(|(run, why)| json!({ "run": run, "reason": why }))
-        .collect()
-}
-
 /// Lists sensitive artifacts not known to be deleted (spec 11.8).
-fn print_leftovers(leftovers: &runs::AllLeftovers) {
-    for u in &leftovers.unreadable {
+fn print_leftovers(status: &Status) {
+    for u in &status.unreadable_runs {
         say!("{}", u.line());
     }
-    for l in &leftovers.files {
+    for l in &status.sensitive_leftovers {
         say!(
             "sensitive artifact not deleted: run {} step {} {}{}",
             l.run,
@@ -508,112 +425,14 @@ fn print_leftovers(leftovers: &runs::AllLeftovers) {
     }
 }
 
-/// Whether the operator client can put itself in its own job object (D27): tried on this
-/// process, which then stays in it until it exits. Unix needs none.
-fn outer_job() -> String {
-    if !cfg!(windows) {
-        return "not needed (process groups)".into();
-    }
-    match ordo_exec::contain_self() {
-        Ok(()) => "available".into(),
-        Err(e) => format!("unavailable: {e} (tty steps are refused, D27)"),
-    }
-}
-
-/// Where the definitions came from and what the policy said when they were loaded (D121).
-fn definitions_json(project: &Result<ctx::Project, Fail>) -> Value {
-    match project {
-        Ok(p) => match &p.source {
-            ctx::Source::Ref { name, commit, .. } => {
-                json!({ "source": "ref", "ref": name, "commit": commit, "policy": "passed" })
-            }
-            ctx::Source::Worktree => json!({ "source": "worktree", "policy": "no ref" }),
-        },
-        Err(f) if f.exit == Exit::Policy => {
-            json!({ "source": "ref", "policy": "refused", "error": f.message })
-        }
-        Err(_) => Value::Null,
-    }
-}
-
-/// Per executor whether its program resolves and whether the operator client can verify it
-/// (D121): a check is declared and the definitions passed the policy (D33). No check runs here.
-fn executors_json(project: &ctx::Project) -> Value {
-    let from_ref = matches!(project.source, ctx::Source::Ref { .. });
-    let one = |(name, e): (&String, &ordo_model::project::Executor)| {
-        let why = match (e.check.is_some(), from_ref) {
-            (false, _) => Some("no check declared"),
-            (true, false) => Some("definitions from the working tree (D33)"),
-            (true, true) => None,
-        };
-        json!({ "name": name, "program_resolves": crate::agent::program_resolves(e),
-                "check_declared": e.check.is_some(), "can_be_verified": why.is_none(),
-                "why_not": why })
-    };
-    project.config.executors.iter().map(one).collect()
-}
-
 /// `ordo doctor [--json]`: what this ordo sees; changes nothing outside this process.
 pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
-    let facts = ctx::facts()?;
-    let resolved = ordo_store::statedir::resolve(&facts);
-    let project = ctx::load_project(flag);
-    let shells: Vec<Value> = [ordo_exec::shells::Shell::Bash, ordo_exec::shells::Shell::Sh, ordo_exec::shells::Shell::Pwsh]
-        .into_iter()
-        .map(|s| json!({ "shell": format!("{s:?}").to_lowercase(), "path": ordo_exec::shells::locate(s).ok() }))
-        .collect();
-    let mut checks = json!({
-        "schema": 1,
-        "version": env!("CARGO_PKG_VERSION"),
-        "state_dir": resolved.as_ref().map(|r| r.root.display().to_string()).ok(),
-        "state_dir_how": resolved.as_ref().map(|r| r.how.describe()).ok(),
-        "state_dir_error": resolved.as_ref().err().map(ToString::to_string),
-        "override": facts.override_dir.as_ref().map(|d| d.display().to_string()),
-        "in_wsl": facts.in_wsl,
-        "user_config": facts.user_config_path.as_ref().map(|p| p.display().to_string()),
-        "project": project.as_ref().map(|p| p.config.id.clone()).ok(),
-        "project_error": project.as_ref().err().map(|f| f.message.clone()),
-        "definitions": definitions_json(&project),
-        "executors": project.as_ref().map(executors_json).ok(),
-        "shells": shells,
-        "agent_context": crate::term::agent_context(),
-        "outer_job": outer_job(),
-    });
-    if let (Ok(p), Ok(r)) = (&project, &resolved) {
-        let dir = r.project_dir(&p.config.id);
-        let observable = ordo_store::statedir::locks_observable(&facts, r);
-        checks["locks_observable"] = Value::Bool(observable);
-        checks["operator_client_running"] = observable
-            .then(|| console_lock_free(&dir).map(|free| !free).ok())
-            .flatten()
-            .map_or(Value::Null, Value::Bool);
-        checks["mode"] = json!(dir.is_dir().then(|| {
-            match std::fs::metadata(&dir).map(|m| m.permissions().readonly()) {
-                Ok(true) => "read-only",
-                _ => "read-write (not probed)",
-            }
-        }));
-        let store = ProjectStore::new(dir.clone());
-        let leftovers = runs::all_leftovers(&store);
-        checks["sensitive_leftovers"] = leftovers
-            .files
-            .iter()
-            .map(runs::Leftover::to_json)
-            .collect();
-        checks["unreadable_runs"] = leftovers
-            .unreadable
-            .iter()
-            .map(runs::Unreadable::to_json)
-            .collect();
-        checks["unverified_recovery"] =
-            unverified_json(&ordo_operator::recovery::unverified(&store));
-        checks["obligations"] = open_obligations(&store);
-    }
+    let facts = facts::doctor(flag, crate::term::agent_context())?;
     if as_json {
-        println!("{checks}");
-        return Ok(Exit::Ok);
+        return print_json(serde_json::to_value(&facts));
     }
-    for (k, v) in checks.as_object().into_iter().flatten() {
+    let v = serde_json::to_value(&facts).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
+    for (k, v) in v.as_object().into_iter().flatten() {
         say!("{k}: {v}");
     }
     Ok(Exit::Ok)
