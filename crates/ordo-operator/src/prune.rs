@@ -3,6 +3,7 @@
 //! keeps the record that says what is left.
 
 use ordo_exec::artifacts::{self, Deletion};
+use ordo_model::ProjectConfig;
 use ordo_model::project::{Executor, Retention};
 use ordo_model::record::{RunRecord, RunState};
 use ordo_store::ProjectStore;
@@ -21,6 +22,13 @@ struct Offer {
     executors: Vec<Executor>,
 }
 
+/// What `ordo prune` offers, and how many runs past `[retention]` it cannot.
+#[derive(Default)]
+pub(crate) struct List {
+    offers: Vec<Offer>,
+    kept: usize,
+}
+
 /// `ordo prune`: offers runs past `[retention]` for deletion; without `[retention]` nothing is
 /// offered.
 pub fn prune<H: Human>(
@@ -29,52 +37,81 @@ pub fn prune<H: Human>(
     human: impl FnOnce() -> H,
 ) -> CmdResult {
     let project = ctx::load_project(flag)?;
-    let Some(retention) = project.config.retention.clone() else {
-        say!(
-            out,
-            "no [retention] in the project config: nothing is offered for pruning"
-        );
+    if project.config.retention.is_none() {
+        no_retention(out);
         return Ok(Exit::Ok);
-    };
+    }
     let store = ctx::state(&project, true, out)?.store;
-    let mut offers = Vec::new();
-    let mut kept = 0;
-    for (run, record) in past(&store, &retention)? {
-        match approved_executors(&store, &run, &record) {
-            Ok(executors) => offers.push(Offer { run, executors }),
+    let list = list(&project.config, &store, out)?;
+    if list.offers.is_empty() {
+        return done(list.kept);
+    }
+    list.ask(&store, &mut human())
+}
+
+fn no_retention(out: &mut dyn Sink) {
+    say!(
+        out,
+        "no [retention] in the project config: nothing is offered for pruning"
+    );
+}
+
+/// Shows what can be pruned, and what is kept and why.
+pub(crate) fn list(
+    config: &ProjectConfig,
+    store: &ProjectStore,
+    out: &mut dyn Sink,
+) -> Result<List, Fail> {
+    let mut list = List::default();
+    let Some(retention) = &config.retention else {
+        no_retention(out);
+        return Ok(list);
+    };
+    for (run, record) in past(store, retention)? {
+        match approved_executors(store, &run, &record) {
+            Ok(executors) => list.offers.push(Offer { run, executors }),
             Err(why) => {
-                kept += 1;
+                list.kept += 1;
                 note!(out, "ordo: {run} is kept: {why}");
             }
         }
     }
-    if offers.is_empty() {
+    if list.offers.is_empty() {
         say!(out, "nothing to prune");
-        return done(kept);
     }
-    for o in &offers {
+    for o in &list.offers {
         say!(out, "{}", o.run);
         for dir in o.dirs() {
             say!(out, "  artifacts {dir}");
         }
     }
-    let mut human = human();
-    let question = format!("delete these {} runs? [y/N] ", offers.len());
-    if !yes(&mut human, &Subject::none(), &question) {
-        return done(kept);
-    }
-    let mut pruned = 0;
-    for o in &offers {
-        match o.delete(&store) {
-            Ok(()) => pruned += 1,
-            Err(why) => {
-                kept += 1;
-                note!(human, "ordo: {} is kept: {why}", o.run);
+    Ok(list)
+}
+
+impl List {
+    /// Deletes the runs on the list after a yes.
+    pub(crate) fn ask(self, store: &ProjectStore, human: &mut dyn Human) -> CmdResult {
+        let List { offers, mut kept } = self;
+        if offers.is_empty() {
+            return done(kept);
+        }
+        let question = format!("delete these {} runs? [y/N] ", offers.len());
+        if !yes(human, &Subject::none(), &question) {
+            return done(kept);
+        }
+        let mut pruned = 0;
+        for o in &offers {
+            match o.delete(store) {
+                Ok(()) => pruned += 1,
+                Err(why) => {
+                    kept += 1;
+                    note!(human, "ordo: {} is kept: {why}", o.run);
+                }
             }
         }
+        say!(human, "pruned {pruned}");
+        done(kept)
     }
-    say!(human, "pruned {pruned}");
-    done(kept)
 }
 
 fn done(kept: usize) -> CmdResult {

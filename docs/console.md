@@ -106,6 +106,7 @@ means the `:` command palette (spec 17.4).
 | `ordo: output hash mismatch for <run> step <n> <stream>` | record view (▲ integrity); 7 Health · integrity |
 | crash-recovery report lines (marked interrupted, hand-off files removed, sensitive deletions) | start-up screen; 7 Health · start report |
 | `<sub>: taken by an operator client that died before creating its run; resubmit it` | start-up screen; 2 Queue (taken, no run); 7 Health |
+| `<sub>: its run <run> was interrupted before the approval; resubmit it`; `<sub>: its run is <run>; ...` (D140) | start-up screen; 7 Health · start report |
 | the text a run's flow writes outside stored output: step headers, gate tables, `blocked: ...`, `TREE CHANGED` with the trees, spawn errors (D136) | 3 Runs · m (messages), per run, also after it ended |
 | cancel requests nobody took, swept at start (D107) | start-up screen; 7 Health · start report |
 | `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you |

@@ -52,9 +52,18 @@ impl<'a> Passthrough<'a> {
 
 impl Drop for Passthrough<'_> {
     fn drop(&mut self) {
-        // The program owned the terminal and may have left a style set (D110).
-        self.human.write_passthrough(RESET.as_bytes());
-        self.human.leave_passthrough();
+        // The program owned the terminal and may have left a style set (D110). The terminal is
+        // taken back after a panic too; one more panic here would end ordo.
+        let human = &mut *self.human;
+        let back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            human.write_passthrough(RESET.as_bytes());
+            human.leave_passthrough();
+        }));
+        if let Err(panic) = back
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 

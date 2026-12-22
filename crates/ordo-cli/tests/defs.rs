@@ -173,3 +173,29 @@ fn a_take_uses_the_definitions_as_they_are_then_d129() {
     pty.type_line("n");
     assert_eq!(pty.wait(), 5, "{}", pty.text());
 }
+
+#[test]
+fn a_block_whose_preparation_fails_after_the_take_ends_rejected_d134() {
+    let f = Fixture::new("defs-prepare");
+    let id = common::submit(&f, BLOCK);
+    let repo = f.repo().to_string_lossy().replace('\\', "/");
+    f.edit_project(
+        "[executors.box]\n",
+        &format!("workdir = \"{repo}\"\ngit = \"ordo-no-such-git\"\n\n[executors.box]\n"),
+    );
+    let mut pty = f.pty(&["approve", &id]);
+    assert_eq!(pty.wait(), 13, "{}", pty.text());
+    assert!(pty.text().contains("invalid: "), "{}", pty.text());
+    let record = common::record(&f);
+    assert_eq!(record["state"], "rejected", "{record}");
+    assert_eq!(record["reason"], "invalid", "{record}");
+    assert_eq!(
+        record["definition"]["submission_sha256"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
+    let queue = f.project_state().join("queue");
+    let left = std::fs::read_dir(&queue).map(Iterator::count).unwrap_or(0);
+    assert_eq!(left, 0, "the entry is still taken");
+}

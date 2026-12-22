@@ -15,11 +15,12 @@ use ordo_exec::redact::Rules;
 use ordo_model::project::Executor;
 use ordo_model::record::{CheckState, ExecutorRecord};
 use ordo_store::ProjectStore;
-use ordo_store::locks::{LockError, acquire_all};
+use ordo_store::locks::LockError;
 use serde_json::{Value, json};
 
 use crate::ctx::{Project, Source, var};
 use crate::human::Sink;
+use crate::locks::Locks;
 
 /// The refusal reason of a run on an executor whose check failed (D34).
 pub const REFUSED: &str = "policy-executor-check";
@@ -219,17 +220,36 @@ fn run(project: &Project, store: &ProjectStore, e: &Executor) -> (CheckResult, b
         };
         return (result, true);
     }
+    // Without them nothing the check says could be kept, so it does not run.
+    let mut rules = match crate::driver::redact_rules(&project.config) {
+        Ok(r) => r,
+        Err(f) => return (failed(f.message), true),
+    };
+    let (mut result, keep) = run_held(store, e, check, timeout, &mut rules);
+    // Why it failed names programs and paths, which may hold a value (D139).
+    result.detail = result.detail.map(|d| rules.value(&d));
+    (result, keep)
+}
+
+/// Runs the check with the executor's locks held.
+fn run_held(
+    store: &ProjectStore,
+    e: &Executor,
+    check: &[String],
+    timeout: &str,
+    rules: &mut Rules,
+) -> (CheckResult, bool) {
     let timeout = match ordo_config::check::parse_duration(timeout) {
         Ok(t) => t,
         Err(why) => return (failed(why), true),
     };
-    let held = match acquire_all(store.dir(), &e.locks) {
+    let held = match Locks::acquire(store.dir(), &e.locks) {
         Ok(h) => h,
         Err(LockError::Busy(name)) => return (failed(format!("lock {name} is busy")), false),
         Err(other) => return (failed(other.to_string()), true),
     };
-    let result = run_locked(project, e, check, timeout);
-    drop(held);
+    let result = run_locked(e, check, timeout, rules);
+    held.release();
     (result, true)
 }
 
@@ -242,7 +262,7 @@ fn failed(detail: String) -> CheckResult {
 }
 
 /// Runs the check's argv, with the executor's locks held.
-fn run_locked(project: &Project, e: &Executor, check: &[String], timeout: Duration) -> CheckResult {
+fn run_locked(e: &Executor, check: &[String], timeout: Duration, rules: &mut Rules) -> CheckResult {
     let argv = fixed::argv(e.argv_prefix.as_deref(), e.workdir.as_deref(), check);
     let Some((first, rest)) = argv.split_first() else {
         return failed("check is empty".into());
@@ -258,11 +278,7 @@ fn run_locked(project: &Project, e: &Executor, check: &[String], timeout: Durati
         env: child_env(e.env.as_ref(), &lookup),
         timeout,
     });
-    let mut rules = match crate::driver::redact_rules(&project.config) {
-        Ok(r) => r,
-        Err(f) => return failed(f.message),
-    };
-    let output = Some(redacted(&mut rules, &run.stdout, &run.stderr));
+    let output = Some(redacted(rules, &run.stdout, &run.stderr));
     let (state, rc, detail) = match run.end {
         FixedEnd::Exited(Some(0)) => (CheckState::Passed, Some(0), None),
         FixedEnd::Exited(rc) => (
@@ -369,6 +385,32 @@ mod tests {
             }
         });
         assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn why_a_check_failed_is_redacted_d139() {
+        let Some(f) = crate::testing::Fixture::new("check") else {
+            return;
+        };
+        let redact = "[[policy.redact]]\nname = \"token\"\npattern = \"tok-[a-z]+\"\n";
+        f.edit("[policy.approval]", &format!("{redact}[policy.approval]"));
+        let session = f.session();
+        let mut project = crate::ctx::load_project(Some(&f.root.join("repo")))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        project.source = Source::Ref {
+            name: "main".into(),
+            commit: "0".into(),
+            blobs: BTreeMap::new(),
+        };
+        let mut e = project.config.executors["sh"].clone();
+        e.check = Some(vec!["tok-abc".into()]);
+        e.check_timeout = Some("5s".into());
+        let (r, _) = run(&project, session.store(), &e);
+        assert_eq!(r.state, CheckState::Failed);
+        assert_eq!(
+            r.detail.as_deref(),
+            Some("\"[REDACTED:token]\" does not resolve")
+        );
     }
 
     #[test]

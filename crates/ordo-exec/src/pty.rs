@@ -97,9 +97,9 @@ fn reader(mut pipe: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) {
             match pipe.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx.send(Msg::Chunk(buf[..n].to_vec())).is_err() {
-                        return;
-                    }
+                    // Read on when nobody listens (a panic): on Windows closing the
+                    // pseudo-terminal waits until its output is read.
+                    let _ = tx.send(Msg::Chunk(buf[..n].to_vec()));
                 }
             }
         }
@@ -123,11 +123,38 @@ impl Live {
     }
 }
 
+/// The step's end already released the tree and reaped the child; on a panic both happen here,
+/// the tree first.
+impl Drop for Live {
+    fn drop(&mut self) {
+        if self.tree.released() {
+            return;
+        }
+        let _ = self.tree.kill();
+        self.close();
+        if self.tree.settle() {
+            self.tree.release();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// Runs a tty step: file hand-off only (spec 6.3), the PTY sized [`COLUMNS`] x [`ROWS`], the
 /// merged output streamed into `streams` as [`Stream::Pty`] and, with `screen`, shown on the
 /// operator's terminal with keystrokes copied back. The hand-off file is removed on every exit
-/// path.
+/// path. Why a step did not run is redacted, as in [`crate::process::run_step`].
 pub fn run_pty_step(
+    spec: &StepSpec,
+    streams: &mut StepStreams,
+    control: &mut dyn Control,
+    screen: Option<&mut dyn Screen>,
+) -> StepRun {
+    let mut run = run(spec, streams, control, screen);
+    run.end.redact(streams.rules_mut());
+    run
+}
+
+fn run(
     spec: &StepSpec,
     streams: &mut StepStreams,
     control: &mut dyn Control,
@@ -201,7 +228,7 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
     let mut child = pair
         .slave
         .spawn_command(command)
-        .map_err(|e| format!("{}: {e}", spec.program.display()))?;
+        .map_err(|e| format!("{}: {}", spec.program.display(), os_error(&e.to_string())))?;
     drop(pair.slave);
     let Some(pid) = child.process_id() else {
         let _ = child.kill();
@@ -232,6 +259,16 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
         child,
     };
     Ok((live, rx))
+}
+
+/// The operating system's part of portable-pty's spawn error. On Windows it stands behind the
+/// whole command line, whose arguments may hold a value (D139).
+fn os_error(text: &str) -> &str {
+    if !text.starts_with("CreateProcessW") {
+        return text;
+    }
+    text.rsplit_once("` failed: ")
+        .map_or("CreateProcessW failed", |(_, why)| why)
 }
 
 /// Answers `count` cursor position queries.
@@ -389,6 +426,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_spawn_names_the_program_and_the_os_error_but_no_argument_d139() {
+        let dir = temp("spawn");
+        let mut s = spec(&dir.join("absent").join("sh"), &dir, "");
+        s.args.insert(0, "--key=val-abc".into());
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let run = run_pty_step(&s, &mut streams, &mut Never, None);
+        let End::Spawn(why) = run.end else {
+            panic!("{:?}", run.end);
+        };
+        assert!(!why.contains("val-abc"), "{why}");
+        assert!(why.starts_with(&s.program.display().to_string()), "{why}");
+        // Windows: file or path not found (os error 2 or 3).
+        let os = if cfg!(windows) {
+            "os error"
+        } else {
+            "No such file or directory"
+        };
+        assert!(why.contains(os), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_tty_step_streams_one_merged_unwrapped_stream_and_its_rc() {
         let Some(sh) = shells::for_test(Shell::Sh) else {
             return;
@@ -524,11 +584,15 @@ mod tests {
         }
     }
 
-    struct CancelOnGrandchild(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    #[derive(Default)]
+    struct CancelOnGrandchild {
+        shown: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+        grandchild: crate::kill::Grandchild,
+    }
 
     impl Control for CancelOnGrandchild {
         fn cancel_requested(&mut self) -> bool {
-            crate::kill::grandchild_pid(&self.0.borrow()).is_some()
+            self.grandchild.seen(&self.shown.borrow())
         }
         fn now(&self) -> String {
             "t".into()
@@ -541,21 +605,54 @@ mod tests {
             return;
         };
         let dir = temp("grandchild");
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let mut screen = Watcher(seen.clone());
-        let mut control = CancelOnGrandchild(seen.clone());
+        let mut control = CancelOnGrandchild::default();
+        let mut screen = Watcher(control.shown.clone());
         let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
             .unwrap_or_else(|e| panic!("{e}"));
         let s = spec(&sh, &dir, crate::kill::GRANDCHILD);
         let run = run_pty_step(&s, &mut streams, &mut control, Some(&mut screen));
-        let shown = String::from_utf8_lossy(&seen.borrow()).into_owned();
-        assert_eq!((run.killed, run.end), (true, End::Cancelled), "{shown:?}");
-        let pid =
-            crate::kill::grandchild_pid(&seen.borrow()).unwrap_or_else(|| panic!("{shown:?}"));
+        let pid = control.grandchild.lived(&control.shown.borrow());
+        assert_eq!((run.killed, run.end), (true, End::Cancelled));
         assert!(
             crate::kill::gone(pid),
             "grandchild {pid} survived the cancel"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Panics where [`CancelOnGrandchild`] cancels.
+    struct PanicOnGrandchild(CancelOnGrandchild);
+
+    impl Control for PanicOnGrandchild {
+        fn cancel_requested(&mut self) -> bool {
+            assert!(!self.0.cancel_requested(), "on purpose");
+            false
+        }
+        fn now(&self) -> String {
+            "t".into()
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_panic_leaves_no_process_and_no_handoff_file_of_a_tty_step_d128() {
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let dir = temp("panic");
+        let mut control = PanicOnGrandchild(CancelOnGrandchild::default());
+        let mut screen = Watcher(control.0.shown.clone());
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s = spec(&sh, &dir, crate::kill::GRANDCHILD);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_pty_step(&s, &mut streams, &mut control, Some(&mut screen));
+        }));
+        let pid = control.0.grandchild.lived(&control.0.shown.borrow());
+        assert!(ran.is_err());
+        assert!(!crate::kill::alive(pid));
+        assert!(!crate::tree_left_behind());
+        assert!(!dir.join("handoff").join("r-pty").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
