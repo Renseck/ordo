@@ -80,7 +80,7 @@ Crates (workspace, one binary `ordo`):
 | `ordo-engine` | the run state machine; events in, actions out; no I/O | model, gate |
 | `ordo-operator` | the operator flows (P2, D100): take, approval documents, input form, choices commands, blackout waits, waivers, approve steps, finally offers, crash recovery and recovery offers, executor checks, release, dismiss, prune, cancel requests; the run supervisor of concurrent runs (D102); every human gate's acceptance rule, behind the typed `Human` interface; output through a sink, never `println!` | model, config, store, exec, gate, engine |
 | `ordo-cli` | clap commands, the line-mode `Human` (the `Term` prompts), rendering, exit codes, the `claude` subcommands, `ordo console` (it starts `ordo-tui`) | all |
-| `ordo-tui` | the console (P2): screens, drawing and keys over the supervisor of `ordo-operator` | operator, store, model, engine |
+| `ordo-tui` | the console (P2): screens, drawing and keys over the supervisor of `ordo-operator` | operator, store, exec (untrusted text, D110), model |
 
 The hardened git module lives in `ordo-exec` (it spawns processes); `ordo-config` calls it through a trait.
 
@@ -1965,9 +1965,12 @@ ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state R
 - Header (one line): project, definitions source (ref and commit, or `worktree`), state-dir mode (`RW` or `RO`),
   counters. `ORDO_STATE_DIR`, when set, is shown in the header in the alarm colour and with its word. Below 140
   columns the path goes first, then the counters' words; glyphs and numbers stay.
-- Prompt line (one line): the one active question (D102). It names its run. Switching to another question clears
+- Prompt line: the one active question (D102). It takes one line, and more when the question, or what it needs the
+  human to know, does not fit: a gate's words are never cut, the body gets smaller. It names its run. Switching to another question clears
   what was typed. Nothing typed there is logged, kept in a history or written anywhere (hard rule 7); a note becomes
   part of the record only when it is accepted.
+- Footer: as many lines as the focused pane's keys need; no key is left out.
+- A line that does not fit in a text pane goes on in the next row, marked `+` in the pane's gutter.
 - Below 100×30 (D109) the console shows one screen: `terminal too small: <W>×<H>, needs 100×30`, the number of active
   runs and of items that need the human. Keys are discarded, not buffered; a half-typed prompt is cleared. Runs go
   on; passthrough is not affected; a run can be cancelled from another terminal with `ordo cancel`.
