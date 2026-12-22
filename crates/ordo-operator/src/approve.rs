@@ -4,7 +4,9 @@
 //! in-memory approved copy.
 
 use crate::admission::Admission;
-use crate::human::{self, Human, Kind, Line, Note, Sink, Subject, approve_run, ask, operator, yes};
+use crate::human::{
+    self, Human, Kind, Line, Note, Phase, Sink, Subject, approve_run, ask, operator, yes,
+};
 use crate::out::{note, put, say};
 use ordo_exec::visible::field;
 use std::time::Instant;
@@ -78,6 +80,7 @@ pub(crate) fn take<H: Human>(
 ) -> CmdResult {
     // D129: read again now; when that fails the entry stays queued.
     let project = s.read_definitions()?;
+    human.definitions(&project.config);
     let _held = crate::interrupts::hold();
     let bytes = store.take(id).map_err(|_| {
         Fail::new(
@@ -85,6 +88,7 @@ pub(crate) fn take<H: Human>(
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
+    human.phase(Phase::Taken);
     human.follow(id);
     // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -137,6 +141,7 @@ pub(crate) fn start_run<H: Human>(
     human: &mut Attended<H>,
 ) -> CmdResult {
     let project = s.read_definitions()?;
+    human.definitions(&project.config);
     let invalid = |m: String| Fail::new(Exit::Invalid, m);
     let loaded = project
         .defs
@@ -275,6 +280,7 @@ fn start_with(
         choices,
         checks: s.checks,
     };
+    human.phase(Phase::Form);
     let inputs = match form.ask(given, ends.pre.as_mut(), human) {
         Ok(inputs) => inputs,
         Err(FormEnd::Declined) => {
@@ -345,7 +351,10 @@ fn start_with(
             ));
         }
     };
+    human.phase(Phase::Approval);
+    human.view(true);
     pipeline::show(&prepared, project, human);
+    human.view(false);
     if !approve_run(human, &prepared.run_id, &prepared.doc_sha256) {
         let cancel = human.cancel_of(&prepared.run_id);
         let run = ends.decline(prun::created_fields(&prepared), cancel)?;
@@ -576,7 +585,7 @@ fn choose(
                     return Ok(Some(id.clone()));
                 }
             }
-            Line::Interrupt | Line::Eof | Line::Requested => return Ok(None),
+            Line::Interrupt | Line::Eof | Line::Requested | Line::Left => return Ok(None),
         }
     }
 }
@@ -724,7 +733,10 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
             ));
         }
     };
+    human.phase(Phase::Approval);
+    human.view(true);
     show(&prepared, sub, project, human);
+    human.view(false);
     // D34: a failed executor check refuses the run when it is taken, blocks included.
     if prepared.check.state == ordo_model::record::CheckState::Failed {
         let run = refuse(
