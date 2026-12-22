@@ -18,6 +18,7 @@ pub mod prompt;
 mod queue;
 pub mod quiet;
 pub mod read;
+pub mod record;
 mod runs;
 pub mod text;
 pub mod theme;

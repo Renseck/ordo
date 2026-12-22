@@ -6,9 +6,11 @@ use std::sync::Arc;
 use ordo_exec::visible;
 use ordo_model::facts::Observation;
 use ordo_model::record::{RunRecord, StepOutcome, StepRecord};
-use ordo_store::view::{FINALLY_STEP, observe, seen};
+use ordo_store::view::{FINALLY_STEP, observe, seen, show_json};
 use ordo_store::{Event, ProjectStore};
 use serde_json::Value;
+
+pub use ordo_store::view::visible as visible_record;
 
 use crate::exit::Exit;
 use crate::facts::{Stream, output};
@@ -207,4 +209,75 @@ fn steps(record: Option<&RunRecord>, events: &[Event]) -> Vec<StepLine> {
         }
     }
     out
+}
+
+/// A run's record, as its human and as the agent may see it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordRead {
+    /// The run.
+    pub run: String,
+    /// The mismatch warnings, and what could not be read.
+    pub warnings: Vec<String>,
+    /// The note of a run that was declined at an approve step (D29).
+    pub declined: Option<String>,
+    /// Whether output, gate values and infos are withheld from the agent.
+    pub withheld: bool,
+    /// All of it, in the form of `ordo show --json`. A run without a record has the little that
+    /// is printed for it.
+    pub operator: Value,
+    /// What `ordo show --json` prints now, from the same code (D101).
+    pub agent: Value,
+    /// The run that recovers it (D91).
+    pub recovered_by: Option<String>,
+    /// Its journal, a line per event.
+    pub journal: Vec<Event>,
+    /// The record's time and length, and the journal's length.
+    stamp: (Option<(std::time::SystemTime, u64)>, Option<u64>),
+}
+
+/// Reads the record of `run`, unless it is the same as `before`.
+pub fn record(
+    store: &ProjectStore,
+    run: &str,
+    before: Option<&Arc<RecordRead>>,
+) -> Arc<RecordRead> {
+    let journal = std::fs::metadata(store.run_dir(run).join("events.jsonl"));
+    let stamp = (
+        crate::facts::stamp(store, run),
+        journal.ok().map(|m| m.len()),
+    );
+    if let Some(b) = before.filter(|b| b.run == run && b.stamp == stamp && stamp.0.is_some()) {
+        return Arc::clone(b);
+    }
+    let mut out = RecordRead {
+        run: run.to_owned(),
+        withheld: true,
+        stamp,
+        ..RecordRead::default()
+    };
+    match store.events(run) {
+        Ok(events) => out.journal = events,
+        Err(e) => out.warnings.push(format!("events.jsonl: {e}")),
+    }
+    out.recovered_by = ordo_store::view::recovered_by(&out.journal);
+    let mut s = match seen(store, run) {
+        Ok(s) => s,
+        Err(f) => {
+            out.warnings.push(f.message);
+            return Arc::new(out);
+        }
+    };
+    s.rehash(store, run);
+    out.warnings.extend(s.warnings(run));
+    out.withheld = s.withheld();
+    out.declined = ordo_store::view::declined_note(s.record.as_ref());
+    out.agent = show_json(run, &s);
+    out.operator = match &s.record {
+        Some(r) => visible_record(r, false, s.release_mismatch),
+        None => out.agent.clone(),
+    };
+    if let Some(o) = out.operator.as_object_mut() {
+        o.insert("released".into(), Value::Bool(!out.withheld));
+    }
+    Arc::new(out)
 }

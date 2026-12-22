@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Arg, Command};
+use clap::{Arg, ArgAction, Command};
 use ordo_operator::supervisor::Supervisor;
 use ordo_operator::testing::Fixture;
 use ratatui::backend::TestBackend;
@@ -75,8 +75,8 @@ impl Operated {
     }
 
     pub(crate) fn see_in(&mut self, width: u16, height: u16) -> String {
-        let watch = self.c.watching();
-        let seen = Snapshot::read(&self.s, watch.as_ref(), &Snapshot::default());
+        let watching = self.c.watching();
+        let seen = Snapshot::read(&self.s, &watching, &Snapshot::default());
         let (seen, now) = (Arc::new(seen), self.now);
         self.c.update(seen, now);
         draw(width, height, |f| self.c.draw(f, now))
@@ -157,10 +157,17 @@ impl Operated {
 }
 
 pub(crate) fn setup() -> Setup {
+    let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
     let root = Command::new("ordo")
         .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))
-        .subcommand(Command::new("status").arg(Arg::new("id")));
+        .subcommand(Command::new("status").arg(Arg::new("id")))
+        .subcommand(
+            Command::new("show")
+                .arg(Arg::new("id"))
+                .arg(flag("json"))
+                .arg(flag("output")),
+        );
     Setup {
         root,
         theme: plain(),

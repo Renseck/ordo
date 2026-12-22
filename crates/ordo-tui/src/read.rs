@@ -11,10 +11,19 @@ use ordo_model::record::RunState;
 use ordo_operator::facts::{self, QueueEntry, RunList};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
-use ordo_operator::watched::{Watch, Watched, watched};
+use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
 
 /// How long a reading may be old before the next one starts.
 const EVERY: Duration = Duration::from_millis(500);
+
+/// What the human looks at, and has to be read for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watching {
+    /// A run, and the output of one of its steps.
+    pub output: Option<Watch>,
+    /// The run whose record is open.
+    pub record: Option<String>,
+}
 
 /// One reading.
 #[derive(Debug)]
@@ -27,6 +36,8 @@ pub struct Snapshot {
     pub runs: RunList,
     /// The run the human watches.
     pub watched: Option<Arc<Watched>>,
+    /// The record that is open.
+    pub record: Option<Arc<RecordRead>>,
 }
 
 impl Default for Snapshot {
@@ -36,21 +47,23 @@ impl Default for Snapshot {
             queue: Ok(Vec::new()),
             runs: RunList::default(),
             watched: None,
+            record: None,
         }
     }
 }
 
 impl Snapshot {
-    /// Reads now, `watch` too; `before` is the last reading, whose files that never change are
+    /// Reads now, and what `watching` names; `before` is the last reading, whose files that never change are
     /// kept.
-    pub fn read(supervisor: &Supervisor, watch: Option<&Watch>, before: &Snapshot) -> Snapshot {
+    pub fn read(supervisor: &Supervisor, watching: &Watching, before: &Snapshot) -> Snapshot {
         let store = supervisor.session().store();
         let known = before.queue.as_deref().unwrap_or_default();
         Snapshot {
             status: Some(facts::overview(supervisor.session())),
             queue: facts::queue(store, known),
             runs: facts::run_list(store, &before.runs),
-            watched: watch.map(|w| watched(store, w, before.watched.as_ref())),
+            watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
+            record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
         }
     }
 
@@ -136,7 +149,7 @@ struct Shared {
 #[derive(Default)]
 struct At {
     seen: Arc<Snapshot>,
-    watch: Option<Watch>,
+    watching: Watching,
     /// The human watches something else: it is read at once.
     now: bool,
     stop: bool,
@@ -164,12 +177,12 @@ impl Reader {
             loop {
                 let began = Instant::now();
                 supervisor.sweep();
-                let (watch, before) = {
+                let (watching, before) = {
                     let mut at = theirs.at();
                     at.now = false;
-                    (at.watch.clone(), Arc::clone(&at.seen))
+                    (at.watching.clone(), Arc::clone(&at.seen))
                 };
-                let seen = Snapshot::read(&supervisor, watch.as_ref(), &before);
+                let seen = Snapshot::read(&supervisor, &watching, &before);
                 // A state dir that takes long to read is read less often.
                 let pause = EVERY.max(began.elapsed() * 3);
                 let mut at = theirs.at();
@@ -193,13 +206,13 @@ impl Reader {
         Arc::clone(&self.shared.at().seen)
     }
 
-    /// What the human watches from now on.
-    pub fn watch(&self, watch: Option<Watch>) {
+    /// What the human looks at from now on.
+    pub fn watch(&self, watching: Watching) {
         let mut at = self.shared.at();
-        if at.watch == watch {
+        if at.watching == watching {
             return;
         }
-        at.watch = watch;
+        at.watching = watching;
         at.now = true;
         self.shared.changed.notify_all();
     }
