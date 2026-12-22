@@ -95,6 +95,11 @@ every executor `check` once (D34, D87), then the recovery offers.
   again.
 - One operator client per project: `approve`, `start` and the console hold `console.lock` for their whole life. A busy
   lock is tried again for at most 250 ms, because a status probe holds it for an instant; then exit 13 (D122).
+- Waiting for a lock (D103): the line `blocked: ...` names the lock and the run that holds it. When no run of this client
+  holds it, it names the run whose journal took it last and never released it, or says that no run is known. A run that
+  could deadlock with running ones waits as `blocked`, reason `lock-order`, naming them, and starts by itself. An
+  error on a lock file (not a busy lock) is shown and ends the run `failed`, reason `lock-failed`, exit 1; at a finally
+  step's own lock only that step fails.
 - Multi choices (D37, D89): the input form takes numbers or values separated by spaces, or `-` for the empty set; the
   value is one canonical set (sorted, no duplicates). `--input name=value` repeats for a multi input. `-` is never a
   choice value.

@@ -3,6 +3,7 @@
 //! executes, and only after the human typed the hash (hard rule 3); the executed text is the
 //! in-memory approved copy.
 
+use crate::admission::Admission;
 use crate::human::{self, Human, Kind, Line, Note, Sink, Subject, approve_run, ask, operator, yes};
 use crate::out::{note, put, say};
 use ordo_exec::visible::field;
@@ -41,6 +42,7 @@ struct Session<H> {
     store: ProjectStore,
     _console: ConsoleLock,
     outer: Result<(), String>,
+    table: Admission,
     human: Attended<H>,
     checks: Checks,
 }
@@ -79,13 +81,15 @@ fn session<H: Human>(
     let mut human = Attended::new(human(), store.clone());
     // D34: every executor with a check, once per operator-client start.
     let mut checks = Checks::at_start(&project, &store, &mut human);
+    let table = Admission::default();
     // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
-    crate::rrun::offer_all(&project, &store, &mut human, &mut checks)?;
+    crate::rrun::offer_all(&project, &store, &table, &mut human, &mut checks)?;
     Ok(Session {
         project,
         store,
         _console: console,
         outer,
+        table,
         human,
         checks,
     })
@@ -183,6 +187,7 @@ struct Op<'a> {
     project: &'a Project,
     store: &'a ProjectStore,
     outer: &'a Result<(), String>,
+    table: &'a Admission,
     human: &'a mut dyn Human,
     checks: &'a mut Checks,
 }
@@ -193,6 +198,7 @@ impl<H: Human> Session<H> {
             project: &self.project,
             store: &self.store,
             outer: &self.outer,
+            table: &self.table,
             human: &mut self.human,
             checks: &mut self.checks,
         }
@@ -361,7 +367,7 @@ fn start_with(
         say!(human, "declined: {run}");
         return Ok(Exit::Rejected);
     }
-    prun::execute(project, store, &prepared, human)
+    prun::execute(project, store, &prepared, s.table, human)
 }
 
 /// The input form (D35): asks for each input not given, in name order, until the value is
@@ -767,7 +773,7 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
         say!(human, "declined: {run}");
         return Ok(Exit::Rejected);
     }
-    execute(project, store, sub, prepared, human)
+    execute(project, store, sub, prepared, s.table, human)
 }
 
 /// Why a block cannot run without the operator client's own job (D27): a tty block needs it,

@@ -3,6 +3,7 @@
 //! document. The stored document is history; the human's new approval of the recovery
 //! document is the authority (hard rule 3).
 
+use crate::admission::Admission;
 use crate::human::{Human, approve_run};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,6 +239,9 @@ pub fn prepare(
         stages: Vec::new(),
         finally,
     };
+    // Without its locks a recovery run could run next to whoever holds them now.
+    let run_locks = serde_json::from_value(doc["locks"].clone())
+        .map_err(|_| "the stored pipeline locks do not parse".to_owned())?;
     let commit = doc["definitions"]["commit"].as_str().map(str::to_owned);
     let mut p = PPrepared {
         pipeline,
@@ -246,7 +250,7 @@ pub fn prepare(
         title,
         inputs,
         fixed: BTreeSet::new(),
-        run_locks: serde_json::from_value(doc["locks"].clone()).unwrap_or_default(),
+        run_locks,
         main: 0,
         steps,
         executors,
@@ -342,6 +346,7 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 pub fn offer_all(
     project: &Project,
     store: &ProjectStore,
+    table: &Admission,
     human: &mut dyn Human,
     checks: &mut Checks,
 ) -> Result<(), Fail> {
@@ -357,7 +362,7 @@ pub fn offer_all(
         // `recovered-by` is journaled only once the human has answered: by the recovery run
         // after its approval is stored, or below after a decline. A client that dies during
         // the offer leaves the run to be offered again.
-        let result = approve_and_run(project, store, &p, human);
+        let result = approve_and_run(project, store, &p, table, human);
         if let Err(f) = result {
             note!(human, "ordo: recovery {}: {}", p.run_id, f.message);
         }
@@ -369,12 +374,13 @@ fn approve_and_run(
     project: &Project,
     store: &ProjectStore,
     p: &PPrepared,
+    table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
     crate::pipeline::show(p, project, human);
     if approve_run(human, &p.run_id, &p.doc_sha256) {
         ordo_exec::ignore_interrupts(true);
-        let result = crate::prun::execute(project, store, p, human);
+        let result = crate::prun::execute(project, store, p, table, human);
         ordo_exec::ignore_interrupts(false);
         return result;
     }

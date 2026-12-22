@@ -35,7 +35,7 @@ release: required before the agent reads output
 ------------------------------------------------------------------------
 document sha256: <sha256>
 approve: type the first 8 hex digits of the document sha256, or n to decline: <short>
-blocked: lock host:a is held by another run; waiting (Ctrl-C to cancel)
+blocked: lock host:a is held, by no run ordo knows of; waiting (Ctrl-C to cancel)
 cancel the run? [y/N] y
 r-<id1>: cancelled (cancelled)
 the agent sees output after `ordo release r-<id1>`

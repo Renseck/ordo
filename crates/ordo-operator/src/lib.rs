@@ -4,6 +4,7 @@
 //! (line mode, the console) supplies text and keys through [`human::Human`]; what an answer
 //! means is decided here, once.
 
+pub mod admission;
 pub mod approve;
 mod artifacts;
 mod blackout;

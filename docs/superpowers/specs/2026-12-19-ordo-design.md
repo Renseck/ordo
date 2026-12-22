@@ -1228,6 +1228,9 @@ Locks in detail (D48):
   released after the step.
 - In P1 one operator client runs one run at a time per project (`console.lock`), so lock contention comes only from
   another holder of the lock file; the `blocked` path is tested through the engine and a test that holds a lock.
+- An I/O error on a lock file, at the first try or while waiting, is not a busy lock and not a cancel: it is shown and
+  journaled (`lock-failed`), and the run ends `failed`, reason `lock-failed`, exit 1. At a main step's own locks the
+  finally steps follow; at a finally step's, that step fails with this reason and the later ones go on.
 - Deadlock between concurrent runs (P2): closed by the lock-order admission below (D103, closes O15).
 
 Order inside a step (D103; engine at `crates/ordo-engine/src/run.rs`). For a run step, main or finally:
@@ -1480,7 +1483,8 @@ after a crash none exists. Therefore:
   run (`recovered_by`). That name is journaled only after the human's answer (after a decline, or once the approved
   recovery run stored its approval document): a client that dies during the offer leaves the run to be offered
   again, and an interrupted recovery run is recovered in turn, its document carrying the declared names, artifacts,
-  ended steps and vars it recovered. A recovery run takes the pipeline locks and obeys blackout like any run.
+  ended steps and vars it recovered. A recovery run takes the pipeline locks and obeys blackout like any run; stored
+  locks that do not parse refuse the offer, with the reason.
 - Redacted vars (D92): a var journaled with `redacted: true` is not exported; its slot becomes
   `# ORDO_VAR_<STEP>_<NAME>: value redacted in the journal` and the clearing line, warning `var-unassigned`.
 
@@ -1554,7 +1558,8 @@ cannot be read is listed as unreadable, never as clean. Leftovers are retried at
 P1 adds `waiting` (`next`: `approve <step>`, `waiver <step>`, `finally <step>`), `step-approved`, `step-declined`,
 `finally-accepted`, `finally-declined` and `artifact-deleted` (D85, appended also after `ended`). P2 adds
 `cancel-requested` (D107: the request's fields, `applied`, `reason`) and `finally-step` (`n`, `id`, and `main`, how the
-main phase ended), written when the run arrives at a finally step, before that step's locks and checks.
+main phase ended), written when the run arrives at a finally step, before that step's locks and checks; and
+`lock-failed` (`error`).
 
 - `step-ended` is written when each step ends, with its exported vars (each with `redacted` when redaction changed
   it, D92). A failed write is a recorded warning and leaves the step counted as in flight (D91).
