@@ -391,11 +391,15 @@ Rejected:
 - A state field inside the file: a rewrite is not atomic and races with `withdraw`.
 - Re-queueing a `.taken` submission after a crash: it may have run.
 
-## D24 The passthrough cancel key
+## D24 The passthrough cancel key (amended 2026-12-22)
 
 Decision: in passthrough, Ctrl-] (0x1D) is never forwarded. It opens "cancel the run? [y/N]" on the operator's
 terminal; `y` cancels (kill-tree, outcome `cancelled` or `unknown_on_target`), anything else resumes passthrough.
 Ctrl-C keeps going to the program. Spec 9.2 and 13.1; the approve PTY test covers both keys.
+
+VS Code's terminal never delivers Ctrl-] (V37). There is no second key. `docs/cli.md` documents both ways out:
+`ordo cancel <run>` from another terminal, and VS Code's setting `terminal.integrated.allowChords = false`, which is
+(I) until it has been tried.
 
 Rationale: in raw mode the program owns Ctrl-C (an interactive program may need it), so the operator needs another
 way out that no program receives.
@@ -404,6 +408,7 @@ Rejected:
 
 - Ctrl-C asks, as in line mode: takes Ctrl-C away from interactive programs.
 - No cancel key in passthrough (wait for the timeout): the operator cannot stop a hung interactive step.
+- A second key for VS Code: every key taken is one that no program in passthrough can receive.
 
 ## D26 Hand-off file encoding
 
@@ -1890,10 +1895,11 @@ Rejected:
 
 Decision: the console is built in two phases with a generated plan each and one continuous `P2-T<n>` numbering. P2b
 (P2-T13..P2-T33): the library for several runs, the start screen, the input form, 1 Needs you, 2 Queue, 3 Runs, the
-record view, the real terminal, passthrough. P2c (P2-T34..P2-T42): 4 Pipelines, 5 Obligations, 6 Project, 7 Health,
-8 Tools, 9 Settings, the project switch, the rest of the end-to-end tests, the closure. Until P2c is done the console
-is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built keeps its number and its key,
-and names the commands that do its job. (S19)
+record view, the real terminal, passthrough. P2c (P2-T34..P2-T43): 4 Pipelines, 5 Obligations, 6 Project, 7 Health,
+8 Tools, 9 Settings, the project switch, the rest of the end-to-end tests, two gaps of the CLI (P2-T42: `ordo log
+--raw --tail` applies the tail, and the read commands show what they could not read), the closure (P2-T43). Until P2c
+is done the console is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built keeps its
+number and its key, and names the commands that do its job. (S19)
 
 Rationale: the real terminal and passthrough carry the most risk; they are used before six more tabs are built on
 them.
@@ -1928,6 +1934,11 @@ record is written; its locks are released only after the tree is confirmed dead.
 `internal-error`, exit 4. A pipeline run gets a recovery offer, in the same console too, under D127. When the tree
 cannot be confirmed dead, or `ended` cannot be written, nothing more is deleted or claimed, the console keeps showing
 the run, and the next start repairs it. The crash recovery of all runs never runs while a run is active. (S11.6)
+
+Confirmed dead means, after the kill: on Windows every process of the run's job has exited (a handle to each is held;
+the job's own count reaches 0 about a millisecond earlier) and the job counts none; on Linux the process group has only
+zombies left, by `/proc`. This is waited for at most one second. Another Unix cannot tell, so no run whose step was
+killed is repaired there. Locks that a failure drops stay held when the tree is not confirmed dead.
 
 Rationale: such a run had no `ended` event until the next start. In a console that stays open for days `wait` would
 never return, because `console.lock` is held.
@@ -2061,3 +2072,48 @@ Rationale: `console.lock` allows one operator client, so an entry it did not tak
 Rejected:
 
 - A mark on disk: a leftover would carry it too.
+
+## D138 A torn last journal line is cut off before the next append
+
+Decision: an append to `events.jsonl` first cuts off a last line without its newline. Every append holds the run's
+lock file `events.lock` from its look at the last line to its own newline. Two processes can append to one journal: the
+operator client, which holds `console.lock`, and `ordo release`, which does not. With the lock a line without a newline
+is never one that is still being written, so the cut never hits another process's line. Where the file system has no
+locks nothing is cut, and a torn line refuses the append. (S12.1)
+
+Rationale: a reader skips a torn last line, but an append went straight behind it. The two became one complete line
+that does not parse, and the whole journal was unreadable from then on. Crash recovery and the repair of one run (D128)
+both append after a write that may have failed.
+
+Rejected:
+
+- A newline before the new event: it leaves a complete line that does not parse.
+- Skipping any line that does not parse: a damaged journal would read as a whole one.
+
+## D139 Why a step did not run is redacted where the runner returns
+
+Decision: the message of a failed hand-off or spawn goes through the run's redaction rules once, in the step runners,
+so the record, the parser error, the choices record and the screen get the same text. The same holds for a step that
+was never handed to a runner, and for an executor check's `check_detail`; a check whose rules do not compile does not
+run. The error of a PTY spawn keeps the program and the operating system's error; the command line that portable-pty
+adds on Windows is dropped. This holds in line mode too. (S9.4)
+
+Rationale: the record held the text as it came, `ordo show` gives it to the agent before a release, and the arguments
+of an executor may hold a value that no rule names.
+
+Rejected:
+
+- Redacting it in each caller: the next caller forgets it.
+
+## D140 A taken entry whose run exists
+
+Decision: crash recovery tells two leftovers of a take apart. Without a run: `taken by an operator client that died
+before creating its run; resubmit it`; the entry stays `.taken`. With a run that was never approved: `its run <run> was
+interrupted before the approval; resubmit it`; with one that was: `its run is <run>`. In both cases the entry is
+removed, because the run stands for it. A queue that cannot be listed is an error, never "no leftovers". (S11.6)
+
+Rationale: the first text was printed for all of them, so it told the operator that a run did not exist which did.
+
+Rejected:
+
+- Removing the entry without a line: the submitter still has to submit it again.

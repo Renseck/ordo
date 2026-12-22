@@ -12,7 +12,7 @@ use std::time::Instant;
 use ordo_config::check::{BlockError, check_block};
 use ordo_exec::process::sha256_hex;
 use ordo_model::ProjectConfig;
-use ordo_model::record::{PolicyOutcome, RunState};
+use ordo_model::record::{PolicyOutcome, RunRecord, RunState};
 use ordo_store::ProjectStore;
 use serde_json::{Value, json};
 
@@ -28,6 +28,7 @@ use crate::driver::{
 };
 use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
+use crate::failure::OnFailure;
 use crate::pipeline::{self, Origin};
 use crate::prun;
 use crate::requests::{Attended, Cancelled, REQUESTED};
@@ -41,7 +42,7 @@ fn session<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> Result<(Session, Attended<H>), Fail> {
-    let s = Session::open(flag, out)?;
+    let s = Session::open(flag, OnFailure::End, out)?;
     for line in s.recover()? {
         note!(out, "ordo: {line}");
     }
@@ -65,24 +66,34 @@ pub fn approve<H: Human>(
     let Some(id) = choose(&s.store, sub, &mut human)? else {
         return Ok(Exit::Ok);
     };
+    s.flow(&mut human, |store, human| take(&s, store, &id, human))
+}
+
+/// Takes the queued entry `id` and runs it to its end, as `ordo approve <id>` does.
+pub(crate) fn take<H: Human>(
+    s: &Session,
+    store: &ProjectStore,
+    id: &str,
+    human: &mut Attended<H>,
+) -> CmdResult {
     // D129: read again now; when that fails the entry stays queued.
     let project = s.read_definitions()?;
     let _held = crate::interrupts::hold();
-    let bytes = s.store.take(&id).map_err(|_| {
+    let bytes = store.take(id).map_err(|_| {
         Fail::new(
             Exit::NotFound,
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
-    human.follow(&id);
+    human.follow(id);
     // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let created = json!({ "submission": id, "submission_sha256": sha256_hex(&bytes) });
         let config = &project.config;
         let run = refuse(
-            &s.store,
+            store,
             config,
-            Some(&id),
+            Some(id),
             created,
             RunState::Rejected,
             runs::INVALID,
@@ -96,9 +107,9 @@ pub fn approve<H: Human>(
         ));
     };
     if ordo_config::submission_kind(text).as_deref() == Some("start") {
-        take_start(&mut s.op(&project, &mut human), &id, &bytes)
+        take_start(&mut s.op(&project, store, human), id, &bytes)
     } else {
-        take_and_run(&mut s.op(&project, &mut human), &id, &bytes)
+        take_and_run(&mut s.op(&project, store, human), id, &bytes)
     }
 }
 
@@ -112,6 +123,19 @@ pub fn start<H: Human>(
     human: impl FnOnce() -> H,
 ) -> CmdResult {
     let (s, mut human) = session(flag, out, human)?;
+    s.flow(&mut human, |store, human| {
+        start_run(&s, store, id, pairs, human)
+    })
+}
+
+/// Starts pipeline `id` with the inputs `pairs` and runs it to its end.
+pub(crate) fn start_run<H: Human>(
+    s: &Session,
+    store: &ProjectStore,
+    id: &str,
+    pairs: &[String],
+    human: &mut Attended<H>,
+) -> CmdResult {
     let project = s.read_definitions()?;
     let invalid = |m: String| Fail::new(Exit::Invalid, m);
     let loaded = project
@@ -128,7 +152,7 @@ pub fn start<H: Human>(
         check_given(&loaded.pipeline, &given, &choices).map_err(|e| invalid(e.join("; ")))?;
     let _held = crate::interrupts::hold();
     start_with(
-        &mut s.op(&project, &mut human),
+        &mut s.op(&project, store, human),
         id,
         given,
         &pending,
@@ -149,10 +173,15 @@ struct Op<'a> {
 }
 
 impl Session {
-    fn op<'a>(&'a self, project: &'a Project, human: &'a mut dyn Human) -> Op<'a> {
+    fn op<'a>(
+        &'a self,
+        project: &'a Project,
+        store: &'a ProjectStore,
+        human: &'a mut dyn Human,
+    ) -> Op<'a> {
         Op {
             project,
-            store: &self.store,
+            store,
             outer: &self.outer,
             table: &self.table,
             human,
@@ -675,7 +704,26 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
             format!("{sub} ({run}): {}: {message}", runs::NO_OUTER_JOB),
         ));
     }
-    let prepared = prepare(project, store, block, bytes, s.checks)?;
+    // D134: a block that cannot be prepared ends rejected, as a pipeline does.
+    let prepared = match prepare(project, store, block, bytes, s.checks) {
+        Ok(p) => p,
+        Err(fail) => {
+            let r = pipeline::Refused::from(fail);
+            let created = json!({ "submission": sub, "kind": "block", "submission_sha256": sha256_hex(bytes) });
+            let run = refuse(
+                store,
+                config,
+                Some(sub),
+                created,
+                RunState::Rejected,
+                &r.reason,
+            )?;
+            return Err(Fail::new(
+                r.exit,
+                format!("{sub} ({run}): {}: {}", r.reason, r.message),
+            ));
+        }
+    };
     show(&prepared, sub, project, human);
     // D34: a failed executor check refuses the run when it is taken, blocks included.
     if prepared.check.state == ordo_model::record::CheckState::Failed {
@@ -866,14 +914,26 @@ pub fn release<H: Human>(
 ) -> CmdResult {
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, true, out)?;
-    let store = state.store;
-    let mut record = store
+    let Some(record) = show_release(&state.store, run, out)? else {
+        return Ok(Exit::Ok);
+    };
+    ask_release(&state.store, record, &mut human())
+}
+
+/// Shows what a release of `run` would give the agent; `None` when it is released already. An
+/// output that no longer matches its hash refuses the release (D54).
+pub(crate) fn show_release(
+    store: &ProjectStore,
+    run: &str,
+    out: &mut dyn Sink,
+) -> Result<Option<RunRecord>, Fail> {
+    let record = store
         .read_record(run)
         .map_err(internal("record"))?
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("{run} has no record yet")))?;
     if record.release.is_some() {
         say!(out, "{run} is already released");
-        return Ok(Exit::Ok);
+        return Ok(None);
     }
     let bad = runs::raw_mismatches(&record, &store.run_dir(run));
     if !bad.is_empty() {
@@ -894,9 +954,18 @@ pub fn release<H: Human>(
     for s in record.steps.iter().chain(&record.finally) {
         print_gates(s, out);
     }
-    let mut human = human();
+    Ok(Some(record))
+}
+
+/// Releases the record that was shown, after a yes.
+pub(crate) fn ask_release(
+    store: &ProjectStore,
+    mut record: RunRecord,
+    human: &mut dyn Human,
+) -> CmdResult {
+    let run = &record.run.clone();
     if !yes(
-        &mut human,
+        human,
         &Subject::run(run),
         "release the full record (output, gate values, infos) to the agent? [y/N] ",
     ) {
@@ -933,12 +1002,24 @@ pub fn dismiss<H: Human>(
 ) -> CmdResult {
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, true, out)?;
-    let store = state.store;
-    let not_open = || Fail::new(Exit::NotFound, format!("obligation {name} is not open"));
+    show_obligation(&state.store, name, out)?;
+    ask_dismissal(&state.store, name, &mut human())
+}
+
+fn not_open(name: &str) -> Fail {
+    Fail::new(Exit::NotFound, format!("obligation {name} is not open"))
+}
+
+/// Shows the open obligation `name`; not open: exit 12.
+pub(crate) fn show_obligation(
+    store: &ProjectStore,
+    name: &str,
+    out: &mut dyn Sink,
+) -> Result<(), Fail> {
     let open = store
         .obligation(name)
         .map_err(internal("obligation"))?
-        .ok_or_else(not_open)?;
+        .ok_or_else(|| not_open(name))?;
     say!(
         out,
         "obligation {name}: opened by run {} step {} at {}",
@@ -946,9 +1027,13 @@ pub fn dismiss<H: Human>(
         open["step"].as_str().unwrap_or(""),
         open["opened_at"].as_str().unwrap_or("")
     );
-    let mut human = human();
+    Ok(())
+}
+
+/// Dismisses it with a note.
+pub(crate) fn ask_dismissal(store: &ProjectStore, name: &str, human: &mut dyn Human) -> CmdResult {
     let prompt = "dismissal note (empty: dismiss nothing): ";
-    let note = match human::note(&mut human, &Subject::none(), prompt) {
+    let note = match human::note(human, &Subject::none(), prompt) {
         Note::Text(n) => n,
         _ => {
             say!(human, "nothing dismissed");
@@ -959,7 +1044,7 @@ pub fn dismiss<H: Human>(
         .dismiss_obligation(name, &operator(), &now(), &note)
         .map_err(internal("obligation"))?;
     if !dismissed {
-        return Err(not_open());
+        return Err(not_open(name));
     }
     say!(human, "dismissed {name}");
     Ok(Exit::Ok)

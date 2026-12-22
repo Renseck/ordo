@@ -1,0 +1,165 @@
+//! What the tests of whole flows share: a project in a temporary directory, and a scripted
+//! client.
+
+use std::path::PathBuf;
+
+use ordo_exec::stream::Stream;
+use ordo_store::ProjectStore;
+use ordo_store::locks::acquire_all;
+
+use crate::failure::OnFailure;
+use crate::human::{Answer, Human, Kind, Line, Question, Sink};
+use crate::session::Session;
+
+const PROJECT: &str = r#"schema = 1
+id = "example"
+name = "Example"
+pipelines = [".ordo/pipelines/*.toml"]
+[executors.sh]
+program = 'SH'
+args = ["{script}"]
+handoff = "file"
+dialect = "sh"
+os = "OS"
+target = "local"
+routed = false
+[executors.sh.file]
+dir = "ROOT/handoff"
+console_dir = "ROOT/handoff"
+ext = ".sh"
+[executors.sh.artifacts]
+root = "ROOT/art"
+console_root = "ROOT/art"
+[resources]
+allowed = ["host:*"]
+[policy.definitions]
+dirty = "refuse"
+[policy.adhoc]
+dirty = "flag"
+[policy.approval]
+max_lines = 40
+[policy.release]
+default = "required"
+"#;
+
+/// A project with a repo and a state dir under a temporary directory, gone when dropped.
+pub(crate) struct Fixture {
+    pub(crate) root: PathBuf,
+}
+
+impl Fixture {
+    /// `None` when there is no sh to run steps with ([`ordo_exec::shells::for_test`]).
+    pub(crate) fn new(tag: &str) -> Option<Fixture> {
+        let sh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Sh)?;
+        let root = std::env::temp_dir().join(format!("ordo-flow-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let f = Fixture { root };
+        std::fs::create_dir_all(f.root.join("art")).unwrap_or_else(|e| panic!("{e}"));
+        let os = if cfg!(windows) { "windows" } else { "linux" };
+        let text = PROJECT
+            .replace("OS", os)
+            .replace("ROOT", &f.slashes(&f.root))
+            .replace("SH", &f.slashes(&sh));
+        f.put("project.toml", &text);
+        Some(f)
+    }
+
+    pub(crate) fn slashes(&self, path: &std::path::Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Writes `text` at `rel` under `.ordo/`.
+    pub(crate) fn put(&self, rel: &str, text: &str) {
+        let path = self.root.join("repo").join(".ordo").join(rel);
+        let dir = path.parent().unwrap_or(&path);
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// Replaces `from`, which must occur, in the project config.
+    pub(crate) fn edit(&self, from: &str, to: &str) {
+        let path = self.root.join("repo").join(".ordo").join("project.toml");
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains(from), "{from}");
+        self.put("project.toml", &text.replacen(from, to, 1));
+    }
+
+    pub(crate) fn store(&self) -> ProjectStore {
+        ProjectStore::new(self.root.join("state"))
+    }
+
+    /// A session of a client that lives on after a failure.
+    pub(crate) fn session(&self) -> Session {
+        let project = crate::ctx::load_project(Some(&self.root.join("repo")))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        Session::start(project, self.store(), OnFailure::Repair)
+            .unwrap_or_else(|f| panic!("{}", f.message))
+    }
+
+    /// Whether `lock` is free now.
+    pub(crate) fn free(&self, lock: &str) -> bool {
+        acquire_all(self.store().dir(), &[lock.to_owned()]).is_ok()
+    }
+
+    /// The names of the events in `run`'s journal.
+    pub(crate) fn events(&self, run: &str) -> Vec<String> {
+        let events = self.store().events(run).unwrap_or_else(|e| panic!("{e}"));
+        events.into_iter().map(|e| e.ev).collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What a scripted client does with a running step's output.
+type Live = Box<dyn FnMut(&str) + Send>;
+
+/// Types the hash of every document, `y` to every yes/no question, and nothing else.
+pub(crate) struct Agrees {
+    pub(crate) shown: String,
+    pub(crate) live: Live,
+}
+
+impl Default for Agrees {
+    fn default() -> Agrees {
+        Agrees {
+            shown: String::new(),
+            live: Box::new(|_| {}),
+        }
+    }
+}
+
+impl Sink for Agrees {
+    fn out(&mut self, text: &str) {
+        self.shown.push_str(text);
+    }
+    fn err(&mut self, text: &str) {
+        self.shown.push_str(text);
+    }
+}
+
+impl Human for Agrees {
+    fn ask(&mut self, q: &Question, _: &mut dyn FnMut() -> bool) -> Answer {
+        let sha = q.subject.sha256.as_deref().unwrap_or_default();
+        q.answer(match q.kind {
+            Kind::RunHash | Kind::StepHash => Line::Text(sha[..8].to_owned()),
+            Kind::YesNo | Kind::Finally => Line::Text("y".into()),
+            _ => Line::Eof,
+        })
+    }
+    fn interrupted(&mut self) -> bool {
+        false
+    }
+    fn live(&mut self, _: Stream, text: &str) {
+        (self.live)(text);
+    }
+    fn enter_passthrough(&mut self) {}
+    fn leave_passthrough(&mut self) {}
+    fn write_passthrough(&mut self, _: &[u8]) {}
+    fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
