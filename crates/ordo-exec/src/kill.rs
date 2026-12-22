@@ -7,15 +7,18 @@
 //! client can ask whether to cancel; [`Adopted`] puts a process spawned elsewhere (the PTY
 //! child portable-pty starts) in a tree; on Windows [`Tree::spawn`] starts the process suspended
 //! and resumes it only once it is in its job, and [`contain_self`] puts the operator client in
-//! an outer job (V29); the module test spawns sh instead of git (hard rule 6);
-//! references to planrun's decisions keep their planrun numbers. A fix needed here and in planrun triggers a shared crate (D2).
+//! an outer job (V29); [`outer_job`] and `Adopted::job_handle` lend their job handles to
+//! `crate::descendants` (D125, D131); the module test spawns sh instead of git (hard rule 6);
+//! references to planrun's decisions keep their planrun numbers. A fix needed here and in
+//! planrun triggers a shared crate (D2).
 //!
-//! Every `unsafe` call of ordo lives in this module (D20): the job object, the handle wait, the
-//! thread snapshot that resumes a suspended child and the console control handler on Windows; `setsid`, `prctl`, `getppid`, `waitid`, `kill`,
-//! `signal` and `raise` on Unix, each declared by hand. The rest of the crate sees safe
-//! operations: [`Tree::spawn`], [`Tree::exited`], [`Tree::kill`], [`Tree::wait`], [`Adopted`],
-//! [`contain_self`], [`install_interrupts`], [`ignore_interrupts`], [`take_interrupt`] and
-//! [`end_now`].
+//! `unsafe` calls live in this module and, for the early descendants of a Windows PTY step, in
+//! `crate::descendants` (D20, D131). Here: the job object, the handle wait, the thread snapshot
+//! that resumes a suspended child and the console control handler on Windows; `setsid`,
+//! `prctl`, `getppid`, `waitid`, `kill`, `signal` and `raise` on Unix, each declared by hand.
+//! The rest of the crate sees safe operations: [`Tree::spawn`], [`Tree::exited`],
+//! [`Tree::kill`], [`Tree::wait`], [`Adopted`], [`contain_self`], [`install_interrupts`],
+//! [`ignore_interrupts`], [`take_interrupt`] and [`end_now`].
 
 #![allow(unsafe_code)]
 
@@ -226,6 +229,12 @@ impl Adopted {
         killed
     }
 
+    /// The tree's job, for [`crate::descendants`] (D131): live as long as the tree.
+    #[cfg(windows)]
+    pub(crate) fn job_handle(&self) -> std::os::windows::io::RawHandle {
+        self.job.handle()
+    }
+
     /// Called right before the caller reaps the process: the group id may be reused after
     /// that, so it leaves the interrupt handler's list and [`Adopted::kill`] stops.
     pub(crate) fn release(&mut self) {
@@ -260,13 +269,20 @@ pub(crate) fn detach(command: &mut Command) {
 /// Puts this process (the operator client) in a job of its own with `KILL_ON_JOB_CLOSE`, kept
 /// open until the process ends (V29, spec 9.1). Its children start in that job, the PTY child
 /// too, which portable-pty creates with flags ordo cannot change: a grandchild the PTY child
-/// starts before [`Adopted::adopt`] escapes a per-run cancel, but not this job, which kills it
-/// when the operator client ends. Nothing to do on Unix, where the PTY child leads its own
-/// process group from its first instruction. Calling it twice is harmless.
+/// starts before [`Adopted::adopt`] is in this job only, until `crate::descendants` puts it in
+/// its run's job; one it cannot find is killed when the operator client ends (D125). Nothing to
+/// do on Unix, where the PTY child leads its own process group from its first instruction.
+/// Calling it twice is harmless.
 pub(crate) fn contain_self() -> io::Result<()> {
     #[cfg(windows)]
     windows::contain_self()?;
     Ok(())
+}
+
+/// The job of [`contain_self`], for [`crate::descendants`] (D131): never closed; `None` before.
+#[cfg(windows)]
+pub(crate) fn outer_job() -> Option<std::os::windows::io::RawHandle> {
+    windows::outer_job()
 }
 
 /// Installs planrun's interrupt handling (D73). Unix: SIGINT, SIGTERM and SIGHUP kill every
@@ -451,7 +467,8 @@ mod unix {
 
         /// In the forked child: SIGKILL when the parent dies, and refuse to start when it
         /// already has (the parent then is no longer `parent`). The signal follows the thread
-        /// that spawned the child, so sessions are spawned from planrun's main thread.
+        /// that spawned the child, not the process, so that thread must live until the child is
+        /// reaped: a run's thread spawns and waits for its own steps (D102).
         pub(super) fn die_with_parent(parent: u32) -> io::Result<()> {
             // SAFETY: `prctl(PR_SET_PDEATHSIG, sig)` takes the signal as an unsigned long and
             // changes only the calling process.
@@ -496,7 +513,7 @@ mod unix {
 mod windows {
     use std::ffi::c_void;
     use std::io;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::process::Child;
     use std::sync::atomic::Ordering;
 
@@ -677,6 +694,11 @@ mod windows {
         Ok(())
     }
 
+    /// See [`super::outer_job`].
+    pub(super) fn outer_job() -> Option<RawHandle> {
+        OUTER.get().map(|job| *job as RawHandle)
+    }
+
     /// Whether the process behind `process` is in the operator client's own job.
     #[cfg(test)]
     pub(super) fn in_outer_job(process: Handle) -> io::Result<bool> {
@@ -728,6 +750,11 @@ mod windows {
                 ));
             }
             Ok(job)
+        }
+
+        /// The handle, live as long as the job.
+        pub(super) fn handle(&self) -> RawHandle {
+            self.0.cast()
         }
 
         /// The job's limit flags, as Windows reports them.

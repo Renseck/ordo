@@ -3,6 +3,8 @@
 //! sections 6.3, 8, 9).
 
 pub mod artifacts;
+#[cfg(windows)]
+mod descendants;
 pub mod dirty;
 pub mod env;
 pub mod fixed;
