@@ -2135,7 +2135,8 @@ Rejected:
 ## D141 Input counts again after a quiet moment
 
 Decision: when the prompt line gets another question, and after every answer, the console drops input until none came for
-100 ms. The time is counted from the last input that was dropped, so a paste is dropped to its end however long it is.
+100 ms. The time is counted from the moment the question is on the screen and from the last input that was dropped, so
+what was typed while the screen was drawn is dropped, and a paste to its end however long it is.
 (S17.4)
 
 Rationale: a paste arrives as single keys (V37) and can still be under way when the queue is empty for an instant.
@@ -2158,3 +2159,25 @@ place to be read again.
 Rejected:
 
 - Keeping the start screen as a tab: what happens later would have no place there.
+
+## D143 A signal gives the terminal back
+
+Decision: on Unix the signal handler in `kill.rs` writes the console's way out of its screen (`ESC[?2004l ESC[?1049l
+ESC[0m ESC[?25h`) and puts back the terminal's settings, after it killed every step's tree and before the process ends
+by the signal. The settings are the ones read before the console made the terminal raw. Errors are ignored: after a
+SIGHUP the terminal is gone (V39). On Windows nothing is written: closing the window, a logoff and Ctrl-Break end the
+process, the jobs kill the trees, and the terminal goes with it or needs no reset. (S11.5, S17)
+
+A panic of the console itself, and a terminal that cannot be written, end ordo the same way with exit 70: the terminal
+is given back, the trees are killed, and the next start recovers the runs. What a panic says is kept while the console
+has the screen: the messages of the console name its place, and it is printed in full once the terminal is back.
+
+Rationale: a shell in raw mode on the alternate screen is unusable, and the handler is the only code that runs after a
+signal. It needs `tcgetattr`, `tcsetattr` and `write`, all async-signal-safe, declared by hand as the rest of the
+module's calls are. This is a change to ordo's copy of `kill.rs` only.
+
+Rejected:
+
+- A handler in a module of its own: two handlers for one signal, and the order (trees first) would be lost.
+- `disable_raw_mode` in the handler: it takes a lock, which a signal handler may not.
+- Panic text on the console's screen: it can hold a value that no redaction saw.

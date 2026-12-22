@@ -134,6 +134,8 @@ pub struct Console {
     says: Vec<String>,
     /// The screen is too small to show what a key would do (D109).
     small: bool,
+    /// The last drawing was the first of a question.
+    fresh: bool,
     end: Option<CmdResult>,
 }
 
@@ -159,6 +161,7 @@ impl Console {
             asked: Vec::new(),
             says: Vec::new(),
             small: false,
+            fresh: false,
             end: None,
         }
     }
@@ -176,6 +179,12 @@ impl Console {
             output: open.then(|| self.runs.watch()).flatten(),
             record: None,
         }
+    }
+
+    /// Whether the start sequence is over: only then may the state dir be read again and again.
+    pub fn started(&self) -> bool {
+        let start = self.start.as_ref();
+        start.is_none_or(|s| s.ended().is_some())
     }
 
     /// How it ended, once it did.
@@ -457,6 +466,10 @@ impl Console {
             Went::To { at, args, .. } if at.area == Area::Record => {
                 self.palette = None;
                 self.open_record(at.pane, args.as_ref());
+            }
+            Went::To { at, .. } if at.area == Area::Console => {
+                self.palette = None;
+                self.say("this is the console");
             }
             Went::To { at, args, .. } => {
                 self.palette = None;
@@ -846,12 +859,19 @@ impl Console {
     }
 
     /// Draws all of it.
-    pub fn draw(&mut self, f: &mut Frame, now: Instant) {
+    pub fn draw(&mut self, f: &mut Frame) {
         self.paint(f);
         if !self.small {
-            // Only what was typed after its question was on the screen answers it.
-            let quiet = &mut self.quiet;
-            self.typed.drawn(|| quiet.start(now));
+            let fresh = &mut self.fresh;
+            self.typed.drawn(|| *fresh = true);
+        }
+    }
+
+    /// The last drawing is on the screen since `now`. Only what is typed after its question was
+    /// there answers it.
+    pub fn shown(&mut self, now: Instant) {
+        if std::mem::take(&mut self.fresh) {
+            self.quiet.start(now);
         }
     }
 

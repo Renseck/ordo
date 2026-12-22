@@ -224,6 +224,12 @@ enum Command {
     /// Offer runs past [retention] for deletion; runs named by an open obligation are kept.
     #[command(after_help = "Agent: interactive")]
     Prune,
+    /// The operator client as a full-screen console: the queue, approvals, runs and records.
+    ///
+    /// It is not complete yet (P2b): a tab that is still to come names the commands that do its
+    /// job. It needs a terminal of 100x30 or more.
+    #[command(after_help = "Agent: interactive")]
+    Console,
     /// Dismiss an open obligation with a note.
     #[command(after_help = "Agent: interactive")]
     Dismiss {
@@ -280,6 +286,7 @@ fn main() -> ExitCode {
         Command::Cancel { id, timeout } => line::cancel(project, &id, timeout.as_deref()),
         Command::Prune => line::prune(project),
         Command::Dismiss { name } => line::dismiss(project, &name),
+        Command::Console => line::console(project),
     };
     match result {
         Ok(exit) => exit.into(),

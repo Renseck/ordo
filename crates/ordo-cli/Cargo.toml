@@ -20,11 +20,11 @@ ordo-exec.workspace = true
 ordo-model.workspace = true
 ordo-operator.workspace = true
 ordo-store.workspace = true
+ordo-tui.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 ordo-gate.workspace = true
-ordo-tui.workspace = true
 insta.workspace = true
 portable-pty.workspace = true
 regex.workspace = true

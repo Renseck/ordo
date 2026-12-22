@@ -1,4 +1,4 @@
-# ordo command line (P0, P1, P2a)
+# ordo command line (P0, P1, P2a, P2b)
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.
@@ -26,6 +26,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
 | `ordo cancel <id> [--timeout <dur>]` | interactive | asks the operator client that runs `<id>` to cancel it, and waits for the run to end (D107) |
 | `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation are kept |
+| `ordo console` | interactive | the operator client as a full-screen console, see below; exits 0, 10, 11, 13 or 14 |
 | `ordo dismiss <name>` | interactive | dismisses an open obligation after asking for a note (D50, D90) |
 
 `--project <dir>` (every command) names the definitions tree; without it, ordo uses the first `.ordo/project.toml` at
@@ -50,6 +51,26 @@ Text that an agent wrote or a step printed is shown with every control and invis
 (`\x1b`, `\u{202e}`), here and in the text output of every agent command (D110); a line break inside a one-line field
 reads `\n`. The live output of a pipe step passes colour and style sequences only, and the style is reset before a
 prompt and when the step ends. `--json` output and `log --raw` are the stored bytes; a `tty` block's terminal is its own.
+
+## The console
+
+`ordo console` is the operator client as a full-screen program (spec section 17). It does what `ordo approve` does at its
+start (crash recovery, the executor checks, the recovery offers), shows that on a screen of its own, and then stays:
+several runs at once, each approved by the same short hash. Only one operator client runs per project, so `approve` and
+`start` refuse while it is open (exit 13); the agent commands go on, and so do `release`, `dismiss` and `cancel` from
+another terminal.
+
+- It is not complete yet: 1 Needs you, 2 Queue, 3 Runs and the record view work. The tabs 4 to 9 name the commands that
+  do their job until they are built (D126).
+- The keys of the pane that has the focus are in the footer; `?` lists every key; `:` takes the commands of this page
+  (`:show <run>`, `:log <run> --step 2`). `docs/console.md` has the place of every command, field and state.
+- It needs a terminal of at least 100x30. Below that it shows only the counts and takes no key; runs go on.
+- `q` or Ctrl-C closes it, and is refused while a run or an approval is open, naming it. Closing the terminal's window
+  cannot be refused: the steps are killed and the next start offers the recovery.
+- What is typed or pasted before a question is on the screen, or within 100 ms after it, answers nothing (D141).
+- `NO_COLOR` (set and not empty) turns colours off.
+- Exit codes: 0 when the human closes it; 10, 11 and 13 when the project, the policy or the state dir refuses it, before
+  its screen opens; 14 in an agent context, before anything is read; 70 when the console itself fails.
 
 ## Pipelines in line mode
 
