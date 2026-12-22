@@ -122,6 +122,51 @@ fn doctor_reports_the_override_and_changes_nothing() {
 }
 
 #[test]
+fn doctor_reports_executors_and_the_definitions_policy_and_runs_no_check_d121() {
+    let f = Fixture::new("doctor-defs");
+    let mark = f.root.join("checked");
+    let path = mark.to_string_lossy().replace('\\', "/");
+    f.edit_project(
+        "[executors.box]\n",
+        &format!(
+            "[executors.probe]\nos = \"{}\"\nprogram = \"no-such-program\"\nargs = []\nhandoff = \"stdin\"\ndialect = \"sh\"\ntarget = \"local\"\ncheck = [\"sh\", \"-c\", \"echo x > '{path}'\"]\ncheck_timeout = \"10s\"\n\n[executors.box]\n",
+            if cfg!(windows) { "windows" } else { "linux" }
+        ),
+    );
+    let doctor = || json(&f.run(&["doctor", "--json"], ""));
+    let find = |v: &serde_json::Value, name: &str| {
+        let list = v["executors"].as_array().cloned().unwrap_or_default();
+        list.into_iter().find(|e| e["name"] == name)
+    };
+    let v = doctor();
+    assert_eq!(v["definitions"]["source"], "worktree", "{v}");
+    let probe = find(&v, "probe").unwrap_or_default();
+    assert_eq!(probe["program_resolves"], false, "{v}");
+    assert_eq!(probe["check_declared"], true, "{v}");
+    assert_eq!(probe["can_be_verified"], false, "{v}");
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    f.commit_all();
+    let v = doctor();
+    assert_eq!(v["definitions"]["source"], "ref", "{v}");
+    assert_eq!(v["definitions"]["policy"], "passed", "{v}");
+    assert_eq!(v["definitions"]["commit"].as_str().map(str::len), Some(40));
+    let probe = find(&v, "probe").unwrap_or_default();
+    assert_eq!(probe["can_be_verified"], true, "{v}");
+    assert_eq!(
+        find(&v, "sh").unwrap_or_default()["why_not"],
+        "no check declared"
+    );
+    f.edit_project("ref = \"main\"\n", "ref = \"gone\"\n");
+    let v = doctor();
+    assert_eq!(v["definitions"]["policy"], "refused", "{v}");
+    assert!(!common::exists(&mark), "doctor ran a check");
+    assert!(!f.project_state().exists());
+}
+
+#[test]
 fn wait_until_released_exits_with_the_run_s_outcome_once_released() {
     let f = Fixture::new("releasedcode");
     let failing = BLOCK.replace(r#""eq":"7""#, r#""eq":"8""#);
