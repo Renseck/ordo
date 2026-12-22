@@ -44,8 +44,8 @@ pub struct Candidates {
     pub errors: Vec<String>,
 }
 
-/// The interrupted runs to offer: pipeline runs ended `interrupted` by crash recovery, not
-/// offered before.
+/// The interrupted runs to offer: pipeline runs ended `interrupted` by crash recovery or by
+/// the repair of a failed run (D128), not offered before.
 pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
     let mut out = Candidates::default();
     let runs = match store.runs() {
@@ -70,10 +70,10 @@ pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
 
 fn offerable(events: &[Event]) -> bool {
     let pipeline = events.first().and_then(|e| e.str_field("kind")) == Some("pipeline");
-    let crashed =
-        runs::ended(events).and_then(|e| e.str_field("reason")) == Some("operator-client-died");
+    let reason = runs::ended(events).and_then(|e| e.str_field("reason"));
+    let interrupted = matches!(reason, Some(runs::CLIENT_DIED | runs::INTERNAL_ERROR));
     let offered = events.iter().any(|e| e.ev == RECOVERED_BY);
-    pipeline && crashed && !offered
+    pipeline && interrupted && !offered
 }
 
 /// What became of a candidate.
@@ -410,7 +410,7 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 /// Offers every interrupted run's recovery once (spec 11.6): shown, then approved by short hash
 /// and run, or declined (the run ends `rejected`, `declined`). Either way the interrupted run's
 /// journal names the recovery run and it is not offered again.
-pub(crate) fn offer_all(session: &Session, human: &mut dyn Human) {
+pub(crate) fn offer_all<H: Human>(session: &Session, human: &mut H) {
     let candidates = session.candidates();
     for line in &candidates.errors {
         note!(human, "ordo: {line}");
@@ -498,6 +498,8 @@ mod tests {
         let ended = line("ended", json!({ "reason": "operator-client-died" }));
         let created = line("created", json!({ "kind": "pipeline" }));
         write("r-1", &format!("{created}{ended}"));
+        let failed = line("ended", json!({ "reason": "internal-error" }));
+        write("r-4", &format!("{created}{failed}"));
         write("r-2", "{broken\n{}\n");
         write(
             "r-3",
@@ -505,7 +507,7 @@ mod tests {
         );
         let c = candidates(&store);
         let found: Vec<_> = c.found.iter().map(|c| c.run.as_str()).collect();
-        assert_eq!(found, ["r-1"]);
+        assert_eq!(found, ["r-1", "r-4"]);
         assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
         assert!(c.errors[0].starts_with("r-2: no recovery offered: journal unreadable"));
         let runs = dir.join("runs");

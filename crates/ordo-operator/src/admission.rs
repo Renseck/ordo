@@ -10,11 +10,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ordo_store::locks::{HeldLocks, LockError};
+use ordo_store::locks::LockError;
+
+use crate::locks::{Locks, tree_left_behind};
 
 /// What a run needs, rendered when it was prepared (D69).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Claim {
+pub(crate) struct Claim {
     run: String,
     /// P(R): the pipeline locks.
     pipeline: Vec<String>,
@@ -70,7 +72,7 @@ fn cycle(new: &Claim, active: &[Claim]) -> Option<Vec<String>> {
 
 /// What a run that asked to start got.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Start<T> {
+pub(crate) enum Start<T> {
     /// Its pipeline locks.
     Started(T),
     /// This lock is busy.
@@ -93,7 +95,7 @@ struct State<T> {
 
 /// The operator client's table of runs and locks.
 #[derive(Debug)]
-pub struct Admission<T = HeldLocks> {
+pub(crate) struct Admission<T = Locks> {
     state: Mutex<State<T>>,
 }
 
@@ -117,7 +119,8 @@ impl<T> Admission<T> {
     }
 
     /// Puts an approved run at the end of the waiting runs. It leaves when the returned guard
-    /// is dropped, on every path.
+    /// is dropped, on every path but one: a failure that left a process tree behind keeps its
+    /// locks, so the table keeps naming it (D128).
     pub fn enter(&self, claim: Claim) -> Entered<'_, T> {
         let run = claim.run.clone();
         self.state().waiting.push(claim);
@@ -204,14 +207,23 @@ impl<T> Admission<T> {
 }
 
 /// A run in the table.
-pub struct Entered<'a, T> {
+pub(crate) struct Entered<'a, T> {
     table: &'a Admission<T>,
     run: String,
 }
 
+impl<T> Entered<'_, T> {
+    /// The run is over.
+    pub fn leave(self) {
+        self.table.leave(&self.run);
+    }
+}
+
 impl<T> Drop for Entered<'_, T> {
     fn drop(&mut self) {
-        self.table.leave(&self.run);
+        if !tree_left_behind() {
+            self.table.leave(&self.run);
+        }
     }
 }
 

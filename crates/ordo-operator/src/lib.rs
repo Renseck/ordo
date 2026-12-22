@@ -4,7 +4,7 @@
 //! (line mode, the console) supplies text and keys through [`human::Human`]; what an answer
 //! means is decided here, once.
 
-pub mod admission;
+mod admission;
 pub mod approve;
 mod artifacts;
 mod blackout;
@@ -13,8 +13,10 @@ pub mod ctx;
 mod driver;
 mod echeck;
 pub mod facts;
+pub mod failure;
 pub mod human;
 pub mod interrupts;
+mod locks;
 mod out;
 mod passthrough;
 pub mod pipeline;
@@ -25,6 +27,8 @@ pub mod requests;
 pub mod rrun;
 pub mod runs;
 pub mod session;
+#[cfg(test)]
+mod testing;
 mod trees;
 
 pub(crate) use ordo_store::exit;

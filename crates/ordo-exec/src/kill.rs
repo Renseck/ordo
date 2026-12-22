@@ -8,13 +8,15 @@
 //! child portable-pty starts) in a tree; on Windows [`Tree::spawn`] starts the process suspended
 //! and resumes it only once it is in its job, and [`contain_self`] puts the operator client in
 //! an outer job (V29); [`outer_job`] and `Adopted::job_handle` lend their job handles to
-//! `crate::descendants` (D125, D131); the module test spawns sh instead of git (hard rule 6);
+//! `crate::descendants` (D125, D131); dropping a tree confirms that it is dead
+//! ([`tree_left_behind`], D128); the module test spawns sh instead of git (hard rule 6);
 //! references to planrun's decisions keep their planrun numbers. A fix needed here and in
 //! planrun triggers a shared crate (D2).
 //!
 //! `unsafe` calls live in this module and, for the early descendants of a Windows PTY step, in
 //! `crate::descendants` (D20, D131). Here: the job object, the handle wait, the thread snapshot
-//! that resumes a suspended child and the console control handler on Windows; `setsid`,
+//! that resumes a suspended child, the job's process list and count, and the console control handler on
+//! Windows; `setsid`,
 //! `prctl`, `getppid`, `waitid`, `kill`, `signal` and `raise` on Unix, each declared by hand.
 //! The rest of the crate sees safe operations: [`Tree::spawn`], [`Tree::exited`],
 //! [`Tree::kill`], [`Tree::wait`], [`Adopted`], [`contain_self`], [`install_interrupts`],
@@ -183,11 +185,52 @@ impl Tree {
     }
 }
 
+/// Kills the tree and confirms that nothing of it lives ([`tree_left_behind`]). A tree that is
+/// not confirmed dead is not waited for: that could take forever.
 impl Drop for Tree {
     fn drop(&mut self) {
         let _ = self.kill();
-        let _ = self.wait();
+        #[cfg(windows)]
+        let gone = self.job.settle();
+        #[cfg(unix)]
+        let gone = unix::settle(self.child.id());
+        if gone {
+            let _ = self.wait();
+            return;
+        }
+        LEFT_BEHIND.set(true);
+        // Its group stays in the table: the leader is not reaped, so the id is still its own.
+        #[cfg(unix)]
+        std::mem::forget(self.slot.take());
     }
+}
+
+thread_local! {
+    static LEFT_BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long a killed tree may take to be gone.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Asks `gone` until it says yes, says it cannot tell, or [`SETTLE`] is over.
+fn settled(gone: impl Fn() -> io::Result<bool>) -> bool {
+    let deadline = std::time::Instant::now() + SETTLE;
+    loop {
+        match gone() {
+            Ok(true) => return true,
+            Ok(false) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(false) | Err(_) => return false,
+        }
+    }
+}
+
+/// Whether this thread dropped a tree that was not confirmed dead (D128): on Windows its job
+/// still had a process, on Linux its process group still had one that is no zombie; other Unix
+/// systems cannot tell.
+pub(crate) fn tree_left_behind() -> bool {
+    LEFT_BEHIND.get()
 }
 
 /// What a tree around a process another crate spawns needs, taken before that spawn, so that a
@@ -273,6 +316,20 @@ impl Adopted {
         killed
     }
 
+    /// Whether nothing of the killed tree lives, after waiting a moment for it.
+    pub(crate) fn settle(&self) -> bool {
+        #[cfg(windows)]
+        let gone = self.job.settle();
+        #[cfg(unix)]
+        let gone = unix::settle(self.pid);
+        gone
+    }
+
+    /// Whether the caller reaps, or reaped, the process.
+    pub(crate) fn released(&self) -> bool {
+        self.released
+    }
+
     /// The tree's job, for [`crate::descendants`] (D131): live as long as the tree.
     #[cfg(windows)]
     pub(crate) fn job_handle(&self) -> std::os::windows::io::RawHandle {
@@ -288,9 +345,16 @@ impl Adopted {
     }
 }
 
+/// As for [`Tree`]; the caller still reaps the process.
 impl Drop for Adopted {
     fn drop(&mut self) {
         let _ = self.kill();
+        if self.settle() {
+            return;
+        }
+        LEFT_BEHIND.set(true);
+        #[cfg(unix)]
+        std::mem::forget(self.slot.take());
     }
 }
 
@@ -513,6 +577,15 @@ mod unix {
         linux::exited(pid)
     }
 
+    /// Whether the process group `pgid` has only zombies left, after waiting a moment for it.
+    pub(super) fn settle(pgid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        let gone = super::settled(|| linux::group_is_dead(pgid));
+        #[cfg(not(target_os = "linux"))]
+        let gone = super::settled(|| Err(io::Error::other(format!("no way to list {pgid}"))));
+        gone
+    }
+
     #[cfg(target_os = "linux")]
     mod linux {
         use std::io;
@@ -570,8 +643,47 @@ mod unix {
             Ok(info.signo != 0)
         }
 
+        /// Whether no process of group `pgid` lives, from `/proc/<pid>/stat`: the fields after the
+        /// name, which is in parentheses and may hold any character, are the state, the parent
+        /// and the group.
+        pub(super) fn group_is_dead(pgid: u32) -> io::Result<bool> {
+            for entry in std::fs::read_dir("/proc")? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+                    continue;
+                }
+                // A process that ended since the listing has no file, or none that can be read.
+                let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+                    continue;
+                };
+                if lives_in(&String::from_utf8_lossy(&stat), pgid) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+
+        fn lives_in(stat: &str, pgid: u32) -> bool {
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                return false;
+            };
+            let mut fields = rest.split_ascii_whitespace();
+            let (state, group) = (fields.next(), fields.nth(1));
+            let dead = matches!(state, Some("Z" | "X" | "x"));
+            !dead && group.and_then(|g| g.parse().ok()) == Some(pgid)
+        }
+
         #[cfg(test)]
         mod tests {
+            #[test]
+            fn a_stat_line_is_read_after_the_last_parenthesis() {
+                let lives = |stat: &str| super::lives_in(stat, 42);
+                assert!(lives("7 (a) S 1 42) S 1 42 42 0"));
+                assert!(!lives("7 (sh) Z 1 42 42 0"));
+                assert!(!lives("7 (sh) R 42 41 42 0"));
+                assert!(!lives("broken"));
+            }
+
             #[test]
             fn siginfo_is_128_bytes() {
                 assert_eq!(size_of::<super::SigInfo>(), 128);
@@ -587,12 +699,16 @@ mod windows {
     use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::process::Child;
     use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, PoisonError};
 
     use super::IGNORE_INTERRUPT;
 
     type Handle = *mut c_void;
 
+    const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
+    const BASIC_PROCESS_ID_LIST: i32 = 3;
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const ERROR_MORE_DATA: i32 = 234;
     pub(super) const KILL_ON_JOB_CLOSE: u32 = 0x2000;
     const WAIT_OBJECT_0: u32 = 0;
     const WAIT_FAILED: u32 = 0xFFFF_FFFF;
@@ -659,6 +775,35 @@ mod windows {
         peak_job_memory_used: usize,
     }
 
+    /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`, laid out by hand; the size is tested.
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct AccountingInformation {
+        times: [i64; 4],
+        page_faults: u32,
+        total_processes: u32,
+        active_processes: u32,
+        terminated_processes: u32,
+    }
+
+    /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for 1024 ids.
+    #[repr(C)]
+    struct ProcessIds {
+        assigned: u32,
+        listed: u32,
+        ids: [usize; 1024],
+    }
+
+    impl Default for ProcessIds {
+        fn default() -> ProcessIds {
+            ProcessIds {
+                assigned: 0,
+                listed: 0,
+                ids: [0; 1024],
+            }
+        }
+    }
+
     type CtrlHandler = unsafe extern "system" fn(u32) -> i32;
 
     #[link(name = "kernel32")]
@@ -684,7 +829,6 @@ mod windows {
         fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> Handle;
         fn ResumeThread(thread: Handle) -> u32;
         fn GetCurrentProcess() -> Handle;
-        #[cfg(test)]
         fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
     }
 
@@ -776,16 +920,22 @@ mod windows {
         let Some(job) = OUTER.get() else {
             return Ok(false);
         };
+        in_job(process, *job as Handle)
+    }
+
+    /// Whether the process behind the live handle `process` is in `job`, a live job handle.
+    fn in_job(process: Handle, job: Handle) -> io::Result<bool> {
         let mut result = 0i32;
-        // SAFETY: `process` and the job handle are live; `result` is a valid out pointer.
-        if unsafe { IsProcessInJob(process, *job as Handle, &raw mut result) } == 0 {
+        // SAFETY: both handles are live; `result` is a valid out pointer.
+        if unsafe { IsProcessInJob(process, job, &raw mut result) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(result != 0)
     }
 
-    /// A job object that kills its processes when its last handle closes.
-    pub(super) struct Job(Handle);
+    /// A job object that kills its processes when its last handle closes, and the processes it
+    /// was told to kill: the job counts one as gone about a millisecond before it is.
+    pub(super) struct Job(Handle, Mutex<Vec<Process>>);
 
     // SAFETY: a job object handle is a kernel handle; any thread may use or close it.
     unsafe impl Send for Job {}
@@ -798,7 +948,7 @@ mod windows {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            let job = Job(handle);
+            let job = Job(handle, Mutex::default());
             let mut info = ExtendedLimitInformation::default();
             info.basic.limit_flags = KILL_ON_JOB_CLOSE;
             let len = size_of::<ExtendedLimitInformation>() as u32;
@@ -855,6 +1005,73 @@ mod windows {
             Ok(info.basic.limit_flags)
         }
 
+        /// Kills what is left in the job and says whether it is empty, after waiting a moment.
+        pub(super) fn settle(&self) -> bool {
+            let _ = self.terminate();
+            super::settled(|| {
+                let killed = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+                for process in killed.iter() {
+                    if !process.exited()? {
+                        return Ok(false);
+                    }
+                }
+                Ok(self.active()? == 0)
+            })
+        }
+
+        /// The processes of the job that can be opened now, at most as many as [`ProcessIds`]
+        /// holds.
+        pub(super) fn processes(&self) -> io::Result<Vec<Process>> {
+            let mut list = ProcessIds::default();
+            let len = size_of::<ProcessIds>() as u32;
+            // SAFETY: `list` is writable and `len` bytes long, laid out as the class asked for;
+            // the returned length may be null; `self.0` is a live job handle.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    BASIC_PROCESS_ID_LIST,
+                    (&raw mut list).cast(),
+                    len,
+                    std::ptr::null_mut(),
+                )
+            };
+            // With more processes than fit, the list is filled all the same.
+            if ok == 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() != Some(ERROR_MORE_DATA) {
+                    return Err(e);
+                }
+            }
+            let ids = list.ids.iter().take(list.listed as usize);
+            Ok(ids
+                .filter_map(|id| Process::open(u32::try_from(*id).ok()?).ok())
+                // The id may be another process's by now.
+                .filter(|p| in_job(p.0, self.0).unwrap_or(false))
+                .collect())
+        }
+
+        /// How many processes of the job live.
+        pub(super) fn active(&self) -> io::Result<u32> {
+            let mut info = AccountingInformation::default();
+            let mut returned = 0u32;
+            let len = size_of::<AccountingInformation>() as u32;
+            // SAFETY: `info` is writable and `len` bytes long, the size of the class asked for;
+            // `returned` is a valid out pointer; `self.0` is a live job handle.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    BASIC_ACCOUNTING_INFORMATION,
+                    (&raw mut info).cast(),
+                    len,
+                    &raw mut returned,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.active_processes)
+        }
+
         /// Puts `child` in the job. The session is assigned right after its spawn and before
         /// planrun writes its first line; a shell starts no child before it reads a block, so
         /// no descendant can escape between the two.
@@ -878,8 +1095,12 @@ mod windows {
             Ok(())
         }
 
-        /// Kills every process in the job.
+        /// Kills every process in the job, and keeps a handle to each for [`Job::settle`].
         pub(super) fn terminate(&self) -> io::Result<()> {
+            let dying = self.processes().unwrap_or_default();
+            let mut killed = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+            killed.extend(dying);
+            drop(killed);
             // SAFETY: `self.0` is a live job handle.
             if unsafe { TerminateJobObject(self.0, 1) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -972,6 +1193,12 @@ mod windows {
         #[test]
         fn the_thread_entry_has_windows_size() {
             assert_eq!(size_of::<ThreadEntry>(), 28);
+        }
+
+        #[cfg(target_pointer_width = "64")]
+        #[test]
+        fn the_accounting_information_has_windows_size() {
+            assert_eq!(size_of::<AccountingInformation>(), 48);
         }
 
         #[test]
@@ -1117,6 +1344,30 @@ mod tests {
         let _ = tree.wait();
         drop(pipes);
         assert!(inside.unwrap_or_else(|e| panic!("{e}")));
+    }
+
+    /// What the drop relies on: a live tree is not reported as dead, a killed one is.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_live_tree_is_not_confirmed_dead_and_a_dropped_one_is_d128() {
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let mut command = Command::new(sh);
+        command.args(["-c", "read x"]);
+        let (tree, pipes) = Tree::spawn(&mut command, true).unwrap_or_else(|e| panic!("{e}"));
+        let pid = tree.child.id();
+        #[cfg(windows)]
+        {
+            assert!(tree.job.active().unwrap_or_else(|e| panic!("{e}")) > 0);
+            assert!(!tree.job.processes().unwrap_or_default().is_empty());
+        }
+        #[cfg(unix)]
+        assert!(!super::unix::settle(pid));
+        drop(tree);
+        assert!(!super::tree_left_behind());
+        assert!(!super::alive(pid));
+        drop(pipes);
     }
 
     #[test]

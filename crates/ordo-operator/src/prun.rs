@@ -21,7 +21,7 @@ use ordo_model::record::{
 };
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
-use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
+use ordo_store::locks::{LockError, own_locks};
 use ordo_store::obligations::Opened;
 use serde_json::{Value, json};
 
@@ -32,6 +32,7 @@ use crate::driver::{
     step_timeout, unspawned, wait_for_locks,
 };
 use crate::exit::{CmdResult, Exit, Fail};
+use crate::locks::{Locks, tree_left_behind};
 use crate::pipeline::{
     Kind, OUTPUT_CHANGED, Origin, PPrepared, PStep, output_changed, show_step_document,
     step_document, stored_output,
@@ -237,8 +238,8 @@ struct Driver<'a> {
     done: Done,
     approvals: Vec<Approval>,
     by: String,
-    run_held: Option<HeldLocks>,
-    step_held: Option<HeldLocks>,
+    run_held: Option<Locks>,
+    step_held: Option<Locks>,
     step_locks: Vec<String>,
     want: Want,
     /// The client's runs and locks (D103).
@@ -394,7 +395,7 @@ impl<'a> Driver<'a> {
         let run = &self.p.run_id;
         let (locks, got) = match want {
             Want::Run => {
-                let acquire = |l: &[String]| acquire_all(dir, l);
+                let acquire = |l: &[String]| Locks::acquire(dir, l);
                 (
                     self.p.run_locks.clone(),
                     self.table.try_start(run, &acquire),
@@ -402,7 +403,7 @@ impl<'a> Driver<'a> {
             }
             Want::Step => {
                 let locks = step_own_locks(self.p, self.step()?);
-                let got = match acquire_all(dir, &locks) {
+                let got = match Locks::acquire(dir, &locks) {
                     Ok(h) => Ok(Start::Started(h)),
                     Err(LockError::Busy(lock)) => Ok(Start::Busy(lock)),
                     Err(e) => Err(e),
@@ -437,7 +438,7 @@ impl<'a> Driver<'a> {
         }))
     }
 
-    fn hold(&mut self, want: Want, h: HeldLocks, locks: Vec<String>) {
+    fn hold(&mut self, want: Want, h: Locks, locks: Vec<String>) {
         self.table.took(&self.p.run_id, &locks);
         let _ = self.journal("lock-acquired", json!({ "locks": locks }));
         match want {
@@ -866,15 +867,15 @@ impl<'a> Driver<'a> {
                 again,
             } => Some(self.ask_finally(tree_changed, again, human)?),
             Action::ReleaseStepLocks => {
-                self.step_held = None;
+                release(&mut self.step_held);
                 self.table.released(&self.p.run_id, &self.step_locks);
                 let _ = self.journal("lock-released", json!({ "locks": self.step_locks }));
                 self.step_locks.clear();
                 None
             }
             Action::ReleaseLocks => {
-                self.step_held = None;
-                self.run_held = None;
+                release(&mut self.step_held);
+                release(&mut self.run_held);
                 self.table.leave(&self.p.run_id);
                 let _ = self.journal("lock-released", json!({ "locks": self.p.run_locks }));
                 None
@@ -885,6 +886,12 @@ impl<'a> Driver<'a> {
             }
         };
         Ok(input)
+    }
+}
+
+fn release(held: &mut Option<Locks>) {
+    if let Some(held) = held.take() {
+        held.release();
     }
 }
 
@@ -900,7 +907,7 @@ pub fn execute(
     let start = Instant::now();
     // Approved now: this is its place among the runs that wait for their locks (D103).
     let steps = p.steps.iter().map(|s| step_own_locks(p, s));
-    let _entered = table.enter(Claim::new(&p.run_id, &p.run_locks, steps));
+    let entered = table.enter(Claim::new(&p.run_id, &p.run_locks, steps));
     // D36: a run with choices commands exists from the take.
     let created_at = p.pre.as_ref().map_or_else(now, |r| r.created.t.clone());
     if p.pre.is_none() {
@@ -987,9 +994,13 @@ pub fn execute(
         ended = Some((RunState::Failed, Some(reason)));
     }
     let driven = drive(&mut d, &mut actions, &mut ended, human);
-    d.run_held = None;
-    d.step_held = None;
     if let Err(f) = driven {
+        // What still runs may use the files: the next start deletes them (D128).
+        if tree_left_behind() {
+            return Err(f);
+        }
+        d.run_held = None;
+        d.step_held = None;
         // Hard rule 8: sensitive artifacts are deleted on every exit path; without a record,
         // the attempts go into the journal.
         let (mut steps, mut finally) = step_records(&d);
@@ -1001,6 +1012,9 @@ pub fn execute(
         }
         return Err(f);
     }
+    release(&mut d.run_held);
+    release(&mut d.step_held);
+    entered.leave();
     let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
     finish(&d, state, reason, created_at, human)
 }
