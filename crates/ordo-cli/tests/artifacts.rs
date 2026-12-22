@@ -233,3 +233,95 @@ fn an_unreadable_runs_directory_is_listed_never_clean() {
     let json = common::out(&f.run(&["status", "--json"], ""));
     assert!(json.contains("\"unreadable_runs\":[{\"detail\""), "{json}");
 }
+
+/// `ordo prune` with the answer `y`: its exit code and what it printed.
+fn prune(f: &Fixture) -> (u32, String) {
+    let mut pty = f.pty(&["prune"]);
+    pty.expect("runs? [y/N]");
+    pty.type_line("y");
+    (pty.wait(), pty.text())
+}
+
+fn retain_nothing(f: &Fixture) {
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[retention]\nkeep_days = 0\nkeep_failed_days = 0\nkeep_min_runs = 0\n[policy.definitions]\n",
+    );
+}
+
+#[test]
+fn prune_deletes_the_artifact_directory_with_the_run_d120() {
+    let f = Fixture::new("artprune");
+    with_artifacts(&f, "true");
+    retain_nothing(&f);
+    assert_eq!(start(&f).0, 0);
+    let run = record(&f)["run"].as_str().unwrap_or_default().to_owned();
+    let dir = f.root.join("artifacts").join(&run);
+    // Files no step declared must not keep the run for ever.
+    std::fs::create_dir(dir.join("sub")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("sub/undeclared"), "u").unwrap_or_else(|e| panic!("{e}"));
+    let neighbour = f.root.join("artifacts/other");
+    std::fs::create_dir(&neighbour).unwrap_or_else(|e| panic!("{e}"));
+    let (rc, text) = prune(&f);
+    assert_eq!(rc, 0, "{text}");
+    assert!(text.contains("  artifacts "), "{text}");
+    assert!(text.contains("pruned 1"), "{text}");
+    assert!(!dir.exists());
+    assert!(!f.project_state().join("runs").join(&run).exists());
+    assert!(neighbour.is_dir());
+}
+
+#[test]
+fn prune_keeps_a_run_it_cannot_clean_and_goes_on_with_the_others_d120() {
+    let f = Fixture::new("artprunekeep");
+    with_artifacts(&f, "true");
+    retain_nothing(&f);
+    for _ in 0..3 {
+        assert_eq!(start(&f).0, 0);
+    }
+    let runs = f.project_state().join("runs");
+    let mut ids: Vec<String> = std::fs::read_dir(&runs)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    let art = |id: &str| f.root.join("artifacts").join(id);
+    // The first document was changed after its approval; the second is gone.
+    let mut doc = std::fs::read(runs.join(&ids[0]).join("approval.json")).unwrap_or_default();
+    doc.push(b'\n');
+    std::fs::write(runs.join(&ids[0]).join("approval.json"), doc).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::remove_file(runs.join(&ids[1]).join("approval.json"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (rc, text) = prune(&f);
+    assert_eq!(rc, 13, "{text}");
+    assert!(
+        text.contains("approval.json does not match the approved event"),
+        "{text}"
+    );
+    assert!(text.contains("no approval.json says where"), "{text}");
+    assert!(text.contains("pruned 1"), "{text}");
+    for id in &ids[..2] {
+        assert!(runs.join(id).is_dir() && art(id).join("plan.bin").is_file());
+    }
+    assert!(!runs.join(&ids[2]).exists() && !art(&ids[2]).exists());
+}
+
+#[test]
+fn a_failed_artifact_deletion_keeps_the_run_and_its_record_d120() {
+    let f = Fixture::new("artprunefail");
+    with_artifacts(&f, "true");
+    retain_nothing(&f);
+    assert_eq!(start(&f).0, 0);
+    let run = record(&f)["run"].as_str().unwrap_or_default().to_owned();
+    // The run's directory was replaced by a file: refused, not deleted.
+    let dir = f.root.join("artifacts").join(&run);
+    std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&dir, "x").unwrap_or_else(|e| panic!("{e}"));
+    let (rc, text) = prune(&f);
+    assert_eq!(rc, 13, "{text}");
+    assert!(text.contains("is kept: "), "{text}");
+    assert!(dir.is_file());
+    let left = f.project_state().join("runs").join(&run);
+    assert!(left.join("record.json").is_file());
+}

@@ -54,5 +54,5 @@ pub fn dismiss(project: Option<&Path>, name: &str) -> CmdResult {
 /// `ordo prune` (spec 12.5).
 pub fn prune(project: Option<&Path>) -> CmdResult {
     decides("prune")?;
-    flows::prune(project, &mut Stdio, Term::start)
+    ordo_operator::prune::prune(project, &mut Stdio, Term::start)
 }

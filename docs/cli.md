@@ -107,6 +107,11 @@ every executor `check` once (D34, D87), then the recovery offers.
   and `wait` say `blocked by blackout until <time>`. Ctrl-C then asks: `c` cancels, `o` overrides with a non-empty
   note (approval `override:<step>`), Enter keeps waiting. A choices command inside a window asks for an override note
   instead; an empty note ends the form. The record states the bundled tz database (`tzdb`).
+- `ordo prune` (D120) lists the runs past `[retention]` with the artifact directories they left, and asks once. For each
+  run it deletes `<console_root>/<run-id>/` of every executor in the run's stored approval document, undeclared files
+  included and never through a symlink, then the run itself. A run it cannot clean is kept with its record and named on
+  stderr, with the reason: its approval document does not match or is missing while the record has artifacts, or a file
+  could not be deleted. The other runs go on; exit 13 when any was kept.
 - Obligations (spec 11.7, D50, D90): a run step with `opens` or `closes` changes the obligation when it passes or is
   waived. Names are rendered and checked when the run is prepared: an invalid one ends it `rejected`, `invalid`, exit
   10, before approval. `ordo dismiss <name>` shows the obligation and asks for a note; the dismissal is appended to

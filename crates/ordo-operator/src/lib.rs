@@ -16,6 +16,7 @@ mod out;
 mod passthrough;
 mod pipeline;
 mod prun;
+pub mod prune;
 pub mod recovery;
 mod rrun;
 pub mod runs;
