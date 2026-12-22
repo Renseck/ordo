@@ -105,6 +105,46 @@ fn declining_the_command_ends_the_run_declined_in_the_run_created_at_take_d36() 
 }
 
 #[test]
+fn a_running_command_can_be_cancelled_and_the_form_ends_declined_d124() {
+    let f = Fixture::new("choices-cancel");
+    let started = f.root.join("started");
+    let mark = started.to_string_lossy().replace('\\', "/");
+    f.edit_project(
+        "name = \"Example\"\n",
+        "name = \"Example\"\npipelines = [\".ordo/pipelines/*.toml\"]\n",
+    );
+    let pipe = PIPE.replace(
+        r"printf 'beta\\nalpha\\n\\n'\nexit RC",
+        &format!(r"printf x > '{mark}'\nsleep 60\nexit 0"),
+    );
+    assert!(pipe.contains("sleep 60"), "{pipe}");
+    f.put(".ordo/pipelines/cmd.toml", &pipe);
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    f.commit_all();
+    let begin = std::time::Instant::now();
+    let mut pty = f.pty(&["start", "cmd"]);
+    pty.expect("run choices command for target? [y/N]");
+    pty.type_line("y");
+    while !common::exists(&started) {
+        assert!(begin.elapsed().as_secs() < 30, "{}", pty.text());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    pty.type_bytes(b"\x03");
+    pty.expect("cancel the run? [y/N]");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 5, "{}", pty.text());
+    assert!(begin.elapsed().as_secs() < 50, "the command was not killed");
+    let r = record(&f);
+    assert_eq!(r["state"], "rejected", "{r}");
+    assert_eq!(r["reason"], "declined", "{r}");
+    assert_eq!(r["choices"][0]["reason"], "cancelled", "{r}");
+    assert_eq!(whats(&r), ["choices:target"], "{r}");
+}
+
+#[test]
 fn a_failing_command_or_an_agent_value_not_in_its_output_is_invalid_and_recorded_d35_d36() {
     let f = Fixture::new("choices-rc");
     setup(&f, 3, true);

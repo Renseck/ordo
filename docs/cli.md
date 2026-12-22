@@ -100,8 +100,9 @@ every executor `check` once (D34, D87), then the recovery offers.
 - Choices commands (D36, D88): an input whose choices come from a command shows the command and asks `run choices
   command for <input>? [y/N]`; the approval is stored and recorded as `choices:<input>`. Its stdout lines are the
   choices (in memory); its stderr is stored, redacted. A line that is `-`, or that a redaction rule changes, ends the
-  form (`value-dash`, `value-redacted`, exit 10). Any error ends the form; a decline ends it `declined`, exit 5. A
-  pipeline with a choices command needs definitions that pass the policy: else `policy-definitions`, exit 11.
+  form (`value-dash`, `value-redacted`, exit 10). Any error ends the form; a decline ends it `declined`, exit 5.
+  While the command runs, Ctrl-C asks `cancel the run? [y/N]`: `y` kills its process tree and ends the form the same
+  way, with reason `cancelled` in the command's result (D124). A pipeline with a choices command needs definitions that pass the policy: else `policy-definitions`, exit 11.
 - Blackout windows (D49, D88, D94): a run step that would take a lock inside a window waits as `blocked`; `status`
   and `wait` say `blocked by blackout until <time>`. Ctrl-C then asks: `c` cancels, `o` overrides with a non-empty
   note (approval `override:<step>`), Enter keeps waiting. A choices command inside a window asks for an override note

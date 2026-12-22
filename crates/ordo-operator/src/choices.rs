@@ -18,6 +18,7 @@ use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
 
 use crate::ctx::{Project, var};
+use crate::driver::StepControl;
 use crate::echeck::Checks;
 use crate::exit::{Exit, Fail};
 use crate::runs::{self, event, now};
@@ -273,9 +274,13 @@ pub fn run(
             ),
         });
     }
-    let result = execute(project, store, pre, name, cmd, text);
+    let result = execute(project, store, pre, name, cmd, text, human);
     drop(held);
-    result.map_err(invalid)
+    result.map_err(|e| match e {
+        // D124: a cancelled command declines the form.
+        Stopped::Cancelled => FormEnd::Declined,
+        Stopped::Failed(m) => invalid(m),
+    })
 }
 
 /// Stores the command's document as `approval.json` before it runs and journals its approval
@@ -301,6 +306,20 @@ fn approve(store: &ProjectStore, pre: &mut PreRun, name: &str, doc: &str) -> Res
     Ok(())
 }
 
+/// Why a choices command gave no values.
+enum Stopped {
+    /// The human cancelled it (D124).
+    Cancelled,
+    /// It failed, or its output is refused.
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(message: String) -> Stopped {
+        Stopped::Failed(message)
+    }
+}
+
 fn execute(
     project: &Project,
     store: &ProjectStore,
@@ -308,7 +327,8 @@ fn execute(
     name: &str,
     cmd: &ChoicesCommand,
     text: String,
-) -> Result<Vec<String>, String> {
+    human: &mut dyn Human,
+) -> Result<Vec<String>, Stopped> {
     let e = &project.config.executors[&cmd.executor];
     let timeout = ordo_config::check::parse_duration(&cmd.timeout)?;
     let rules = crate::driver::redact_rules(&project.config).map_err(|f| f.message)?;
@@ -339,8 +359,12 @@ fn execute(
         text: text.clone(),
         timeout: Some(timeout),
     };
-    let mut control = NoCancel;
-    let ran = run_step(&spec, &mut streams, &mut control);
+    // Its output is not echoed; Ctrl-C asks to cancel, as in a run step (D124).
+    let ran = run_step(
+        &spec,
+        &mut streams,
+        &mut StepControl::new(human, &pre.run_id, false),
+    );
     let lines = ordo_exec::normalise::normalise(streams.stdout()).lines;
     let stderr = streams.outputs().err;
     let mut rules = streams.into_rules();
@@ -361,7 +385,10 @@ fn execute(
         .append_event(&pre.run_id, &event(RAN, pre.start, fields))
         .map_err(|e| e.kind().to_string())?;
     pre.records.push(record);
-    values.map_err(|(_, m)| m)
+    values.map_err(|(_, m)| match ran.end {
+        End::Cancelled => Stopped::Cancelled,
+        _ => Stopped::Failed(m),
+    })
 }
 
 /// The values of a finished command (D36, D89): rc 0, empty lines skipped, no duplicate, no
@@ -400,19 +427,6 @@ fn values_of(
 }
 
 const EMPTY: &str = ordo_config::inputs::EMPTY_SET;
-
-/// A choices command is bounded by its timeout; the human's Ctrl-C does not cancel it.
-struct NoCancel;
-
-impl ordo_exec::process::Control for NoCancel {
-    fn cancel_requested(&mut self) -> bool {
-        false
-    }
-
-    fn now(&self) -> String {
-        now()
-    }
-}
 
 /// The definitions must have passed the policy for a pipeline with a choices command (D33).
 pub fn needs_ref(project: &Project, pipeline: &ordo_model::pipeline::Pipeline) -> Option<Fail> {
