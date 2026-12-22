@@ -4,7 +4,9 @@
 //! executed text is the in-memory approved copy.
 
 use crate::admission::{Admission, Claim};
-use crate::human::{self, Human, Note, Sink, Subject, confirm_cancel, operator};
+use crate::human::{
+    self, Human, Interrupt, Note, Phase, Sink, Subject, confirm_cancel, operator, wants_cancel,
+};
 use crate::out::{note, say};
 use crate::passthrough::Passthrough;
 use ordo_exec::visible::{LiveEcho, RESET, field};
@@ -244,11 +246,17 @@ impl Control for StepControl<'_> {
         if self.human.cancel_request(self.run) {
             return true;
         }
-        if !self.human.interrupted() {
-            return false;
+        match self.human.interrupted() {
+            Interrupt::No => false,
+            Interrupt::Pressed => {
+                self.reset_style();
+                confirm_cancel(&mut *self.human, self.run, "\r\ncancel the run? [y/N] ")
+            }
+            Interrupt::Confirmed => {
+                self.human.cancelled(self.run);
+                true
+            }
         }
-        self.reset_style();
-        confirm_cancel(&mut *self.human, self.run, "\r\ncancel the run? [y/N] ")
     }
 
     fn now(&self) -> String {
@@ -377,6 +385,21 @@ fn spec_with(
 /// Runs one step and evaluates it (spec 9, 10.2): streams redacted to `steps/<n>/`, gates with
 /// references resolved, `::set` per the step's declared `sets`.
 pub fn run_job(
+    job: &Job,
+    config: &ProjectConfig,
+    store: &ProjectStore,
+    human: &mut dyn Human,
+) -> Result<Ran, Fail> {
+    human.phase(Phase::Step {
+        id: job.id.clone(),
+        remote: job.executor.target == Target::Remote,
+    });
+    let ran = run_in(job, config, store, human);
+    human.phase(Phase::Run);
+    ran
+}
+
+fn run_in(
     job: &Job,
     config: &ProjectConfig,
     store: &ProjectStore,
@@ -965,6 +988,7 @@ pub fn execute(
     table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
+    human.phase(Phase::Run);
     let config = &project.config;
     let start = Instant::now();
     let created_at = now();
@@ -1357,7 +1381,7 @@ pub fn wait_for_locks(
             if human.cancel_request(run) {
                 return Input::Cancel;
             }
-            if human.interrupted() && confirm_cancel(human, run, "cancel the run? [y/N] ") {
+            if wants_cancel(human, run, "cancel the run? [y/N] ") {
                 return Input::Cancel;
             }
             match attempt() {
@@ -1480,8 +1504,8 @@ mod tests {
         fn ask(&mut self, q: &human::Question, _: &mut dyn FnMut() -> bool) -> human::Answer {
             q.answer(human::Line::Eof)
         }
-        fn interrupted(&mut self) -> bool {
-            false
+        fn interrupted(&mut self) -> Interrupt {
+            Interrupt::No
         }
         fn live(&mut self, _: Stream, _: &str) {}
         fn enter_passthrough(&mut self) {}

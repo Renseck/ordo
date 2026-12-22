@@ -101,6 +101,12 @@ impl ProjectStore {
         }
     }
 
+    fn note(&self, change: impl FnOnce(&mut Vec<String>)) {
+        if let Some(made) = &self.made {
+            change(&mut made.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    }
+
     /// The runs made through a [`ProjectStore::noting`] store, in order.
     pub fn noted(&self) -> Vec<String> {
         let made = self.made.as_ref().map(|m| m.lock());
@@ -213,12 +219,13 @@ impl ProjectStore {
     pub fn create_run(&self, run: &str) -> io::Result<PathBuf> {
         let dir = self.run_dir(run);
         std::fs::create_dir_all(self.dir.join("runs"))?;
-        std::fs::create_dir(&dir)?;
-        if let Some(made) = &self.made {
-            let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
-            made.push(run.to_owned());
+        // Noted first: whoever sees the run finds it noted.
+        self.note(|made| made.push(run.to_owned()));
+        let created = std::fs::create_dir(&dir);
+        if created.is_err() {
+            self.note(|made| made.retain(|r| r != run));
         }
-        Ok(dir)
+        created.map(|()| dir)
     }
 
     /// Every run id, oldest first.

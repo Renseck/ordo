@@ -8,7 +8,7 @@ use ordo_store::ProjectStore;
 use ordo_store::locks::acquire_all;
 
 use crate::failure::OnFailure;
-use crate::human::{Answer, Human, Kind, Line, Question, Sink};
+use crate::human::{Answer, Human, Interrupt, Kind, Line, Question, Sink};
 use crate::session::Session;
 
 const PROJECT: &str = r#"schema = 1
@@ -90,9 +90,18 @@ impl Fixture {
 
     /// A session of a client that lives on after a failure.
     pub(crate) fn session(&self) -> Session {
+        self.session_in(self.store())
+    }
+
+    /// Another one, with a state dir of its own.
+    pub(crate) fn session_on(&self, state: &str) -> Session {
+        self.session_in(ProjectStore::new(self.root.join(state)))
+    }
+
+    fn session_in(&self, store: ProjectStore) -> Session {
         let project = crate::ctx::load_project(Some(&self.root.join("repo")))
             .unwrap_or_else(|f| panic!("{}", f.message));
-        Session::start(project, self.store(), OnFailure::Repair)
+        Session::start(project, store, OnFailure::Repair)
             .unwrap_or_else(|f| panic!("{}", f.message))
     }
 
@@ -150,8 +159,8 @@ impl Human for Agrees {
             _ => Line::Eof,
         })
     }
-    fn interrupted(&mut self) -> bool {
-        false
+    fn interrupted(&mut self) -> Interrupt {
+        Interrupt::No
     }
     fn live(&mut self, _: Stream, text: &str) {
         (self.live)(text);

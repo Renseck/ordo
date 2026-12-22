@@ -1498,7 +1498,9 @@ Rejected:
 Decision: `ordo console` runs several runs at once, each with its own engine instance and its own per-run job or
 process group, on threads. There is one prompt line and one active question at a time; other questions wait in 1 Needs
 you, oldest first. An answer carries the question's id, the run id and the document sha256 it was asked for; switching
-the active question clears what was typed. At most one step owns the terminal. Line mode keeps one run per process.
+the active question clears what was typed. A question that is asked again, after a wrong hash for one, keeps its place
+and stays the active one, so the next line never goes to another run. At most one step owns the terminal. Line mode
+keeps one run per process.
 (S9.2, S11.2, S17)
 
 Rationale: the console's tabs presume several runs; an answer must never reach a question it was not typed for.
@@ -1917,6 +1919,11 @@ close the view and leave the offer open. Leaving the console or switching projec
 cannot be prepared shows why and refuses nothing. An error while the candidates are listed is shown, in line mode too,
 and never reads as "no offers". (S11.5, S11.6, S17.3, S17.5)
 
+One look at the interrupted runs runs at a time, from its reading of the runs to its list, so an older list never
+overwrites a newer one. Taking and starting are refused from before the repair of a failed run writes `ended` until
+the look that offers it is done. A look that panics is shown and drops no known offer. An offer that could not be
+prepared is listed with the reason and can be opened to try again; once it is prepared it is an open offer.
+
 Rationale: line mode asks every offer before anything can be taken, because the finally steps may be a clean-up the
 next run depends on; the console must not be weaker. A document prepared at the start would show trees and checks that
 are hours old when it is approved.
@@ -2049,16 +2056,19 @@ Rejected:
 ## D136 The text a flow writes
 
 Decision: the console keeps, per run and in memory, the text the run's flow writes for the operator (step headers, gate
-tables, `blocked:` lines, `TREE CHANGED` with the trees, spawn errors), after the redaction rules. 3 Runs shows it with
-`m`, also after the run ended. Text without a run is kept for the session and shown in 7 Health. The live bytes of a
-step are neither shown nor kept (D114). Nothing of it is written to disk: after a restart the journal and the record
-carry the facts, and the pane says that the text is of an earlier client. (S17.3)
+tables, `blocked:` lines, `TREE CHANGED` with the trees, spawn errors), after the redaction rules of the definitions
+that the run was approved with (D129), before it has its own copy those of the copy last read. A document that was
+shown goes into the text at its place when its question is over, so a refused or declined one can still be read. 3 Runs
+shows the text with `m`, also after the run ended. Text without a run is kept for the session and shown in 7 Health.
+The live bytes of a step are neither shown nor kept (D114). Nothing of it is written to disk: after a restart the
+journal and the record carry the facts, and the pane says that the text is of an earlier client. (S17.3)
 
 Rationale: line mode leaves this text in the terminal's scrollback; the console draws over it.
 
 Rejected:
 
 - A file per run: a second record of what the journal already has.
+- The rules of the definitions as last read, for a run too: a rule that was removed since would let a value through.
 
 ## D137 The console's own takes and orphaned takes
 

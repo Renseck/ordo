@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use ordo_store::ProjectStore;
 
 use crate::exit::{CmdResult, Exit, Fail};
-use crate::human::Human;
+use crate::human::{Human, Phase};
 use crate::locks::tree_left_behind;
 use crate::out::note;
 use crate::runs::{self, INTERNAL_ERROR};
@@ -50,22 +50,36 @@ impl Session {
         human: &mut H,
         f: impl FnOnce(&ProjectStore, &mut H) -> CmdResult,
     ) -> CmdResult {
+        self.flow_in(&self.store.noting(), human, f)
+    }
+
+    /// The same with the store to use: one that notes its runs, which the caller watches.
+    pub(crate) fn flow_in<H: Human>(
+        &self,
+        store: &ProjectStore,
+        human: &mut H,
+        f: impl FnOnce(&ProjectStore, &mut H) -> CmdResult,
+    ) -> CmdResult {
         self.flows.store(true, Ordering::SeqCst);
         if self.on_failure == OnFailure::End {
             return f(&self.store, human);
         }
-        let store = self.store.noting();
-        let fail = match catch_unwind(AssertUnwindSafe(|| f(&store, human))) {
+        let fail = match catch_unwind(AssertUnwindSafe(|| f(store, human))) {
             Ok(Ok(exit)) => return Ok(exit),
             Ok(Err(fail)) => fail,
             Err(panic) => Fail::new(Exit::Internal, format!("panic: {}", message(&*panic))),
         };
         let mut result = fail;
         for run in store.noted() {
+            let events = self.store.events(&run);
+            if events.is_ok_and(|e| runs::ended(&e).is_some()) {
+                continue;
+            }
+            // Told before `ended` is written: the run may be offered for recovery from then on.
+            human.phase(Phase::Repair);
             let repaired = repair(&self.store, &self.project().config.id, &run);
             let (exit, what) = match repaired {
-                Ok(None) => continue,
-                Ok(Some(lines)) => {
+                Ok(lines) => {
                     for line in lines {
                         note!(human, "ordo: {line}");
                     }
@@ -91,18 +105,15 @@ impl Session {
     }
 }
 
-fn message(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn message(panic: &(dyn Any + Send)) -> &str {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     text.or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or("no message")
 }
 
-/// Repairs `run`; `None` when it has its end already. The lines say what was done.
-fn repair(store: &ProjectStore, project: &str, run: &str) -> Result<Option<Vec<String>>, String> {
+/// Repairs `run`, which has no end. The lines say what was done.
+fn repair(store: &ProjectStore, project: &str, run: &str) -> Result<Vec<String>, String> {
     let events = store.events(run).map_err(|e| format!("journal: {e}"))?;
-    if runs::ended(&events).is_some() {
-        return Ok(None);
-    }
     if tree_left_behind() {
         return Err("a process of it may still run".into());
     }
@@ -117,7 +128,7 @@ fn repair(store: &ProjectStore, project: &str, run: &str) -> Result<Option<Vec<S
     if let Err(e) = recorded {
         lines.push(format!("{run}: its record could not be written: {e}"));
     }
-    Ok(Some(lines))
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -316,7 +327,7 @@ no_gates = "cleanup"
         assert!(why.starts_with("/absent/[REDACTED:token]/sh: "), "{why}");
         // The argument is in no rule: it is left out, not redacted.
         assert!(!why.contains("tok-def"), "{why}");
-        let shown = &human.shown().shown;
+        let shown = human.client().shown;
         assert!(shown.contains(&format!("ordo: {why}\n")), "{shown}");
     }
 

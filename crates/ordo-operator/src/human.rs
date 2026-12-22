@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
+use ordo_model::ProjectConfig;
 use ordo_store::cancel::FinallyStep;
 
 use crate::requests::Cancelled;
@@ -30,6 +31,46 @@ pub enum Line {
     Eof,
     /// The question was withdrawn: a cancel request was applied to the run (D107).
     Requested,
+    /// The view of a recovery offer was closed: the offer stays open (D127). A client sends it
+    /// to no other question.
+    Left,
+}
+
+/// What the human wants of a flow that asks nothing right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interrupt {
+    /// Nothing.
+    No,
+    /// Ctrl-C: the flow asks what it means.
+    Pressed,
+    /// The client already asked, and the human said that the run is to be cancelled.
+    Confirmed,
+}
+
+/// Where a flow is, for a client that shows more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// The entry is taken, or the start under way; no question was asked yet.
+    Taken,
+    /// The input form is open.
+    Form,
+    /// A choices command is offered or runs.
+    Choices,
+    /// The approval view is open.
+    Approval,
+    /// The run is approved, and between steps or waiting for locks or an answer.
+    Run,
+    /// A step's process runs.
+    Step {
+        /// The step.
+        id: String,
+        /// Whether its executor is remote: killed, its outcome is not known.
+        remote: bool,
+    },
+    /// It waits for the end of a blackout window; an interrupt asks what to do about that.
+    Blackout,
+    /// The flow failed and its run has no end: the run is repaired now (D128).
+    Repair,
 }
 
 /// What a question is for.
@@ -123,8 +164,8 @@ pub trait Human: Sink {
     /// calls `stop` at least every 100 ms, and answers [`Line::Requested`] once that is true.
     fn ask(&mut self, question: &Question, stop: &mut dyn FnMut() -> bool) -> Answer;
 
-    /// Whether the human pressed Ctrl-C while no question was open; clears it.
-    fn interrupted(&mut self) -> bool;
+    /// What the human wants since the last call, while no question was open; clears it.
+    fn interrupted(&mut self) -> Interrupt;
 
     /// A running pipe step's output, filtered (D110).
     fn live(&mut self, stream: Stream, text: &str);
@@ -140,6 +181,17 @@ pub trait Human: Sink {
 
     /// The keystrokes typed since the last call; never recorded (hard rule 7).
     fn passthrough_keys(&mut self) -> Option<Vec<u8>>;
+
+    /// The flow is now here.
+    fn phase(&mut self, _phase: Phase) {}
+
+    /// The flow goes on with this copy of the definitions (D129): what it writes from here on is
+    /// kept under the redaction rules of that copy.
+    fn definitions(&mut self, _config: &ProjectConfig) {}
+
+    /// What is shown from here on, until it is called with `false`, is the document the next
+    /// question is about.
+    fn view(&mut self, _on: bool) {}
 
     /// `run` is now at this finally step, or at none: a cancel request must name it (D107).
     fn at_finally(&mut self, _run: &str, _step: Option<FinallyStep>) {}
@@ -171,20 +223,25 @@ pub fn operator() -> String {
     format!("{user} (operator client, tty)")
 }
 
-/// Asks until the answer is to this question.
-pub(crate) fn ask(human: &mut dyn Human, kind: Kind, subject: &Subject, prompt: &str) -> Line {
+/// A question of its own number.
+pub(crate) fn question(kind: Kind, subject: &Subject, prompt: &str) -> Question {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     // The leading line break is ordo's own; the rest may name something untrusted (D110).
     let (lead, rest) = match prompt.strip_prefix("\r\n") {
         Some(rest) => ("\r\n", rest),
         None => ("", prompt),
     };
-    let question = Question {
+    Question {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         kind,
         subject: subject.clone(),
         prompt: format!("{lead}{}", ordo_exec::visible::field(rest)),
-    };
+    }
+}
+
+/// Asks until the answer is to this question.
+pub(crate) fn ask(human: &mut dyn Human, kind: Kind, subject: &Subject, prompt: &str) -> Line {
+    let question = question(kind, subject, prompt);
     loop {
         let answer = human.ask(&question, &mut || false);
         if answer.id == question.id && answer.subject == question.subject {
@@ -209,7 +266,7 @@ pub(crate) fn yes_no(human: &mut dyn Human, kind: Kind, subject: &Subject, promp
     match ask(human, kind, subject, prompt) {
         Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => YesNo::Yes,
         Line::Text(_) => YesNo::No,
-        Line::Interrupt | Line::Eof | Line::Requested => YesNo::Stop,
+        Line::Interrupt | Line::Eof | Line::Requested | Line::Left => YesNo::Stop,
     }
 }
 
@@ -231,7 +288,19 @@ pub(crate) fn confirm_cancel(human: &mut dyn Human, run: &str, prompt: &str) -> 
             true
         }
         Line::Requested => true,
-        Line::Text(_) | Line::Interrupt | Line::Eof => false,
+        Line::Text(_) | Line::Interrupt | Line::Eof | Line::Left => false,
+    }
+}
+
+/// Whether the human wants `run` cancelled now, asking with `prompt` when the client did not.
+pub(crate) fn wants_cancel(human: &mut dyn Human, run: &str, prompt: &str) -> bool {
+    match human.interrupted() {
+        Interrupt::No => false,
+        Interrupt::Pressed => confirm_cancel(human, run, prompt),
+        Interrupt::Confirmed => {
+            human.cancelled(run);
+            true
+        }
     }
 }
 
@@ -253,7 +322,7 @@ pub(crate) fn note(human: &mut dyn Human, subject: &Subject, prompt: &str) -> No
     match ask(human, Kind::Note, subject, prompt) {
         Line::Text(t) if t.trim().is_empty() => Note::Empty,
         Line::Text(t) => Note::Text(t.trim().to_owned()),
-        Line::Interrupt | Line::Requested => Note::Interrupt,
+        Line::Interrupt | Line::Requested | Line::Left => Note::Interrupt,
         Line::Eof => Note::Eof,
     }
 }
@@ -267,6 +336,8 @@ pub(crate) enum Approval {
     Declined,
     /// Ctrl-C, or a cancel request.
     Interrupt,
+    /// The view was closed without an answer (a recovery offer).
+    Left,
 }
 
 /// Asks for the first 8 hex digits of the document sha256 `subject` names, or `n`; anything
@@ -287,20 +358,25 @@ pub(crate) fn hash(
             Line::Text(_) => crate::out::say!(human, "{wrong}"),
             Line::Interrupt | Line::Requested => return Approval::Interrupt,
             Line::Eof => return Approval::Declined,
+            Line::Left => return Approval::Left,
         }
     }
 }
 
 /// The run approval: the short hash of the approval document of `run`.
 pub(crate) fn approve_run(human: &mut dyn Human, run: &str, sha256: &str) -> bool {
-    let answer = hash(
+    ask_run(human, run, sha256) == Approval::Approved
+}
+
+/// The same question, with every answer told apart.
+pub(crate) fn ask_run(human: &mut dyn Human, run: &str, sha256: &str) -> Approval {
+    hash(
         human,
         Kind::RunHash,
         &Subject::document(run, sha256),
         "approve: type the first 8 hex digits of the document sha256, or n to decline: ",
         "that is not the document's hash",
-    );
-    answer == Approval::Approved
+    )
 }
 
 #[cfg(test)]
@@ -349,8 +425,8 @@ mod tests {
                 None => q.answer(Line::Eof),
             }
         }
-        fn interrupted(&mut self) -> bool {
-            false
+        fn interrupted(&mut self) -> Interrupt {
+            Interrupt::No
         }
         fn live(&mut self, _: Stream, _: &str) {}
         fn enter_passthrough(&mut self) {}
