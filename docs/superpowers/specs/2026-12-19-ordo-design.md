@@ -311,7 +311,8 @@ Rules:
   approval view. `verified` is true only for `check: "passed"`; an executor without `check` is `check: "none"`,
   `verified: false`, shown as unverified. The check tries the executor's `locks` without waiting; a busy lock records
   `check: "failed"` naming the lock. A result also depends on the definitions source (a ref or the working tree) and
-  the redaction rules, so it is kept per all three; one that failed on a busy lock is not kept (D133). The check is exempt from blackout windows (D88).
+  the redaction rules, so it is kept per all three; one that failed on a busy lock is not kept (D133). The check is
+  exempt from blackout windows (D88).
 - `[artifacts]` on a `target = "remote"` executor is a load error (D83).
 - `tty = true` steps require `handoff = "file"`. For a remote tty step, the script reaches the remote side by being
   copied first or through a file descriptor other than stdin (I) (V5).
@@ -736,9 +737,9 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
     client puts itself in a kill-on-close job at start; its children, the PTY child included, start inside that job.
     The per-run job is assigned right after the spawn. Residual: a grandchild the PTY child starts before that
     assignment escapes a per-run cancel, but not the outer job, which kills it when the operator client ends.
-    P2b narrows it (D125, `ordo-exec::descendants`, D131): right after the assignment, the child's descendants in the outer job join the per-run job,
-    until a pass finds nothing new. What remains is a process that detached from the console or whose parent already
-    exited.
+    P2b narrows it (D125, `ordo-exec::descendants`, D131): right after the assignment, the child's descendants in the
+    outer job join the per-run job, until a pass finds nothing new. What remains is a process that detached from the
+    console or whose parent already exited.
     When the operator client cannot put itself in that job (D27), tty blocks are refused when taken, before anything
     is spawned: the run ends `rejected` with reason `no-outer-job`, exit 13, the OS error in the message. Pipe steps
     run normally. `ordo doctor` reports whether the outer job is available.
@@ -1480,8 +1481,8 @@ At operator-client start, for each run whose journal has no end event:
 2. mark the run `interrupted`, in-flight steps `interrupted` or `unknown_on_target`;
 3. offer its finally steps (`always` first, highlighted).
 
-No step runs automatically. There is no resume in v1. An error while the runs to offer are listed is shown, never read as
-"no offers" (D127).
+No step runs automatically. There is no resume in v1. An error while the runs to offer are listed is shown, never read
+as "no offers" (D127).
 
 A run whose thread fails inside a living console (D128) is repaired alone, without the sweep over all runs: its process
 tree is confirmed dead, its sensitive files are deleted, `interrupted` and `ended` are journaled, the record is written.
@@ -1754,10 +1755,10 @@ P2 command details:
 - `ordo console` (section 17): the operator client as a TUI. It refuses like every interactive command (exit 14), and
   like `approve` when another operator client holds `console.lock` (exit 13, D122), when locks cannot be observed (D15,
   exit 13), when the project or the state dir cannot be loaded (exit 13; a project config, pipeline or user config that
-  is invalid: exit 10; `policy.definitions.ref` or a `forbid` rule: exit 11) and when `console.toml` cannot be read (exit
-  13) or is invalid (exit 10, section 17). Its start sequence is `approve`'s: crash recovery (sensitive artifacts first,
-  D85), the executor checks (D34, D87), the recovery offers found, which are answered in 1 Needs you (D127). It exits 0
-  when the human quits.
+  is invalid: exit 10; `policy.definitions.ref` or a `forbid` rule: exit 11) and when `console.toml` cannot be read
+  (exit 13) or is invalid (exit 10, section 17). Its start sequence is `approve`'s: crash recovery (sensitive artifacts
+  first, D85), the executor checks (D34, D87), the recovery offers found, which are answered in 1 Needs you (D127). It
+  exits 0 when the human quits.
 - `ordo prune` (D120) deletes, for each run it offers, `runs/<id>/` and `<console_root>/<run-id>/` of every executor
   with `[artifacts]` in the run's stored `approval.json`, as section 11.8 describes (the per-component checks of D59 and
   D84, `rm -f --` through `argv_prefix` for a symlink, D99's timeout), the artifact directories first; a failed
@@ -1817,9 +1818,9 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 - Polls `events.jsonl` (and the queue entry before a run exists) every 500 ms.
 - JSON: `{ "schema": 1, "id", "run", "state", "outcome", "reason", "failed_gates": [names], "released",
   "release_mismatch", "next": "start|approve <step>|waiver <step>|finally <step>|terminal <step>|release|none", "note",
-  "recovered_by" }` (a queued entry has no `reason`, `release_mismatch` and `recovered_by`); `finally <step>` while the operator
-  client offers a finally step (D70); `terminal <step>` while a tty step of the run waits unspawned for the console's
-  terminal (D104, amends D70).
+  "recovered_by" }` (a queued entry has no `reason`, `release_mismatch` and `recovered_by`); `finally <step>` while the
+  operator client offers a finally step (D70); `terminal <step>` while a tty step of the run waits unspawned for the
+  console's terminal (D104, amends D70).
 - The console's 3 Runs shows, per run, what `wait --json` returns now and the exit code it would return, from the
   same code (`ordo-store::view`, D101); it is a snapshot, so `--timeout` (exit 6) has no counterpart there.
 - `ordo cancel` waits for the end the same way (D107).
@@ -1968,12 +1969,12 @@ ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state R
   read again (D129) the header says so next to the copy that is shown; the next one that is read takes that away.
   `health` counts sensitive leftovers, unreadable runs, recoveries that deleted nothing and runs that could not be
   repaired (D128).
-- Above the prompt line the console tells what the last thing that was done came to: how a flow ended, with its exit code
-  and error, or why something was refused. It stays until Esc or the next one.
+- Above the prompt line the console tells what the last thing that was done came to: how a flow ended, with its exit
+  code and error, or why something was refused. It stays until Esc or the next one.
 - Prompt line: the one active question (D102). It takes one line, and more when the question, or what it needs the
-  human to know, does not fit: a gate's words are never cut, the body gets smaller. It names its run. Switching to another question clears
-  what was typed. Nothing typed there is logged, kept in a history or written anywhere (hard rule 7); a note becomes
-  part of the record only when it is accepted.
+  human to know, does not fit: a gate's words are never cut, the body gets smaller. It names its run. Switching to
+  another question clears what was typed. Nothing typed there is logged, kept in a history or written anywhere (hard
+  rule 7); a note becomes part of the record only when it is accepted.
 - Footer: as many lines as the focused pane's keys need; no key is left out.
 - A line that does not fit in a text pane goes on in the next row, marked `+` in the pane's gutter.
 - Below 100×30 (D109) the console shows one screen: `terminal too small: <W>×<H>, needs 100×30`, the number of active
@@ -2066,19 +2067,19 @@ effect instead (`:submit` → 2 Queue, the entry and its file; `:withdraw` → 2
 Runs, what `wait --json` returns). `:schema --write` is listed as CLI only (D117).
 
 A line in the palette is read as a shell line, by the same clap command: a wrong argument is told in clap's words, a
-command without its id goes to its tab, `--help` shows the long help. Text that is no command yet takes the selected one.
-A place that is not built yet says so and names the command to use instead (D126).
+command without its id goes to its tab, `--help` shows the long help. Text that is no command yet takes the selected
+one. A place that is not built yet says so and names the command to use instead (D126).
 
 Input (V37): the console acts on `KeyEventKind::Press` only (the release of the Enter that started it can be its first
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key
 rule may depend on telling them apart. Input that arrived before a question was shown never answers it: from the moment
-another question gets the keys, and from every answer on, input is dropped until none came for 100 ms (D141). A paste into
-the question that is shown works, up to its first line break.
+another question gets the keys, and from every answer on, input is dropped until none came for 100 ms (D141). A paste
+into the question that is shown works, up to its first line break.
 
-Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that flow
-asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question is
-answered only with its flow's view on the screen; the prompt line names one that waits elsewhere, and takes no key for it.
-The exceptions are the questions a key has just asked for: whether to cancel, and D105's.
+Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that
+flow asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question
+is answered only with its flow's view on the screen; the prompt line names one that waits elsewhere, and takes no key
+for it. The exceptions are the questions a key has just asked for: whether to cancel, and D105's.
 
 ### 17.5 Prompts
 
@@ -2107,17 +2108,17 @@ wrong hash): the document covers the flow's own text.
 | saving view defaults | the diff of `console.toml`, then `write <path>? [y/N] >` | `y` writes it (D108) |
 
 The start sequence (at launch and after a project switch) is shown on its own screen in line mode's order, with the
-lines line mode prints: crash recovery (with sensitive deletion first), leftover retries, the cancel requests nobody took
-(D107), executor checks, and the recovery offers found, or why none could be made. The executor checks execute (D34); no
-step runs and no question is asked on this screen. Enter continues to the console once all of it is done; an error that
-ends line mode's start ends the console with the same code.
+lines line mode prints: crash recovery (with sensitive deletion first), leftover retries, the cancel requests nobody
+took (D107), executor checks, and the recovery offers found, or why none could be made. The executor checks execute
+(D34); no step runs and no question is asked on this screen. Enter continues to the console once all of it is done; an
+error that ends line mode's start ends the console with the same code.
 
 Each recovery offer is an item in 1 Needs you (D127). While one is open, taking an entry and starting a pipeline are
 refused with that reason; everything else works. Its document is prepared again when the item is opened. The 8 digits
-approve; `n` declines, and the run is not offered again (D91); Ctrl-C asks D105's question; Esc and `q` close the view and
-leave the offer open. An offer that can no longer be prepared shows the reason and refuses nothing, and so does an error
-while the offers are listed. Leaving the console or switching project declines nothing: the project's next start offers
-it again.
+approve; `n` declines, and the run is not offered again (D91); Ctrl-C asks D105's question; Esc and `q` close the view
+and leave the offer open. An offer that can no longer be prepared shows the reason and refuses nothing, and so does an
+error while the offers are listed. Leaving the console or switching project declines nothing: the project's next start
+offers it again.
 
 Passthrough (section 9.2): `ordo: <run> step <n> <id> (tty) has the terminal; keys go to the program only; Ctrl-]
 asks to cancel` when it starts, `ordo: step <n> ended rc <rc>; Enter returns to the console` when it ends.
@@ -2301,6 +2302,7 @@ submodule and writes nothing (D61).
 | V44 | the cancel request under Windows file sharing | 11.5 |
 | V45 | a liveness probe of `console.lock` that never holds it | 4.4, 17 |
 | V46 | a PTY child on Linux when a signal arrives between the fork and its pid in the process-group table | 9.1 |
+| V47 | Ctrl-] in VS Code's terminal with `terminal.integrated.allowChords = false` (D24) | 9.2 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31

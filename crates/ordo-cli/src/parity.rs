@@ -87,6 +87,20 @@ fn every_palette_entry_is_a_command_or_not_built_yet() {
     }
 }
 
+/// The help and docs/cli.md say so as long as a part is to come (D126), and no longer.
+#[test]
+fn the_console_is_called_partial_until_all_of_it_is_built_d126() {
+    let root = root();
+    let console = command(&root, &["console".to_owned()]).unwrap_or_else(|| panic!("no console"));
+    let help = console.get_long_about().map(ToString::to_string);
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli.md");
+    let docs = std::fs::read_to_string(docs).unwrap_or_else(|e| panic!("{e}"));
+    let partial = !ordo_tui::area::NOT_BUILT.is_empty();
+    for text in [help.unwrap_or_default(), docs] {
+        assert_eq!(text.contains("It is not complete yet"), partial, "{text}");
+    }
+}
+
 #[test]
 fn an_entrys_mode_is_the_commands_agent_mode() {
     let root = root();
