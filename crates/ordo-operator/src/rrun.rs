@@ -4,7 +4,7 @@
 //! document is the authority (hard rule 3).
 
 use crate::admission::Admission;
-use crate::human::{Human, approve_run};
+use crate::human::{Approval, Human, Phase, ask_run};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -441,10 +441,18 @@ pub(crate) fn approve_and_run(
     table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
+    human.phase(Phase::Approval);
+    human.view(true);
     crate::pipeline::show(p, project, human);
-    if approve_run(human, &p.run_id, &p.doc_sha256) {
-        let _held = crate::interrupts::hold();
-        return crate::prun::execute(project, store, p, table, human);
+    human.view(false);
+    match ask_run(human, &p.run_id, &p.doc_sha256) {
+        Approval::Approved => {
+            let _held = crate::interrupts::hold();
+            return crate::prun::execute(project, store, p, table, human);
+        }
+        // D127: nothing is written, so the run is offered again.
+        Approval::Left => return Ok(Exit::Ok),
+        Approval::Declined | Approval::Interrupt => {}
     }
     let created = crate::prun::created_fields(p);
     crate::approve::refuse_as(

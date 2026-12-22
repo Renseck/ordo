@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 
 use ordo_exec::stream::Stream;
 use ordo_exec::visible::{RESET, field};
+use ordo_model::ProjectConfig;
 use ordo_model::record::{CancelRecord, CancelSource, Requester};
 use ordo_store::cancel::{FinallyStep, Request, Taken};
 use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
 
-use crate::human::{Answer, Human, Kind, Line, Question, Sink, operator};
+use crate::human::{Answer, Human, Interrupt, Kind, Line, Phase, Question, Sink, operator};
 use crate::out::note;
 use crate::runs::now;
 
@@ -77,10 +78,9 @@ impl<H: Human> Attended<H> {
         self.requests.sub = Some(sub.to_owned());
     }
 
-    /// The client, for a test that looks at what it was shown.
-    #[cfg(test)]
-    pub(crate) fn shown(&self) -> &H {
-        &self.human
+    /// The client itself.
+    pub(crate) fn client(self) -> H {
+        self.human
     }
 
     fn show_notes(&mut self) {
@@ -163,6 +163,27 @@ impl Requests {
     }
 }
 
+/// What a cancel of `target` asks (`ordo cancel`, the console): in the finally phase, about the
+/// step the run is at. `events` is the run's journal.
+pub fn cancel_question(target: &str, step: Option<&FinallyStep>, events: &[Event]) -> String {
+    let before = if ordo_store::view::cancelled_before(events) {
+        " and was already cancelled"
+    } else {
+        ""
+    };
+    let Some(s) = step else {
+        return match before {
+            "" => format!("cancel the run {target}? [y/N] "),
+            _ => format!("the run {target} was already cancelled; cancel the run again? [y/N] "),
+        };
+    };
+    format!(
+        "the run {target} is in its finally phase{before}; cancel its finally step {} ({})? [y/N] ",
+        field(&s.id),
+        s.n
+    )
+}
+
 /// The requester's labels for the operator: nobody verified them.
 fn who(r: &Request) -> String {
     let tty = r.tty.as_deref().unwrap_or("no terminal name");
@@ -216,11 +237,11 @@ fn journal(store: &ProjectStore, run: &str, fields: Value) -> std::io::Result<()
     )
 }
 
-/// Operator-client start: no request in `cancel/` is for a run this client runs. Each is
-/// removed, and journaled in its run when that exists. Returns the lines to report; what fails
-/// for one request is reported too, and never keeps the client from starting.
-pub fn sweep(store: &ProjectStore) -> Vec<String> {
-    match store.take_cancel_requests() {
+/// Removes every request in `cancel/` for a run or submission that `runs_here` does not claim,
+/// and journals it in its run when that exists. Returns the lines to report; what fails for one
+/// request is reported too, and never stops the client.
+pub(crate) fn sweep(store: &ProjectStore, runs_here: &dyn Fn(&str) -> bool) -> Vec<String> {
+    match store.take_cancel_requests(runs_here) {
         Ok(taken) => taken
             .into_iter()
             .flat_map(|t| sweep_one(store, t))
@@ -319,8 +340,20 @@ impl<H: Human> Human for Attended<H> {
         }
     }
 
-    fn interrupted(&mut self) -> bool {
+    fn interrupted(&mut self) -> Interrupt {
         self.human.interrupted()
+    }
+
+    fn phase(&mut self, phase: Phase) {
+        self.human.phase(phase);
+    }
+
+    fn definitions(&mut self, config: &ProjectConfig) {
+        self.human.definitions(config);
+    }
+
+    fn view(&mut self, on: bool) {
+        self.human.view(on);
     }
 
     fn live(&mut self, stream: Stream, text: &str) {
@@ -354,6 +387,7 @@ impl<H: Human> Human for Attended<H> {
     }
 
     fn at_finally(&mut self, run: &str, step: Option<FinallyStep>) {
+        self.human.at_finally(run, step.clone());
         match step {
             Some(s) => self.requests.finally.insert(run.to_owned(), s),
             None => self.requests.finally.remove(run),
@@ -407,8 +441,8 @@ mod tests {
             }
             q.answer(if stopped { Line::Requested } else { Line::Eof })
         }
-        fn interrupted(&mut self) -> bool {
-            false
+        fn interrupted(&mut self) -> Interrupt {
+            Interrupt::No
         }
         fn live(&mut self, _: Stream, text: &str) {
             self.0.push_str(text);
@@ -550,14 +584,14 @@ mod tests {
         send(&store, 1);
         std::fs::write(store.dir().join("cancel").join("junk.json"), "{}")
             .unwrap_or_else(|e| panic!("{e}"));
-        let lines = sweep(&store).join("\n");
+        let lines = sweep(&store, &|_| false).join("\n");
         assert!(lines.contains("not journaled"), "{lines}");
         assert!(lines.contains("junk.json removed"), "{lines}");
         // Without a tmp/ directory nothing can be claimed.
         send(&store, 1);
         let _ = std::fs::remove_dir_all(store.tmp());
         std::fs::write(store.tmp(), "").unwrap_or_else(|e| panic!("{e}"));
-        let lines = sweep(&store).join("\n");
+        let lines = sweep(&store, &|_| false).join("\n");
         assert!(lines.contains("cannot be removed"), "{lines}");
         let _ = std::fs::remove_dir_all(store.dir());
     }

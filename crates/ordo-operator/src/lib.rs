@@ -10,6 +10,7 @@ mod artifacts;
 mod blackout;
 mod choices;
 pub mod ctx;
+mod desk;
 mod driver;
 mod echeck;
 pub mod facts;
@@ -20,6 +21,7 @@ mod locks;
 mod out;
 mod passthrough;
 pub mod pipeline;
+pub mod prompt;
 mod prun;
 pub mod prune;
 pub mod recovery;
@@ -27,6 +29,9 @@ pub mod requests;
 pub mod rrun;
 pub mod runs;
 pub mod session;
+pub mod supervisor;
+#[cfg(test)]
+mod supervisor_tests;
 #[cfg(test)]
 mod testing;
 mod trees;

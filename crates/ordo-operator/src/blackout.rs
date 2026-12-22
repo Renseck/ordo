@@ -1,7 +1,7 @@
 //! Blackout windows in the operator client (spec 11.2; D49, D88, D94): the check before a run
 //! step or a choices command, the wait as `blocked`, and the override with a note.
 
-use crate::human::{Human, Kind, Line, Note, Subject, ask, note};
+use crate::human::{Human, Interrupt, Kind, Line, Note, Phase, Subject, ask, note};
 use crate::out::say;
 use jiff::{SignedDuration, Timestamp};
 use ordo_config::blackout::{Hit, TZDB_CRATE, blocked, tzdb_version};
@@ -60,6 +60,21 @@ pub fn wait(
     journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
     human: &mut dyn Human,
 ) -> Input {
+    human.phase(Phase::Blackout);
+    let input = wait_in(config, w, hit, run, approvals, journal, human);
+    human.phase(Phase::Run);
+    input
+}
+
+fn wait_in(
+    config: &ProjectConfig,
+    w: &Waiting,
+    hit: &mut Hit,
+    run: &str,
+    approvals: &mut Vec<Approval>,
+    journal: &dyn Fn(&str, Value) -> std::io::Result<()>,
+    human: &mut dyn Human,
+) -> Input {
     loop {
         let until = hit.until.to_string();
         let _ = journal(
@@ -77,27 +92,30 @@ pub fn wait(
             if human.cancel_request(run) {
                 return Input::Cancel;
             }
-            if human.interrupted() {
-                match ask_window(human, &Subject::run(run)) {
-                    Answer::Cancel => {
-                        human.cancelled(run);
-                        return Input::Cancel;
-                    }
-                    Answer::Override(note) => {
-                        let approval = Approval {
-                            what: w.what.clone(),
-                            by: w.by.to_owned(),
-                            at: now(),
-                            sha256: String::new(),
-                            lints: Vec::new(),
-                            note: Some(note),
-                        };
-                        let _ = journal(CLEARED, json!({ "override": approval }));
-                        approvals.push(approval);
-                        return Input::BlackoutClear;
-                    }
-                    Answer::Wait => {}
+            let answer = match human.interrupted() {
+                Interrupt::No => Answer::Wait,
+                Interrupt::Pressed => ask_window(human, &Subject::run(run)),
+                Interrupt::Confirmed => Answer::Cancel,
+            };
+            match answer {
+                Answer::Cancel => {
+                    human.cancelled(run);
+                    return Input::Cancel;
                 }
+                Answer::Override(note) => {
+                    let approval = Approval {
+                        what: w.what.clone(),
+                        by: w.by.to_owned(),
+                        at: now(),
+                        sha256: String::new(),
+                        lints: Vec::new(),
+                        note: Some(note),
+                    };
+                    let _ = journal(CLEARED, json!({ "override": approval }));
+                    approvals.push(approval);
+                    return Input::BlackoutClear;
+                }
+                Answer::Wait => {}
             }
             if Timestamp::now() >= hit.until {
                 break;

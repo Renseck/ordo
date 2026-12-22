@@ -98,17 +98,23 @@ impl ProjectStore {
         self.take_cancel_file(&format!("{id}.json"))
     }
 
-    /// Takes everything in `cancel/` (operator-client start). One entry that cannot be claimed
-    /// does not keep the others.
-    pub fn take_cancel_requests(&self) -> io::Result<Vec<Taken>> {
+    /// Takes everything in `cancel/`, except what `keep` claims by the id it is for: that is
+    /// asked after the directory was listed, so a run made meanwhile is not missed. One entry
+    /// that cannot be claimed does not keep the others.
+    pub fn take_cancel_requests(&self, keep: &dyn Fn(&str) -> bool) -> io::Result<Vec<Taken>> {
         let entries = match std::fs::read_dir(self.cancel_dir()) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
         let mut out = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().into_owned();
+        let names: Vec<_> = entries
+            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<_>>()?;
+        for name in names {
+            if name.strip_suffix(".json").is_some_and(keep) {
+                continue;
+            }
             out.extend(self.take_cancel_file(&name).unwrap_or_else(|e| {
                 let why = e.to_string();
                 Some(Taken::Unclaimed { name, why })
@@ -258,7 +264,9 @@ mod tests {
         ];
         for (name, text) in cases {
             std::fs::write(dir.join(&name), text).unwrap_or_else(|e| panic!("{e}"));
-            let taken = s.take_cancel_requests().unwrap_or_else(|e| panic!("{e}"));
+            let taken = s
+                .take_cancel_requests(&|_| false)
+                .unwrap_or_else(|e| panic!("{e}"));
             assert!(matches!(&taken[..], [Taken::Refused { .. }]), "{taken:?}");
             assert_eq!(std::fs::read_dir(&dir).map(|d| d.count()).ok(), Some(0));
         }
