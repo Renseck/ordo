@@ -75,10 +75,9 @@ impl Operated {
     }
 
     pub(crate) fn see_in(&mut self, width: u16, height: u16) -> String {
-        let (seen, now) = (
-            Arc::new(Snapshot::read(&self.s, &Snapshot::default())),
-            self.now,
-        );
+        let watch = self.c.watching();
+        let seen = Snapshot::read(&self.s, watch.as_ref(), &Snapshot::default());
+        let (seen, now) = (Arc::new(seen), self.now);
         self.c.update(seen, now);
         draw(width, height, |f| self.c.draw(f, now))
     }
@@ -139,6 +138,16 @@ impl Operated {
         flow
     }
 
+    /// Types the hash of the document that the prompt line asks about.
+    pub(crate) fn approve(&mut self) {
+        let asked = self.s.questions().into_iter().find(|a| a.active);
+        let sha = asked.and_then(|a| a.question.subject.sha256);
+        let sha = sha.unwrap_or_else(|| panic!("no document"));
+        self.see();
+        self.typed(&sha[..8]);
+        self.key(KeyCode::Enter);
+    }
+
     /// Types `text`, a key at a time.
     pub(crate) fn typed(&mut self, text: &str) {
         for c in text.chars() {
@@ -151,7 +160,7 @@ pub(crate) fn setup() -> Setup {
     let root = Command::new("ordo")
         .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))
-        .subcommand(Command::new("status"));
+        .subcommand(Command::new("status").arg(Arg::new("id")));
     Setup {
         root,
         theme: plain(),

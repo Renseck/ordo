@@ -107,6 +107,8 @@ pub struct Seen {
     pub record: Option<RunRecord>,
     /// Its title.
     pub title: String,
+    /// The submission it was taken from.
+    pub submission: Option<String>,
     /// Raw files whose sha256 no longer matches the record (D54), as `step <n> <stream>`.
     pub raw_mismatch: Vec<String>,
     /// What the run waits for from the human (`approve <step>`, `waiver <step>`, `finally
@@ -151,6 +153,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
     let created = events.first();
     let title = created.and_then(|e| str_of(e, "title")).unwrap_or_default();
+    let submission = created.and_then(|e| str_of(e, "submission"));
     let release_required = created
         .and_then(|e| e.fields.get("release_required"))
         .and_then(Value::as_bool)
@@ -173,6 +176,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             release_required,
             record,
             title,
+            submission,
             raw_mismatch: Vec::new(),
             next: None,
             blackout_until: None,
@@ -214,6 +218,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         release_required,
         record,
         title,
+        submission,
         raw_mismatch: Vec::new(),
         next,
         blackout_until,

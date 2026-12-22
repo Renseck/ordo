@@ -74,6 +74,8 @@ const fn typing(area: Area, name: &'static str, keys: &'static [Hint]) -> Pane {
 const SELECT: Hint = key("↑↓", "select");
 const SCROLL: Hint = key("↑↓", "scroll");
 const TO_VIEW: Hint = key("Tab", "keys to the view");
+const CANCEL: Hint = key("c Ctrl-C", "cancel");
+const NEXT_PANE: Hint = key("Tab", "next pane");
 const FILTER: Hint = key("/", "filter");
 const GO_RUN: Hint = key("g", "go to the run");
 const JSON: Hint = key("J", "JSON");
@@ -82,7 +84,7 @@ const STREAM: Hint = key("o", "out, err, merged");
 const RAW: Hint = key("R", "text or raw");
 
 /// Every pane with its keys.
-pub const PANES: [Pane; 26] = [
+pub const PANES: [Pane; 27] = [
     pane(
         Area::Tab(Tab::NeedsYou),
         "",
@@ -116,15 +118,21 @@ pub const PANES: [Pane; 26] = [
         &[
             SELECT,
             key("Enter", "record"),
-            key("c Ctrl-C", "cancel"),
+            CANCEL,
             key("f", "give the terminal"),
             key("m", "messages"),
             key("s", "state"),
             key("l", "limit"),
             key("A", "agent view"),
             JSON,
+            NEXT_PANE,
             FILTER,
         ],
+    ),
+    pane(
+        Area::Tab(Tab::Runs),
+        "agent sees",
+        &[SCROLL, JSON, CANCEL, NEXT_PANE],
     ),
     pane(
         Area::Tab(Tab::Runs),
@@ -136,6 +144,8 @@ pub const PANES: [Pane; 26] = [
             RAW,
             key("F", "follow"),
             key("t", "tail"),
+            CANCEL,
+            NEXT_PANE,
         ],
     ),
     pane(

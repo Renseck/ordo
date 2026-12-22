@@ -19,7 +19,13 @@ const STARTS: &str = "  ";
 /// A text as the human left it.
 #[derive(Debug, Default)]
 pub struct Text {
+    /// The text as it was set.
+    whole: String,
     lines: Vec<String>,
+    /// How many rows each line takes in `columns` columns. Counted once for a text and a width:
+    /// a drawing wraps only the lines on the screen, however long the text is.
+    counts: Vec<usize>,
+    columns: usize,
     top: usize,
     /// Stays at the end while the text grows.
     follow: bool,
@@ -31,8 +37,12 @@ pub struct Text {
 impl Text {
     /// The text as it is now; the place in it stays.
     pub fn set(&mut self, text: &str) {
-        let text = visible::text(text);
-        self.lines = text.lines().map(str::to_owned).collect();
+        if self.whole == text {
+            return;
+        }
+        text.clone_into(&mut self.whole);
+        self.lines = visible::text(text).lines().map(str::to_owned).collect();
+        self.columns = 0;
     }
 
     /// Whether the end stays in view while the text grows.
@@ -60,12 +70,12 @@ impl Text {
     /// Draws the rows from its place on.
     pub fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
         let columns = usize::from(area.width).saturating_sub(STARTS.len()).max(1);
-        let all = self.lines.iter().flat_map(|line| {
-            let rows = fit::rows(line, columns).into_iter().enumerate();
-            rows.map(|(n, r)| (if n == 0 { STARTS } else { GOES_ON }, r))
-        });
-        let all: Vec<_> = all.collect();
-        self.rows = all.len();
+        if self.columns != columns {
+            self.columns = columns;
+            let count = |line: &String| fit::count(line, columns);
+            self.counts = self.lines.iter().map(count).collect();
+            self.rows = self.counts.iter().sum();
+        }
         self.page = usize::from(area.height);
         let last = self.rows.saturating_sub(self.page);
         self.top = if self.follow {
@@ -73,7 +83,17 @@ impl Text {
         } else {
             self.top.min(last)
         };
-        for (n, (gutter, text)) in (0..area.height).zip(all.into_iter().skip(self.top)) {
+        // The line that the first row belongs to, and that row's place in it.
+        let (mut first, mut skip) = (0, self.top);
+        while self.counts.get(first).is_some_and(|n| *n <= skip) {
+            skip -= self.counts[first];
+            first += 1;
+        }
+        let rows = self.lines.iter().skip(first).flat_map(|line| {
+            let rows = fit::rows(line, columns).into_iter().enumerate();
+            rows.map(|(n, r)| (if n == 0 { STARTS } else { GOES_ON }, r))
+        });
+        for (n, (gutter, text)) in (0..area.height).zip(rows.skip(skip)) {
             let gutter = Span::styled(gutter, theme.dim());
             f.render_widget(Line::from(vec![gutter, Span::raw(text)]), row(area, n));
         }
@@ -96,6 +116,24 @@ mod tests {
             "rm -rf build                    + /\n\u{1b}[1A\ttab\r\n漢字漢字漢字漢字漢字漢字\n",
         );
         insta::assert_snapshot!(shown(&mut text, 24, 8));
+    }
+
+    #[test]
+    fn a_place_in_a_long_text_is_the_same_as_when_all_of_it_was_wrapped() {
+        let line = |i: usize| format!("{i} {}\n", "漢x".repeat(i % 40));
+        let whole: String = (0..5000).map(line).collect();
+        let all = whole.lines().flat_map(|l| fit::rows(l, 18));
+        let all: Vec<String> = all.collect();
+        let mut text = Text::default();
+        text.set(&whole);
+        shown(&mut text, 20, 3);
+        assert_eq!(text.rows, all.len());
+        for _ in 0..700 {
+            text.go(Move::PageDown);
+        }
+        let seen = shown(&mut text, 20, 3);
+        let row = |n: usize| all[text.top + n].trim_end();
+        assert!((0..3).all(|n| seen.contains(row(n))), "{seen}");
     }
 
     #[test]

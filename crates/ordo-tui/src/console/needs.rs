@@ -6,17 +6,6 @@ use ratatui::crossterm::event::KeyCode;
 
 use crate::testing::Operated;
 
-/// Types the hash of the document that is asked about.
-fn approve(o: &mut Operated) {
-    o.until("approve: type");
-    let asked = o.s.questions().into_iter().find(|a| a.active);
-    let sha = asked.and_then(|a| a.question.subject.sha256);
-    let sha = sha.unwrap_or_else(|| panic!("no document"));
-    o.see();
-    o.typed(&sha[..8]);
-    o.key(KeyCode::Enter);
-}
-
 #[test]
 fn a_question_is_listed_and_answered_from_here() {
     let Some(mut o) = Operated::new("needs") else {
@@ -47,7 +36,8 @@ fn a_question_is_listed_and_answered_from_here() {
     o.typed("1");
     // `a` answers the selected one.
     o.typed("a");
-    approve(&mut o);
+    o.until("approve: type");
+    o.approve();
     let seen = o.until("ended, exit 0");
     assert!(seen.contains(&format!("approve {}", subs[1])), "{seen}");
     let ended = |o: &Operated, id| o.s.flows().iter().any(|f| f.id == id && f.ended.is_some());
@@ -89,7 +79,8 @@ fn an_open_recovery_offer_refuses_a_take_and_is_answered_here_d127() {
     o.until("! recovery offered");
     assert_eq!(o.s.offers().len(), 1);
     o.key(KeyCode::Enter);
-    approve(&mut o);
+    o.until("approve: type");
+    o.approve();
     o.until("exit 0");
     assert!(o.s.offers().is_empty());
 }
@@ -133,7 +124,8 @@ fn a_blocked_run_is_listed_with_its_reason_and_needs_no_answer() {
         return;
     };
     o.take("s-1");
-    approve(&mut o);
+    o.until("approve: type");
+    o.approve();
     let runs = |o: &Operated| {
         let step = |p: &Phase| matches!(p, Phase::Step { .. });
         o.s.flows().iter().any(|f| step(&f.phase))
@@ -142,7 +134,8 @@ fn a_blocked_run_is_listed_with_its_reason_and_needs_no_answer() {
         std::thread::yield_now();
     }
     o.take("s-2");
-    approve(&mut o);
+    o.until("approve: type");
+    o.approve();
     o.until("blocked: lock host:a is held by run");
     o.typed("1");
     let holder = o.s.flows()[0].run.clone().unwrap_or_default();

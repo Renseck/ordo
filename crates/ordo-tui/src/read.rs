@@ -2,7 +2,7 @@
 //! neither the keys nor a question. Disk is history here (hard rule 6 of spec 17.1); nothing
 //! read this way is ever acted on.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use ordo_model::record::RunState;
 use ordo_operator::facts::{self, QueueEntry, RunList};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
+use ordo_operator::watched::{Watch, Watched, watched};
 
 /// How long a reading may be old before the next one starts.
 const EVERY: Duration = Duration::from_millis(500);
@@ -24,6 +25,8 @@ pub struct Snapshot {
     pub queue: Result<Vec<Arc<QueueEntry>>, String>,
     /// Every run.
     pub runs: RunList,
+    /// The run the human watches.
+    pub watched: Option<Arc<Watched>>,
 }
 
 impl Default for Snapshot {
@@ -32,18 +35,22 @@ impl Default for Snapshot {
             status: None,
             queue: Ok(Vec::new()),
             runs: RunList::default(),
+            watched: None,
         }
     }
 }
 
 impl Snapshot {
-    /// Reads now; `before` is the last reading, whose files that never change are kept.
-    pub fn read(supervisor: &Supervisor, before: &Snapshot) -> Snapshot {
+    /// Reads now, `watch` too; `before` is the last reading, whose files that never change are
+    /// kept.
+    pub fn read(supervisor: &Supervisor, watch: Option<&Watch>, before: &Snapshot) -> Snapshot {
+        let store = supervisor.session().store();
         let known = before.queue.as_deref().unwrap_or_default();
         Snapshot {
             status: Some(facts::overview(supervisor.session())),
-            queue: facts::queue(supervisor.session().store(), known),
-            runs: facts::run_list(supervisor.session().store(), &before.runs),
+            queue: facts::queue(store, known),
+            runs: facts::run_list(store, &before.runs),
+            watched: watch.map(|w| watched(store, w, before.watched.as_ref())),
         }
     }
 
@@ -122,8 +129,23 @@ impl Snapshot {
 
 #[derive(Default)]
 struct Shared {
-    seen: Mutex<(Arc<Snapshot>, bool)>,
-    stop: Condvar,
+    at: Mutex<At>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct At {
+    seen: Arc<Snapshot>,
+    watch: Option<Watch>,
+    /// The human watches something else: it is read at once.
+    now: bool,
+    stop: bool,
+}
+
+impl Shared {
+    fn at(&self) -> MutexGuard<'_, At> {
+        self.at.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Reads again and again on a thread of its own until it is dropped. It also removes the cancel
@@ -137,20 +159,24 @@ impl Reader {
     /// Starts reading.
     pub fn start(supervisor: Arc<Supervisor>) -> std::io::Result<Reader> {
         let shared = Arc::<Shared>::default();
-        let at = Arc::clone(&shared);
+        let theirs = Arc::clone(&shared);
         let run = move || {
-            let mut before = Arc::<Snapshot>::default();
             loop {
                 let began = Instant::now();
                 supervisor.sweep();
-                let seen = Arc::new(Snapshot::read(&supervisor, &before));
-                before = Arc::clone(&seen);
+                let (watch, before) = {
+                    let mut at = theirs.at();
+                    at.now = false;
+                    (at.watch.clone(), Arc::clone(&at.seen))
+                };
+                let seen = Snapshot::read(&supervisor, watch.as_ref(), &before);
                 // A state dir that takes long to read is read less often.
                 let pause = EVERY.max(began.elapsed() * 3);
-                let mut to = at.seen.lock().unwrap_or_else(PoisonError::into_inner);
-                to.0 = seen;
-                let wait = at.stop.wait_timeout_while(to, pause, |(_, stop)| !*stop);
-                if wait.unwrap_or_else(PoisonError::into_inner).0.1 {
+                let mut at = theirs.at();
+                at.seen = Arc::new(seen);
+                let idle = |at: &mut At| !at.stop && !at.now;
+                let wait = theirs.changed.wait_timeout_while(at, pause, idle);
+                if wait.unwrap_or_else(PoisonError::into_inner).0.stop {
                     return;
                 }
             }
@@ -164,16 +190,25 @@ impl Reader {
 
     /// The last reading.
     pub fn seen(&self) -> Arc<Snapshot> {
-        let seen = self.shared.seen.lock();
-        Arc::clone(&seen.unwrap_or_else(PoisonError::into_inner).0)
+        Arc::clone(&self.shared.at().seen)
+    }
+
+    /// What the human watches from now on.
+    pub fn watch(&self, watch: Option<Watch>) {
+        let mut at = self.shared.at();
+        if at.watch == watch {
+            return;
+        }
+        at.watch = watch;
+        at.now = true;
+        self.shared.changed.notify_all();
     }
 }
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        let seen = self.shared.seen.lock();
-        seen.unwrap_or_else(PoisonError::into_inner).1 = true;
-        self.shared.stop.notify_all();
+        self.shared.at().stop = true;
+        self.shared.changed.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

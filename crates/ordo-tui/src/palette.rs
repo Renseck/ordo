@@ -441,9 +441,25 @@ impl Palette {
             let here = of.path == path && matches!(e.place, Place::None(_));
             (of.path.is_empty() || here) && of.flag.is_some_and(|f| given(&f))
         };
+        let command = path
+            .iter()
+            .try_fold(&self.root, |c, p| c.find_subcommand(p));
+        let mut values = command.into_iter().flat_map(Command::get_positionals);
+        let valued = values.any(|p| given(p.get_id().as_str()));
+        // A command for one run has another place than the same for all of them.
+        let exact = |e: &&Entry| {
+            let of = words(&self.root, e.usage);
+            of.path == path
+                && match (valued, of.flag) {
+                    (true, flag) => of.value && flag.is_none(),
+                    (false, Some(flag)) => given(&flag),
+                    (false, None) => false,
+                }
+        };
         let own = |e: &&Entry| words(&self.root, e.usage).path == path;
-        let entry = ENTRIES.iter().find(first);
-        let Some(entry) = entry.or_else(|| ENTRIES.iter().find(own)) else {
+        let all = || ENTRIES.iter();
+        let entry = all().find(first).or_else(|| all().find(exact));
+        let Some(entry) = entry.or_else(|| all().find(own)) else {
             return Went::Says(format!("no place for {:?}", path.join(" ")));
         };
         went(entry, Some(at.clone()))
@@ -623,12 +639,14 @@ mod tests {
     fn a_line_is_read_as_the_command_line_reads_it() {
         assert_eq!(enter("pru"), "now prune ");
         assert_eq!(enter(":ordo log"), enter("log"));
-        assert!(enter("log").contains("3 Runs is not built yet; use ordo log <id>"));
-        assert!(enter("log r-1 --step 2").contains("ordo log <id>"));
+        assert_eq!(enter("log"), "to log <id>");
+        assert_eq!(enter("log r-1 --step 2"), "to log <id>");
+        assert_eq!(enter("approve"), "to approve");
+        assert_eq!(enter("approve s-1"), "to approve <sub-id>");
+        assert!(enter("prune").contains("7 Health is not built yet; use ordo prune"));
         assert!(enter("log r-1 --nope").contains("unexpected argument '--nope'"));
         assert!(enter("log --step 2").contains("required arguments"));
         assert!(enter("prune --help").contains("Offers old runs"));
-        assert_eq!(enter("approve"), "to approve");
         assert!(enter("start x").contains("close the console and use ordo start"));
         assert_eq!(enter("submit block x"), "to submit block <file>");
         assert_eq!(enter("xyz"), "no ordo command \"xyz\"");

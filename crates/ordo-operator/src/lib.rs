@@ -35,6 +35,7 @@ mod supervisor_tests;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod trees;
+pub mod watched;
 
 pub use ordo_store::QueueState;
 pub use ordo_store::exit::{CmdResult, Exit, Fail};
