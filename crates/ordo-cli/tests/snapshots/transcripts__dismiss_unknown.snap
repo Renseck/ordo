@@ -1,0 +1,7 @@
+---
+source: crates/ordo-cli/tests/transcripts.rs
+expression: "transcript(&f, &mut pty)"
+---
+ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
+ordo: obligation arm:alpha is not open
+[exit 12]

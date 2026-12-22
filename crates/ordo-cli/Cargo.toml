@@ -24,7 +24,9 @@ ordo-store.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 portable-pty.workspace = true
+regex.workspace = true
 
 [lints]
 workspace = true

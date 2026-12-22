@@ -1,0 +1,48 @@
+---
+source: crates/ordo-cli/tests/transcripts.rs
+expression: "transcript(&f, &mut pty)"
+---
+ordo: state dir overridden by ORDO_STATE_DIR=<root>/state
+ordo: r-<id1>: marked interrupted
+------------------------------------------------------------------------
+crash: recovery of r-<id1>: crash
+RECOVERY of interrupted run r-<id1>: its finally steps, from its stored approval document
+!!! IN FLIGHT when the operator client died: hang (included)
+var main.x = "seven"
+pipeline file: .ordo/pipelines/crash.toml
+definitions: the working tree (no ref)
+executor: sh (Sh, <os>, Local, Stdin hand-off) program <sh>
+executor sh: unverified (no check ran)
+tree: none; only the step text is pinned
+run locks: none
+------------------------------------------------------------------------
+step 1 hang (finally, always): run on sh; timeout none; rc expected 0
+no gates: cleanup
+step text:
+------------------------------------------------------------------------
+export ORDO_RUN_ID='r-<id2>'
+export ORDO_STEP_ID='hang'
+# ORDO_NONCE: assigned at step start
+export ORDO_ARTIFACTS='<root>/artifacts/r-<id2>'
+# ORDO_VAR_MAIN_X: assigned at step start from step main
+ordo__emit() { case "$2" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  case "$3" in (*'
+'*) printf 'ordo: newline in value of %s\n' "$2" >&2; return 2;; esac
+  case "$2" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\n' "$2" >&2; return 2;; esac
+  printf '::%s %s %s=%s\n' "$1" "$ORDO_NONCE" "$2" "$3"; }
+ordo_gate() { ordo__emit gate "$1" "$2"; }
+ordo_info() { ordo__emit info "$1" "$2"; }
+ordo_set()  { ordo__emit set  "$1" "$2"; }
+# --- step script ---
+echo "hang got $ORDO_VAR_MAIN_X"
+while [ ! -e '<root>/stop' ]; do :; done
+release: required before the agent reads output
+------------------------------------------------------------------------
+document sha256: <sha256>
+approve: type the first 8 hex digits of the document sha256, or n to decline: <short>
+--- step 1 hang
+hang got seven
+r-<id2>: succeeded
+the agent sees output after `ordo release r-<id2>`
+the queue is empty
+[exit 0]
