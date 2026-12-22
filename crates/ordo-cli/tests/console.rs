@@ -3,37 +3,13 @@
 
 mod common;
 
-use common::{Fixture, Pty, code, err, submit};
+use common::console::{console, hash, pause};
+use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
 const BLOCK: &str = r#"{"schema": 1, "kind": "block", "title": "TITLE", "executor": "sh", "script": "SCRIPT", "no_gates": "demo"}"#;
 
 fn block(title: &str, script: &str) -> String {
     BLOCK.replace("TITLE", title).replace("SCRIPT", script)
-}
-
-/// The console, past its start screen.
-fn console(f: &Fixture) -> Pty {
-    let mut pty = f.pty_of(&["console"], 140, 40, &[]);
-    pty.shows(&["start: done"]);
-    pty.type_bytes(b"\r");
-    pty.shows(&["[1 Needs you]"]);
-    pty
-}
-
-/// Input that came within the moment after a question is dropped; a human is slower.
-fn pause() {
-    std::thread::sleep(std::time::Duration::from_millis(300));
-}
-
-/// The first 8 digits of the hash in the view on the screen.
-fn hash(pty: &mut Pty) -> String {
-    pty.shows(&["approve: type the first 8 hex digits"]);
-    pause();
-    // The end of the document has its hash.
-    pty.type_bytes(b"\x1b[F");
-    let text = pty.shows(&["document sha256: "]);
-    let at = text.find("document sha256: ").unwrap_or_default() + 17;
-    text[at..].chars().take(8).collect()
 }
 
 #[test]
@@ -134,6 +110,89 @@ fn a_paste_answers_one_question_only() {
     pause();
     pty.type_bytes(b"q");
     assert_eq!(pty.wait(), 0, "{}", pty.text());
+}
+
+/// The console, with the approved step of [`TTY`] waiting for the terminal.
+fn waiting(f: &Fixture) -> Pty {
+    box_on_bash(f);
+    submit(f, TTY);
+    let mut pty = console(f);
+    pty.type_bytes(b"2");
+    pty.shows(&["[2 Queue]", "keys"]);
+    pty.type_bytes(b"\r");
+    let digits = hash(&mut pty);
+    pty.type_line(&digits);
+    pty.shows(&["step block waits for the terminal"]);
+    pause();
+    pty.type_bytes(b"1");
+    pty.shows(&["[1 Needs you]", "wants the terminal"]);
+    assert!(!pty.text().contains("st1>"), "nothing of it started");
+    pty
+}
+
+#[test]
+fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
+    let f = Fixture::new("console-tty");
+    let mut pty = waiting(&f);
+    pty.type_bytes(b"f");
+    pty.expect("st1>");
+    let seen = pty.screen();
+    assert!(!seen.alternate && seen.cursor, "{}", seen.text());
+    assert!(
+        seen.text().contains("step 1 block (tty) has the terminal"),
+        "{}",
+        seen.text()
+    );
+    // Ctrl-C is the program's; Ctrl-] is not, and q closes nothing.
+    pty.type_bytes(b"\x03");
+    let text = pty.expect("st2>");
+    assert!(text.contains("a=3") || text.contains("got-int"), "{text}");
+    pty.type_bytes(b"\x1d");
+    pty.expect("cancel the run? [y/N]");
+    pty.type_bytes(b"n");
+    pty.expect("ordo: resumed");
+    // What a program can leave behind is undone (V38).
+    pty.type_bytes(b"q");
+    let text = pty.expect("st3>");
+    assert!(text.contains("b=113"), "{text}");
+    pty.type_bytes(b"\r");
+    pty.expect("ended rc 0; Enter returns to the console");
+    assert!(!pty.screen().alternate, "the end stays until it is read");
+    pause();
+    pty.type_bytes(b"q");
+    pause();
+    assert!(!pty.screen().alternate);
+    pty.type_bytes(b"\r");
+    pty.shows(&["[1 Needs you]"]);
+    assert!(pty.screen().alternate);
+    pause();
+    pty.type_bytes(b"3");
+    pty.shows(&["[3 Runs]", "succeeded"]);
+    pty.type_bytes(b"q");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert_eq!(record(&f)["state"], "succeeded");
+}
+
+#[test]
+fn ctrl_bracket_cancels_a_tty_step_of_the_console() {
+    let f = Fixture::new("console-tty-cancel");
+    let mut pty = waiting(&f);
+    pty.type_bytes(b"f");
+    pty.expect("st1>");
+    pty.type_bytes(b"\x1d");
+    pty.expect("cancel the run? [y/N]");
+    pause();
+    pty.type_bytes(b"y");
+    pty.expect("Enter returns to the console");
+    pause();
+    pty.type_bytes(b"\r");
+    pty.shows(&["[1 Needs you]"]);
+    pause();
+    pty.type_bytes(b"3");
+    pty.shows(&["[3 Runs]", "cancelled"]);
+    pty.type_bytes(b"q");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert_eq!(record(&f)["state"], "cancelled");
 }
 
 /// The settings of the terminal come back too, and the step's tree is dead (V39).

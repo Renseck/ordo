@@ -188,11 +188,11 @@ pub trait Human: Sink {
     /// The flow gives it back.
     fn release_terminal(&mut self) {}
 
-    /// Gives the terminal to a tty step (spec 9.2).
-    fn enter_passthrough(&mut self);
+    /// Gives the terminal to a tty step (spec 9.2): `step` names its run, number and id.
+    fn enter_passthrough(&mut self, step: &str);
 
-    /// Takes the terminal back.
-    fn leave_passthrough(&mut self);
+    /// Takes the terminal back; the step ended with `rc`, when it has one.
+    fn leave_passthrough(&mut self, rc: Option<i32>);
 
     /// Writes a tty step's bytes to the terminal as they are.
     fn write_passthrough(&mut self, bytes: &[u8]);
@@ -447,8 +447,8 @@ mod tests {
             Interrupt::No
         }
         fn live(&mut self, _: Stream, _: &str) {}
-        fn enter_passthrough(&mut self) {}
-        fn leave_passthrough(&mut self) {}
+        fn enter_passthrough(&mut self, _: &str) {}
+        fn leave_passthrough(&mut self, _: Option<i32>) {}
         fn write_passthrough(&mut self, _: &[u8]) {}
         fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
             None

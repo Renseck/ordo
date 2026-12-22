@@ -419,10 +419,11 @@ fn run_in(
         } else {
             Io::UnixPty
         };
-        let mut screen = Passthrough::enter(human, job.run_id);
+        let step = format!("{} {}", job.n, job.id);
+        let mut screen = Passthrough::enter(human, job.run_id, &step);
         let run =
             ordo_exec::pty::run_pty_step(&spec, &mut streams, &mut NoCancel, Some(&mut screen));
-        drop(screen);
+        screen.ended(run.rc);
         (run, io)
     } else {
         let mut control = StepControl::new(human, job.run_id, true);
@@ -1552,8 +1553,8 @@ mod tests {
             Interrupt::No
         }
         fn live(&mut self, _: Stream, _: &str) {}
-        fn enter_passthrough(&mut self) {}
-        fn leave_passthrough(&mut self) {}
+        fn enter_passthrough(&mut self, _: &str) {}
+        fn leave_passthrough(&mut self, _: Option<i32>) {}
         fn write_passthrough(&mut self, _: &[u8]) {}
         fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
             None

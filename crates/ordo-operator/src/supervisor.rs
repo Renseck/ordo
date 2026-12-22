@@ -19,7 +19,7 @@ use ordo_store::cancel::FinallyStep;
 use crate::approve;
 use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
 
-pub use crate::desk::NotOffered;
+pub use crate::desk::{NotOffered, Tty};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
 use crate::human::{Kind, Line, Phase, Question, Sink, Subject, question};
@@ -496,6 +496,11 @@ impl Supervisor {
             ));
             Ok(())
         })
+    }
+
+    /// The terminal that a tty step gets. The first one stays.
+    pub fn lend(&self, tty: Arc<dyn Tty>) {
+        let _ = self.desk.tty.set(tty);
     }
 
     /// Gives the terminal to flow `id`, whose tty step waits for it, until that step ended or a

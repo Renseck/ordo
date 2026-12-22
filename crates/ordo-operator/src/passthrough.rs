@@ -15,22 +15,30 @@ pub const CANCEL_KEY: u8 = 0x1D;
 pub struct Passthrough<'a> {
     human: &'a mut dyn Human,
     run: &'a str,
+    rc: Option<i32>,
     asking: bool,
     cancel: bool,
     held: Vec<u8>,
 }
 
 impl<'a> Passthrough<'a> {
-    /// Enters raw mode, unless the session is raw already (Windows).
-    pub fn enter(human: &'a mut dyn Human, run: &'a str) -> Passthrough<'a> {
-        human.enter_passthrough();
+    /// Enters raw mode, unless the session is raw already (Windows). `step` is the step's
+    /// number and id.
+    pub fn enter(human: &'a mut dyn Human, run: &'a str, step: &str) -> Passthrough<'a> {
+        human.enter_passthrough(&format!("{run} step {step}"));
         Passthrough {
             human,
             run,
+            rc: None,
             asking: false,
             cancel: false,
             held: Vec::new(),
         }
+    }
+
+    /// The step ended with this rc; the terminal is taken back.
+    pub fn ended(mut self, rc: Option<i32>) {
+        self.rc = rc;
     }
 
     /// The operator's answer: `y` or `Y` cancels, anything else resumes. The key is consumed.
@@ -54,10 +62,10 @@ impl Drop for Passthrough<'_> {
     fn drop(&mut self) {
         // The program owned the terminal and may have left a style set (D110). The terminal is
         // taken back after a panic too; one more panic here would end ordo.
-        let human = &mut *self.human;
+        let (human, rc) = (&mut *self.human, self.rc);
         let back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             human.write_passthrough(RESET.as_bytes());
-            human.leave_passthrough();
+            human.leave_passthrough(rc);
         }));
         if let Err(panic) = back
             && !std::thread::panicking()

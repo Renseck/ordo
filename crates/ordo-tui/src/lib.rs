@@ -27,6 +27,7 @@ pub mod token;
 
 mod fit;
 mod flow;
+mod foreground;
 
 #[cfg(test)]
 mod testing;
