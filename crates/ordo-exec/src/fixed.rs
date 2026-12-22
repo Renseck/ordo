@@ -31,7 +31,7 @@ pub enum FixedEnd {
     Exited(Option<i32>),
     /// The timeout expired and the tree was killed.
     Timeout,
-    /// The spawn failed (the error kind).
+    /// The spawn failed: the program and the error.
     Spawn(String),
 }
 
@@ -88,7 +88,7 @@ pub fn run_fixed(cmd: &Fixed) -> FixedRun {
         Ok(t) => t,
         Err(e) => {
             return FixedRun {
-                end: FixedEnd::Spawn(format!("{}: {}", cmd.program.display(), e.kind())),
+                end: FixedEnd::Spawn(format!("{}: {e}", cmd.program.display())),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             };
