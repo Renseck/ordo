@@ -1,0 +1,8 @@
+---
+source: crates/ordo-tui/src/frame.rs
+expression: "draw(50, 4, |f| screen(f, &header(), &KEYS, plain()))"
+---
+"terminal too small: 50×4, needs 100×30            "
+"3 running or blocked, 3 waiting for you           "
+"                                                  "
+"                                                  "
