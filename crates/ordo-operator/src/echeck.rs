@@ -79,8 +79,7 @@ pub struct Checks {
 impl Checks {
     /// Runs the check of every executor of the project with one (operator-client start), and
     /// prints each result.
-    pub fn at_start(project: &Project, store: &ProjectStore, human: &mut dyn Sink) -> Checks {
-        let mut checks = Checks::default();
+    pub fn at_start(&mut self, project: &Project, store: &ProjectStore, human: &mut dyn Sink) {
         for (name, e) in &project.config.executors {
             if e.check.is_none() {
                 continue;
@@ -89,10 +88,9 @@ impl Checks {
                 continue;
             };
             let sha = ordo_exec::process::sha256_hex(table.to_string().as_bytes());
-            let r = checks.result(project, store, e, &sha);
+            let r = self.result(project, store, e, &sha);
             say!(human, "{}", r.line(name));
         }
-        checks
     }
 
     /// The result for an executor snapshot: the one this session has, or the check runs now

@@ -343,6 +343,11 @@ pub(crate) fn ignore_interrupts(on: bool) {
     IGNORE_INTERRUPT.store(on, Ordering::SeqCst);
 }
 
+/// Whether Ctrl-C leaves ordo alone now.
+pub(crate) fn interrupts_ignored() -> bool {
+    IGNORE_INTERRUPT.load(Ordering::SeqCst)
+}
+
 /// Ends planrun with `code` the way an interrupt does (D73, D91): every session's tree is
 /// killed, no destructor runs, nothing more is journaled. Windows: exiting closes every job
 /// handle, and `KILL_ON_JOB_CLOSE` kills the trees. Unix: every registered process group is

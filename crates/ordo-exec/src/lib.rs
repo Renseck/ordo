@@ -36,6 +36,11 @@ pub fn ignore_interrupts(on: bool) {
     kill::ignore_interrupts(on);
 }
 
+/// Whether Ctrl-C leaves ordo alone now.
+pub fn interrupts_ignored() -> bool {
+    kill::interrupts_ignored()
+}
+
 /// Whether a Ctrl-C arrived while interrupts were ignored (and clears it).
 pub fn take_interrupt() -> bool {
     kill::take_interrupt()

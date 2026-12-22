@@ -14,7 +14,6 @@ use ordo_exec::process::sha256_hex;
 use ordo_model::ProjectConfig;
 use ordo_model::record::{PolicyOutcome, RunState};
 use ordo_store::ProjectStore;
-use ordo_store::locks::ConsoleLock;
 use serde_json::{Value, json};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,66 +32,26 @@ use crate::pipeline::{self, Origin};
 use crate::prun;
 use crate::requests::{Attended, Cancelled, REQUESTED};
 use crate::runs::{self, event, now};
+use crate::session::Session;
 use crate::trees::{print_trees, tree_kind};
 
-/// The operator client's session: the project, the store, `console.lock`, the outer job's
-/// result (D27) and the terminal, after crash recovery.
-struct Session<H> {
-    project: Project,
-    store: ProjectStore,
-    _console: ConsoleLock,
-    outer: Result<(), String>,
-    table: Admission,
-    human: Attended<H>,
-    checks: Checks,
-}
-
+/// Line mode's start: every step of [`Session`] in one go, then the offers, one after another.
 fn session<H: Human>(
     flag: Option<&std::path::Path>,
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
-) -> Result<Session<H>, Fail> {
-    let project = ctx::load_project(flag)?;
-    let state = ctx::state(&project, true, out)?;
-    if !ordo_store::statedir::locks_observable(&state.facts, &state.resolved) {
-        return Err(Fail::new(
-            Exit::State,
-            "locks do not cross WSL and Windows (D15): run the operator client where the state dir is local",
-        ));
-    }
-    let store = state.store;
-    let Some(console) = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))? else {
-        return Err(Fail::new(
-            Exit::State,
-            "another operator client holds console.lock for this project",
-        ));
-    };
-    ordo_exec::install_interrupts();
-    // D27: without the outer job, tty steps are refused when taken; pipe steps are safe
-    // through the suspended spawn.
-    let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
-    for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
+) -> Result<(Session, Attended<H>), Fail> {
+    let mut s = Session::open(flag, out)?;
+    for line in s.recover()? {
         note!(out, "ordo: {line}");
     }
-    // D107: no request in cancel/ is for a run this client runs.
-    for line in crate::requests::sweep(&store) {
+    for line in s.sweep() {
         note!(out, "ordo: {line}");
     }
-    let mut human = Attended::new(human(), store.clone());
-    // D34: every executor with a check, once per operator-client start.
-    let mut checks = Checks::at_start(&project, &store, &mut human);
-    let table = Admission::default();
-    // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
-    crate::rrun::offer_all(&project, &store, &table, &mut human, &mut checks)?;
-    Ok(Session {
-        project,
-        store,
-        _console: console,
-        outer,
-        table,
-        human,
-        checks,
-    })
+    let mut human = Attended::new(human(), s.store.clone());
+    s.check_executors(&mut human);
+    crate::rrun::offer_all(&mut s, &mut human);
+    Ok((s, human))
 }
 
 /// `ordo approve [<sub-id>]`.
@@ -102,18 +61,18 @@ pub fn approve<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> CmdResult {
-    let mut s = session(flag, out, human)?;
-    let Some(id) = choose(&s.store, sub, &mut s.human)? else {
+    let (mut s, mut human) = session(flag, out, human)?;
+    let Some(id) = choose(&s.store, sub, &mut human)? else {
         return Ok(Exit::Ok);
     };
-    ordo_exec::ignore_interrupts(true);
+    let _held = crate::interrupts::hold();
     let bytes = s.store.take(&id).map_err(|_| {
         Fail::new(
             Exit::NotFound,
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
-    s.human.follow(&id);
+    human.follow(&id);
     // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let created = json!({ "submission": id, "submission_sha256": sha256_hex(&bytes) });
@@ -126,7 +85,6 @@ pub fn approve<H: Human>(
             RunState::Rejected,
             runs::INVALID,
         )?;
-        ordo_exec::ignore_interrupts(false);
         return Err(Fail::new(
             Exit::Invalid,
             format!(
@@ -135,13 +93,11 @@ pub fn approve<H: Human>(
             ),
         ));
     };
-    let result = if ordo_config::submission_kind(text).as_deref() == Some("start") {
-        take_start(&mut s.op(), &id, &bytes)
+    if ordo_config::submission_kind(text).as_deref() == Some("start") {
+        take_start(&mut s.op(&mut human), &id, &bytes)
     } else {
-        take_and_run(&mut s.op(), &id, &bytes)
-    };
-    ordo_exec::ignore_interrupts(false);
-    result
+        take_and_run(&mut s.op(&mut human), &id, &bytes)
+    }
 }
 
 /// `ordo start <pipeline> [--input k=v...]` (D35): the operator starts a pipeline; missing
@@ -153,7 +109,7 @@ pub fn start<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> CmdResult {
-    let mut s = session(flag, out, human)?;
+    let (mut s, mut human) = session(flag, out, human)?;
     let invalid = |m: String| Fail::new(Exit::Invalid, m);
     let loaded = s
         .project
@@ -168,18 +124,16 @@ pub fn start<H: Human>(
     let fixed: BTreeSet<String> = pending.keys().cloned().collect();
     let given =
         check_given(&loaded.pipeline, &given, &choices).map_err(|e| invalid(e.join("; ")))?;
-    ordo_exec::ignore_interrupts(true);
-    let result = start_with(
-        &mut s.op(),
+    let _held = crate::interrupts::hold();
+    start_with(
+        &mut s.op(&mut human),
         id,
         given,
         &pending,
         fixed,
         &choices,
         Origin::Start,
-    );
-    ordo_exec::ignore_interrupts(false);
-    result
+    )
 }
 
 /// What a taken run needs of the session.
@@ -192,14 +146,14 @@ struct Op<'a> {
     checks: &'a mut Checks,
 }
 
-impl<H: Human> Session<H> {
-    fn op(&mut self) -> Op<'_> {
+impl Session {
+    fn op<'a>(&'a mut self, human: &'a mut dyn Human) -> Op<'a> {
         Op {
             project: &self.project,
             store: &self.store,
             outer: &self.outer,
             table: &self.table,
-            human: &mut self.human,
+            human,
             checks: &mut self.checks,
         }
     }
