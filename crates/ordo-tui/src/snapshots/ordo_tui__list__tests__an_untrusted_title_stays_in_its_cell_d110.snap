@@ -1,0 +1,8 @@
+---
+source: crates/ordo-tui/src/list.rs
+expression: "shown(&mut list, 4)"
+---
+"  state           run     title                 "
+"> ○ queued        r-1     one\n> forged \x1b[2… "
+"  ○ queued        r-2     漢字漢字漢字漢字漢字… " Hidden by multi-width symbols: [(27, " "), (29, " "), (31, " "), (33, " "), (35, " "), (37, " "), (39, " "), (41, " "), (43, " "), (45, " ")]
+"                                                "
