@@ -30,6 +30,7 @@ use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{self, Origin};
 use crate::prun;
+use crate::requests::{Attended, Cancelled, REQUESTED};
 use crate::runs::{self, event, now};
 use crate::trees::{print_trees, tree_kind};
 
@@ -40,7 +41,7 @@ struct Session<H> {
     store: ProjectStore,
     _console: ConsoleLock,
     outer: Result<(), String>,
-    human: H,
+    human: Attended<H>,
     checks: Checks,
 }
 
@@ -71,7 +72,11 @@ fn session<H: Human>(
     for line in runs::recover(&store, &project.config).map_err(internal("crash recovery"))? {
         note!(out, "ordo: {line}");
     }
-    let mut human = human();
+    // D107: no request in cancel/ is for a run this client runs.
+    for line in crate::requests::sweep(&store) {
+        note!(out, "ordo: {line}");
+    }
+    let mut human = Attended::new(human(), store.clone());
     // D34: every executor with a check, once per operator-client start.
     let mut checks = Checks::at_start(&project, &store, &mut human);
     // Spec 11.6 step 3: an interrupted run's finally steps are offered, once.
@@ -104,6 +109,7 @@ pub fn approve<H: Human>(
             format!("{id} was withdrawn or taken meanwhile"),
         )
     })?;
+    s.human.follow(&id);
     // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let created = json!({ "submission": id, "submission_sha256": sha256_hex(&bytes) });
@@ -204,23 +210,26 @@ struct Ends<'a> {
 
 impl Ends<'_> {
     fn end(&self, created: Value, state: RunState, reason: &str) -> Result<String, Fail> {
+        self.end_with(created, state, reason, None)
+    }
+
+    /// Ends a run the human declined, or a request cancelled before it was approved (D107).
+    fn decline(&self, created: Value, cancel: Option<Cancelled>) -> Result<String, Fail> {
+        self.end_with(created, RunState::Rejected, "declined", cancel)
+    }
+
+    fn end_with(
+        &self,
+        created: Value,
+        state: RunState,
+        reason: &str,
+        cancel: Option<Cancelled>,
+    ) -> Result<String, Fail> {
+        let sub = self.sub.as_deref();
         let Some(pre) = &self.pre else {
-            return refuse(
-                self.store,
-                self.config,
-                self.sub.as_deref(),
-                created,
-                state,
-                reason,
-            );
+            return refuse_new(self.store, self.config, sub, created, state, reason, cancel);
         };
-        pre.end(
-            self.store,
-            &self.config.id,
-            self.sub.as_deref(),
-            state,
-            reason,
-        )?;
+        pre.end(self.store, &self.config.id, sub, state, reason, cancel)?;
         Ok(pre.run_id.clone())
     }
 }
@@ -278,7 +287,9 @@ fn start_with(
     let inputs = match form.ask(given, ends.pre.as_mut(), human) {
         Ok(inputs) => inputs,
         Err(FormEnd::Declined) => {
-            let run = ends.end(created, RunState::Rejected, "declined")?;
+            let id = ends.pre.as_ref().map(|p| p.run_id.clone()).or(sub);
+            let cancel = id.and_then(|id| human.cancel_of(&id));
+            let run = ends.decline(created, cancel)?;
             say!(human, "declined: {run}");
             return Ok(Exit::Rejected);
         }
@@ -345,11 +356,8 @@ fn start_with(
     };
     pipeline::show(&prepared, project, human);
     if !approve_run(human, &prepared.run_id, &prepared.doc_sha256) {
-        let run = ends.end(
-            prun::created_fields(&prepared),
-            RunState::Rejected,
-            "declined",
-        )?;
+        let cancel = human.cancel_of(&prepared.run_id);
+        let run = ends.decline(prun::created_fields(&prepared), cancel)?;
         say!(human, "declined: {run}");
         return Ok(Exit::Rejected);
     }
@@ -577,7 +585,7 @@ fn choose(
                     return Ok(Some(id.clone()));
                 }
             }
-            Line::Interrupt | Line::Eof => return Ok(None),
+            Line::Interrupt | Line::Eof | Line::Requested => return Ok(None),
         }
     }
 }
@@ -590,14 +598,27 @@ fn refuse(
     state: RunState,
     reason: &str,
 ) -> Result<String, Fail> {
+    refuse_new(store, config, sub, created, state, reason, None)
+}
+
+fn refuse_new(
+    store: &ProjectStore,
+    config: &ProjectConfig,
+    sub: Option<&str>,
+    created: Value,
+    state: RunState,
+    reason: &str,
+    cancel: Option<Cancelled>,
+) -> Result<String, Fail> {
     let suffix = ordo_store::files::random_hex(2).map_err(internal("random"))?;
     let run = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
-    refuse_as(store, config, &run, sub, created, state, reason)?;
+    refuse_as(store, config, &run, sub, created, state, reason, cancel)?;
     Ok(run)
 }
 
 /// Ends run `run` before it ran: `created`, then `ended` with `state` and `reason`, and its
-/// bare record.
+/// bare record. A request that cancelled it is journaled in between (D107).
+#[allow(clippy::too_many_arguments)]
 pub fn refuse_as(
     store: &ProjectStore,
     config: &ProjectConfig,
@@ -606,6 +627,7 @@ pub fn refuse_as(
     created: Value,
     state: RunState,
     reason: &str,
+    cancel: Option<Cancelled>,
 ) -> Result<(), Fail> {
     let run = run.to_owned();
     store.create_run(&run).map_err(internal("run"))?;
@@ -617,11 +639,17 @@ pub fn refuse_as(
     if let Some(sub) = sub {
         let _ = store.finish_take(sub);
     }
+    if let Some(fields) = cancel.as_ref().and_then(|c| c.event.clone()) {
+        store
+            .append_event(&run, &event(REQUESTED, start, fields))
+            .map_err(internal("journal"))?;
+    }
     let ended = json!({ "state": runs::state_name(state), "reason": reason });
     store
         .append_event(&run, &event("ended", start, ended))
         .map_err(internal("journal"))?;
-    let record = runs::bare_record(&config.id, &run, &created, state, reason);
+    let mut record = runs::bare_record(&config.id, &run, &created, state, reason);
+    record.cancel = cancel.map(|c| c.record);
     store.write_record(&record).map_err(internal("record"))?;
     Ok(())
 }
@@ -727,13 +755,14 @@ fn take_and_run(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
     }
     if !approve_run(human, &prepared.run_id, &prepared.doc_sha256) {
         let created = created_fields(&prepared, sub);
-        let run = refuse(
+        let run = refuse_new(
             store,
             config,
             Some(sub),
             created,
             RunState::Rejected,
             "declined",
+            human.cancel_of(&prepared.run_id),
         )?;
         say!(human, "declined: {run}");
         return Ok(Exit::Rejected);

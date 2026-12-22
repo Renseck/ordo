@@ -11,6 +11,17 @@
         "$ref": "#/$defs/Approval"
       }
     },
+    "cancel": {
+      "description": "The run's first cancel, when it was cancelled (D107).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CancelRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "choices": {
       "description": "The `choices.command` runs of the input form, in the order they ran (D36).",
       "type": "array",
@@ -283,6 +294,56 @@
         "sha256",
         "role",
         "deleted"
+      ]
+    },
+    "CancelRecord": {
+      "description": "How a run was cancelled (D107).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it was applied (UTC, RFC 3339).",
+          "type": "string"
+        },
+        "by": {
+          "description": "The operator, or the requester's label.",
+          "type": "string"
+        },
+        "requester": {
+          "description": "The requester's labels, for a request.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Requester"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "description": "The operator client or a request.",
+          "$ref": "#/$defs/CancelSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "at",
+        "by"
+      ]
+    },
+    "CancelSource": {
+      "description": "Where a run's cancel came from (D107).",
+      "oneOf": [
+        {
+          "description": "The operator client that ran it.",
+          "type": "string",
+          "const": "console"
+        },
+        {
+          "description": "A request by `ordo cancel`.",
+          "type": "string",
+          "const": "request"
+        }
       ]
     },
     "CheckState": {
@@ -1062,6 +1123,39 @@
         "by",
         "at",
         "sha256"
+      ]
+    },
+    "Requester": {
+      "description": "Who asked for a cancel from outside, as they said: nothing here is verified.",
+      "type": "object",
+      "properties": {
+        "by": {
+          "description": "The OS user.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The process id.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tty": {
+          "description": "The terminal, when it has a name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified": {
+          "description": "Always false: the labels are the requester's own.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "pid",
+        "verified"
       ]
     },
     "Rotation": {

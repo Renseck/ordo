@@ -3,7 +3,7 @@
 //! the record. Only the operator client calls it, after the human approved (hard rule 3); the
 //! executed text is the in-memory approved copy.
 
-use crate::human::{self, Human, Note, Sink, Subject, operator, yes};
+use crate::human::{self, Human, Note, Sink, Subject, confirm_cancel, operator};
 use crate::out::{note, say};
 use crate::passthrough::Passthrough;
 use ordo_exec::visible::{LiveEcho, RESET, field};
@@ -234,15 +234,14 @@ impl Drop for StepControl<'_> {
 
 impl Control for StepControl<'_> {
     fn cancel_requested(&mut self) -> bool {
+        if self.human.cancel_request(self.run) {
+            return true;
+        }
         if !self.human.interrupted() {
             return false;
         }
         self.reset_style();
-        yes(
-            &mut *self.human,
-            &Subject::run(self.run),
-            "\r\ncancel the run? [y/N] ",
-        )
+        confirm_cancel(&mut *self.human, self.run, "\r\ncancel the run? [y/N] ")
     }
 
     fn now(&self) -> String {
@@ -390,7 +389,7 @@ pub fn run_job(
         } else {
             Io::UnixPty
         };
-        let mut screen = Passthrough::enter(human);
+        let mut screen = Passthrough::enter(human, job.run_id);
         let run =
             ordo_exec::pty::run_pty_step(&spec, &mut streams, &mut NoCancel, Some(&mut screen));
         drop(screen);
@@ -1158,6 +1157,7 @@ pub fn execute(
         tzdb: Some(crate::blackout::tzdb()),
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
+        cancel: human.cancel_of(&p.run_id).map(|c| c.record),
         release: None,
     };
     store.write_record(&record).map_err(internal("record"))?;
@@ -1217,7 +1217,10 @@ pub fn wait_for_locks(
 ) -> Input {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if human.interrupted() && yes(human, &Subject::run(run), "cancel the run? [y/N] ") {
+        if human.cancel_request(run) {
+            return Input::Cancel;
+        }
+        if human.interrupted() && confirm_cancel(human, run, "cancel the run? [y/N] ") {
             return Input::Cancel;
         }
         match acquire_all(store.dir(), locks) {
@@ -1258,6 +1261,7 @@ pub fn ask_waivers(
         let note = match human::note(human, &Subject::run(run), &prompt) {
             Note::Text(note) => note,
             Note::Interrupt => {
+                human.cancelled(run);
                 answers.push(Input::Cancel);
                 return answers;
             }

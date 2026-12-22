@@ -7,7 +7,7 @@ carries its VERIFY number (section 22). No plan step or test may rely on an (I) 
 Amended for P1 (2026-12-19): D28-D55 and D57-D63 as decided in the P1 review (D56 withdrawn), D60 amended and
 D64-D75 added in the P1a review; their texts are in the sections they change and in `docs/decisions.md`.
 
-Amended for P2 (2026-12-21): D100-D124, in sections 3, 4.3, 4.4, 7.5, 9.2, 11.2, 11.5, 11.8, 12.3, 12.5, 13.1, 13.4 and 17; the coverage matrix of
+Amended for P2 (2026-12-21): D100-D125, in sections 3, 4.3, 4.4, 7.5, 9.2, 11.2, 11.5, 11.8, 12.3, 12.5, 13.1, 13.4 and 17; the coverage matrix of
 the console is `docs/console.md`. Path:line citations in these amendments refer to commit `671925c`; the tasks that
 move the code update them.
 
@@ -618,6 +618,8 @@ Inputs in a start request (D35):
     recorded as approval `override:choices:<input>`;
   - `timeout` is required; rc must be 0; empty lines are skipped; a duplicate value is an error; any error ends
     the form and the run is `rejected`, reason `invalid`, exit 10;
+  - while it runs, Ctrl-C asks `cancel the run? [y/N]`; `y`, or a cancel request (section 11.5), kills its process tree
+    and the form ends `rejected`, `declined`, exit 5 (D124).
   - its output is redacted before it is recorded; its hand-off file is removed on every exit path, crash recovery
     included;
   - the run is created when the request is taken, so the command's rc, output and values are recorded in it even
@@ -646,8 +648,6 @@ dialect, never spliced into the script. Each step's final step text is recorded 
 
 Static and run-time parts (D28):
 
-  - while it runs, Ctrl-C asks `cancel the run? [y/N]`; `y`, or a cancel request (section 11.5), kills its process tree
-    and the form ends `rejected`, `declined`, exit 5 (D124).
 - The run's approval document carries, per step, the static step text: the assignments known at approval
   (`ORDO_RUN_ID`, `ORDO_STEP_ID`, `ORDO_ARTIFACTS`, `ORDO_ARTIFACT_<NAME>`, `ORDO_INPUT_<NAME>`), the helpers,
   `init`, the separator and the script, with one placeholder line per run-time assignment (`ORDO_NONCE` and each
@@ -731,6 +731,9 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
     client puts itself in a kill-on-close job at start; its children, the PTY child included, start inside that job.
     The per-run job is assigned right after the spawn. Residual: a grandchild the PTY child starts before that
     assignment escapes a per-run cancel, but not the outer job, which kills it when the operator client ends.
+    P2b narrows it (D125): right after the assignment, the child's descendants in the outer job join the per-run job,
+    until a pass finds nothing new. What remains is a process that detached from the console or whose parent already
+    exited.
     When the operator client cannot put itself in that job (D27), tty blocks are refused when taken, before anything
     is spawned: the run ends `rejected` with reason `no-outer-job`, exit 13, the OS error in the message. Pipe steps
     run normally. `ordo doctor` reports whether the outer job is available.
@@ -1379,29 +1382,41 @@ the run <id>? [y/N]`; on `y` it writes a request that the operator client runnin
 listener: the request is a file.
 
 - The request: `projects/<project-id>/cancel/<id>.json`, written atomically (section 4.3's temp file and rename),
-  `{ "schema": 1, "id": "<id>", "at": "<RFC 3339 UTC>", "by": "<os user>", "pid": <n>, "tty": "<name or null>" }`.
+  `{ "schema": 1, "id": "<id>", "at": "<RFC 3339 UTC>", "by": "<os user>", "pid": <n>, "tty": "<name or null>" }`,
+  with `"step": { "n": <n>, "id": "<id>" }` when it is for a finally step.
   `<id>` is a run id, or a submission id that follows its run once taken (as `wait` takes it).
 - The operator client polls `cancel/` with its other polls (the 50 ms cancel poll while a step runs, the prompt and
   wait loops). It reads a request with a size bound (4 KiB), refuses unknown fields, checks `schema`, checks that
   `id` passes `is_id` (`crates/ordo-store/src/files.rs:26`) and equals the file name, and renders every field through
   D110. A request that fails any check is removed and reported, never applied.
-- A request that is not applied (a finally offer, table below) is journaled as `cancel-requested` with `applied: false`
+- What a request is for. Before its y/N, `ordo cancel` reads the run's journal. In the finally phase the question names
+  the step the run is at (`the run <id> is in its finally phase; cancel its finally step <id> (<n>)? [y/N]`) and the
+  request carries that step; when the run, or a step of it, was already cancelled, the question says so. A request
+  without `step` applies only outside the finally phase; one with `step` applies only while the run is at exactly that
+  step, running or waiting. Any other is not applied, with the reason (`the run is now at its finally step <id>; run
+  ordo cancel again to cancel that step`), so a request meant for a main step never kills a clean-up it arrives at late.
+  The journal says where the run is: `finally-step` (section 12.1).
+- A request that is not applied (the rule above, a finally offer, a repeat) is journaled as `cancel-requested` with `applied: false`
   and the reason, and removed; `ordo cancel` prints that line and keeps waiting for the run, so the requester never
   sees a silent hang.
-- A valid request for a run this client runs is applied once: the client journals `cancel-requested` with the
-  request's fields, removes the file, then does exactly what its own cancel does at that point, without a y/N (the
-  requester answered one). A second request for the same run is removed and journaled as a repeat; it does nothing
-  new. At its start a client removes every request for a run it does not run and journals it in that run's journal
-  when the run exists (append-only, also after `ended`, as `artifact-deleted` is), else in its start report.
+- A request is claimed by renaming it into `tmp/` before it is read, so it is read once and a newer one is never
+  deleted unread. A valid request for a run this client runs is applied once: the client journals `cancel-requested` with the
+  request's fields, then does exactly what its own cancel does at that point, without a y/N (the
+  requester answered one). A second request for the same run outside its finally phase, or for the same finally step,
+  is removed and journaled as a repeat; it does nothing new. At its start a client removes every request for a run it does not run and journals it in that run's journal
+  when the run exists (append-only, also after `ended`, as `artifact-deleted` is), else in its start report. A request
+  it cannot remove or journal is reported and skipped; it never keeps the client from starting.
 - Disk as authority: the request causes a cancel, never an execution beyond what the run's approved document
   already provides for a cancel (`always` finally steps); it never answers a finally offer. An agent that writes the
   file can cancel a run, which it could also do by killing processes as the same user (D10); the record marks the
   requester's labels as unverified, and the Claude Code deny rules (P4) cover `ordo cancel` and writes to the state
   dir.
 - Record: run-level `cancel: { "source": "console" | "request", "at": ..., "by": ... }`, for a request with
-  `"requester": { "by", "pid", "tty", "verified": false }`; additive, `record_schema` stays 1 (D55).
+  `"requester": { "by", "pid", "tty", "verified": false }`; additive, `record_schema` stays 1 (D55). It is the first
+  cancel; later ones are in the journal.
 
-What a cancel does at each point, derived from line mode at `671925c` (a request does the same, without the y/N):
+What a cancel does at each point, derived from line mode at `671925c` (a request does the same, without the y/N; in the
+finally phase only one that names the step):
 
 | Point | Line-mode cancel and its source | Result |
 |---|---|---|
@@ -1425,7 +1440,7 @@ What a cancel does at each point, derived from line mode at `671925c` (a request
 in WSL with a non-local state dir (D15) and for a read-only state dir; exit 4 when `console.lock` is free (`operator
 client not running; outcome recorded at next console start`); exit 12 for an unknown id and for a submission that is
 queued and not taken (there is no run to cancel); otherwise it waits for the run to end, polling as `wait` does, and
-exits with the run's code (3, 4, 5, or 1 when D66 keeps `failed`), printing on stderr when its request was not applied; `--timeout <dur>` exits 6. A run already terminal
+exits with the run's code (3, 4, 5, or 1 when D66 keeps `failed`), printing on stderr when its request was not applied; `--timeout <dur>` exits 6, and so does Ctrl-C while it waits; the request stays. A run already terminal
 prints its state and exits with its code. The cancel request's handling under Windows file sharing is (I) (V44).
 
 ### 11.6 Crash recovery
@@ -1537,7 +1552,9 @@ cannot be read is listed as unreadable, never as clean. Leftovers are retried at
 `created`, `approved`, `blocked`, `lock-acquired`, `lock-released`, `tree-checked`, `step-started`, `step-ended`,
 `gate`, `waived`, `cancelled`, `finally-offered`, `artifact`, `obligation`, `interrupted`, `released`, `ended`;
 P1 adds `waiting` (`next`: `approve <step>`, `waiver <step>`, `finally <step>`), `step-approved`, `step-declined`,
-`finally-accepted`, `finally-declined` and `artifact-deleted` (D85, appended also after `ended`).
+`finally-accepted`, `finally-declined` and `artifact-deleted` (D85, appended also after `ended`). P2 adds
+`cancel-requested` (D107: the request's fields, `applied`, `reason`) and `finally-step` (`n`, `id`, and `main`, how the
+main phase ended), written when the run arrives at a finally step, before that step's locks and checks.
 
 - `step-ended` is written when each step ends, with its exported vars (each with `redacted` when redaction changed
   it, D92). A failed write is a recorded warning and leaves the step counted as in flight (D91).
@@ -1608,7 +1625,9 @@ P1 adds `waiting` (`next`: `approve <step>`, `waiver <step>`, `finally <step>`),
   rc and `stderr` `{ bytes, sha256 }` (D45); finally steps numbered after the main steps (D46); the tz database
   version (D49); block submissions gain `parsers`, and submissions gain the kind `start` (section 7.4);
   `trees[].gitlinks`, omitted when empty (D68).
-- P2 addition (D107; additive, the schema stays 1): `cancel` (run), absent unless the run was cancelled; `requester` only for
+- P2 addition (D107; additive, the schema stays 1): `cancel` (run), the first cancel that was applied to the run,
+  absent when there was none. The run need not have ended `cancelled`: a cancel at the run approval, the input form or a
+  choices command ends it `rejected`, `declined`, and one of a finally step can leave it `failed` (D66). `requester` only for
   `source` `request`, with the requester's own labels, which nothing verifies.
 - Steps without a process (D72): the fields that only a process has (`executor`, `handoff`, `io`, `killed`,
   `normaliser`, `lossy_chars`, `output`) are optional in record_schema 1 and absent for approve steps and for run
@@ -1689,7 +1708,8 @@ P1 command details:
 
 P2 command details:
 
-- `ordo cancel <id> [--timeout <dur>]` (D107): asks `cancel the run <id>? [y/N]`, writes a cancel request, waits for
+- `ordo cancel <id> [--timeout <dur>]` (D107): asks `cancel the run <id>? [y/N]`, or in the finally phase whether to
+  cancel the step the run is at, writes a cancel request, waits for
   the run to end and exits with its code; the outcomes are in section 11.5. Both operator clients (`ordo approve` and
   `ordo start` as well as `ordo console`) honour requests.
 - `ordo console` (section 17): the operator client as a TUI. It refuses like every interactive command (exit 14), and

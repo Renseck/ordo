@@ -131,8 +131,8 @@ impl Term {
         }
     }
 
-    /// Prints `prompt` and reads one line.
-    fn line(&mut self, prompt: &str) -> Line {
+    /// Prints `prompt` and reads one line, unless `stop` says the question is withdrawn.
+    fn line(&mut self, prompt: &str, stop: &mut dyn FnMut() -> bool) -> Line {
         write_out(prompt.as_bytes());
         let mut line = Vec::new();
         loop {
@@ -148,6 +148,10 @@ impl Term {
             if ordo_exec::take_interrupt() {
                 write_out(b"\r\n");
                 return Line::Interrupt;
+            }
+            if stop() {
+                write_out(b"\r\n");
+                return Line::Requested;
             }
             self.fill(Duration::from_millis(50));
         }
@@ -186,8 +190,8 @@ impl Sink for Term {
 }
 
 impl Human for Term {
-    fn ask(&mut self, question: &Question) -> Answer {
-        let line = self.line(&question.prompt);
+    fn ask(&mut self, question: &Question, stop: &mut dyn FnMut() -> bool) -> Answer {
+        let line = self.line(&question.prompt, stop);
         question.answer(line)
     }
 

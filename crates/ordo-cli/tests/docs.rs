@@ -58,6 +58,7 @@ fn every_command_is_documented_with_its_agent_mode() {
         ("release", "interactive"),
         ("prune", "interactive"),
         ("dismiss", "interactive"),
+        ("cancel", "interactive"),
     ] {
         let o = f.run(&[command, "--help"], "");
         assert!(

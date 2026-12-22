@@ -136,6 +136,18 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     if let Some(note) = declined_note(Some(record)) {
         say!("{note}");
     }
+    if let Some(c) = &record.cancel {
+        let from = match &c.requester {
+            Some(r) => format!(
+                "a cancel request by {} (pid {}, {}; not verified)",
+                field(&r.by),
+                r.pid,
+                field(r.tty.as_deref().unwrap_or("no terminal name"))
+            ),
+            None => field(&c.by),
+        };
+        say!("cancelled by {from} at {}", c.at);
+    }
     for t in &record.trees {
         if let Some(head) = &t.head {
             say!("tree {}: HEAD {head}", t.executor);
@@ -346,7 +358,8 @@ pub fn wait(
     }
 }
 
-fn print_observed(v: &Value, as_json: bool) {
+/// The one-observation form of `wait`, `status <id>` and `cancel`.
+pub fn print_observed(v: &Value, as_json: bool) {
     if as_json {
         println!("{v}");
         return;

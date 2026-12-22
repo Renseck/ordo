@@ -18,6 +18,7 @@ use ordo_model::record::{
     RunState, StepOutcome, StepRecord, StepType, Warning,
 };
 use ordo_store::ProjectStore;
+use ordo_store::cancel::FinallyStep;
 use ordo_store::locks::{HeldLocks, LockError, acquire_all, own_locks};
 use ordo_store::obligations::Opened;
 use serde_json::{Value, json};
@@ -246,6 +247,8 @@ struct Driver<'a> {
     journal_failed: Vec<Option<String>>,
     /// The blackout window the current step waits for (D49).
     blackout: Option<ordo_config::blackout::Hit>,
+    /// The finally step last journaled as the current one (D107).
+    finally_at: Option<usize>,
     /// The obligations this run opened and closed (section 11.7).
     obligations: ObligationsRecord,
 }
@@ -286,6 +289,26 @@ impl<'a> Driver<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Journals that the run arrived at a finally step, and tells the client: from here on a
+    /// cancel request must name that step (D107).
+    fn at_finally(&mut self, human: &mut dyn Human) {
+        let at = self.engine.finally_step();
+        if at == self.finally_at {
+            return;
+        }
+        self.finally_at = at;
+        let step = at.and_then(|i| self.p.steps.get(i)).map(|s| FinallyStep {
+            n: s.n,
+            id: s.id.clone(),
+        });
+        if let Some(s) = &step {
+            let main = self.engine.main_result().unwrap_or(RunState::Succeeded);
+            let fields = json!({ "n": s.n, "id": s.id, "main": runs::state_name(main) });
+            let _ = self.journal(ordo_store::view::FINALLY_STEP, fields);
+        }
+        human.at_finally(&self.p.run_id, step);
     }
 
     /// Opens and closes the obligations of step `i`, which passed or was waived (section 11.7,
@@ -580,7 +603,10 @@ impl<'a> Driver<'a> {
         let answer = match human::hash(human, human::Kind::StepHash, &subject, &prompt, wrong) {
             human::Approval::Approved => Input::StepApproved,
             human::Approval::Declined => Input::StepDeclined,
-            human::Approval::Interrupt => Input::Cancel,
+            human::Approval::Interrupt => {
+                human.cancelled(&self.p.run_id);
+                Input::Cancel
+            }
         };
         record.ended = Some(now());
         if answer == Input::StepApproved {
@@ -622,7 +648,12 @@ impl<'a> Driver<'a> {
         }
         let prompt = format!("run finally step {} ({})? [y/N] ", s.id, s.n);
         // D66: Ctrl-C or end of input skips this and every later finally step.
-        match yes_no(human, &Subject::run(&self.p.run_id), &prompt) {
+        match yes_no(
+            human,
+            human::Kind::Finally,
+            &Subject::run(&self.p.run_id),
+            &prompt,
+        ) {
             YesNo::Yes => {}
             YesNo::No => {
                 let _ = self.journal("finally-declined", json!({ "id": s.id }));
@@ -815,6 +846,7 @@ pub fn execute(
         journaled: vec![false; p.steps.len()],
         journal_failed: vec![None; p.steps.len()],
         blackout: None,
+        finally_at: None,
         obligations: ObligationsRecord::default(),
     };
     if p.pre.is_none() {
@@ -880,6 +912,7 @@ fn drive(
     human: &mut dyn Human,
 ) -> Result<(), Fail> {
     while let Some(action) = actions.pop_front() {
+        d.at_finally(human);
         let input = d.act(action, actions, ended, human)?;
         if let Some(input) = input {
             actions.extend(d.engine.input(input).map_err(engine_fail)?);
@@ -1022,6 +1055,7 @@ fn finish(
             .map(|r| r.records.clone())
             .unwrap_or_default(),
         obligations: d.obligations.clone(),
+        cancel: human.cancel_of(&p.run_id).map(|c| c.record),
         release: None,
     };
     d.store.write_record(&record).map_err(internal("record"))?;

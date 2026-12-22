@@ -64,7 +64,7 @@ means the `:` command palette (spec 17.4).
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
-| `ordo cancel <id>` | interactive | 3 Runs · c; Ctrl-C on the focused run; Ctrl-] in passthrough | `cancel the run <id>? [y/N]`; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
+| `ordo cancel <id>` | interactive | 3 Runs · c; Ctrl-C on the focused run; Ctrl-] in passthrough | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
 | `ordo cancel --timeout <dur>` | interactive | none needed | the console's cancel does not wait for the end |
 | `ordo console` | interactive | the console itself | its refusals (exit 14, 13, 10) are printed before the screen opens |
 

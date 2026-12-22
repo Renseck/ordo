@@ -73,9 +73,15 @@ pub fn wait(
         );
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
+            if human.cancel_request(run) {
+                return Input::Cancel;
+            }
             if human.interrupted() {
                 match ask_window(human, &Subject::run(run)) {
-                    Answer::Cancel => return Input::Cancel,
+                    Answer::Cancel => {
+                        human.cancelled(run);
+                        return Input::Cancel;
+                    }
                     Answer::Override(note) => {
                         let approval = Approval {
                             what: w.what.clone(),

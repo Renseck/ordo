@@ -4,6 +4,7 @@
 
 use crate::human::{Human, Subject, operator, yes};
 use crate::out::say;
+use crate::requests::Cancelled;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -113,6 +114,7 @@ impl PreRun {
         sub: Option<&str>,
         state: RunState,
         reason: &str,
+        cancel: Option<Cancelled>,
     ) -> Result<(), Fail> {
         if let Some(sub) = sub {
             let _ = store.finish_take(sub);
@@ -124,6 +126,7 @@ impl PreRun {
         let mut record = runs::bare_record(project, &self.run_id, &self.created, state, reason);
         record.approvals = self.approvals.clone();
         record.choices = self.records.clone();
+        record.cancel = cancel.map(|c| c.record);
         store
             .write_record(&record)
             .map_err(crate::driver::internal("record"))

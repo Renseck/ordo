@@ -24,6 +24,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo approve [<sub-id>]` | interactive | takes a block or start request, shows the approval view, runs it after the human types the short hash |
 | `ordo start <pipeline> [--input k=v...]` | interactive | starts a pipeline: asks for missing inputs, shows the approval view, runs it after the human types the short hash |
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
+| `ordo cancel <id> [--timeout <dur>]` | interactive | asks the operator client that runs `<id>` to cancel it, and waits for the run to end (D107) |
 | `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation are kept |
 | `ordo dismiss <name>` | interactive | dismisses an open obligation after asking for a note (D50, D90) |
 
@@ -124,6 +125,27 @@ Run reasons added in P1b: `policy-executor-check`, `policy-definitions` (exit 11
 reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). Warning codes on a
 step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
 could not be written; the step still passes), `journal-failed` (D91).
+
+## Cancel from another terminal
+
+`ordo cancel <id>` asks `cancel the run <id>? [y/N]`, writes a request, and waits for the run to end, as `wait` does. It
+kills nothing itself: the operator client that runs `<id>` takes the request and does what its own cancel does at that
+point, without asking. `<id>` is a run id, or a submission id once the human took it.
+
+- At the run approval, the input form and a choices command the run ends `rejected`, `declined`, exit 5. In a lock or
+  blackout wait, a running step, an approve step and a waiver it ends `cancelled`, exit 3 (4 when a remote step's
+  outcome is unknown); finally steps follow as after any cancel.
+- In the finally phase `ordo cancel` asks about the finally step the run is at, also when the run was already cancelled,
+  and the request is for that step only: the step is killed or its wait ends, as with Ctrl-C there. A request that
+  finds the run at another step is not applied: run `ordo cancel` again.
+- A finally offer is never answered by a request. `ordo cancel` then prints why the request was not applied and keeps
+  waiting.
+- The operator client shows who asked, and the record keeps it: `cancel.source` is `console` or `request`, with the
+  requester's user, process id and terminal as unverified labels. It is the first cancel; later ones are in the journal.
+- Exits: the run's own code once it ended, also for a run that had ended already; 0 when not answered `y`; 6 when
+  `--timeout` expires or Ctrl-C ends the wait (the request stays); 4 when no operator client runs; 12 for an unknown id and for a submission
+  still in the queue (`ordo withdraw` removes that one).
+- A request nobody took is removed and journaled in its run at the next operator-client start.
 
 ## Release
 

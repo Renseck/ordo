@@ -10,10 +10,16 @@ use ordo_model::record::RunState;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::cancel::FinallyStep;
 use crate::exit::{Exit, Fail};
 use crate::locks::console_lock_free;
 use crate::{Event, ProjectStore, QueueState};
 
+/// The journal event of a cancel request (D107).
+pub const CANCEL_REQUESTED: &str = "cancel-requested";
+/// The journal event a run writes when it arrives at a finally step, before the step's locks:
+/// its `n` and `id`, and `main`, how the main phase ended.
+pub const FINALLY_STEP: &str = "finally-step";
 /// The journal event that ends a blackout wait (the window ended, or an override).
 pub const BLACKOUT_CLEARED: &str = "blackout-cleared";
 
@@ -152,8 +158,14 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
     let last_acquired = events
         .iter()
         .rposition(|e| e.ev == "lock-acquired" || e.ev == BLACKOUT_CLEARED);
+    // A cancel request that was not applied leaves the open question open (D107).
+    let not_applied = |e: &&Event| {
+        e.ev == CANCEL_REQUESTED && e.fields.get("applied") == Some(&Value::Bool(false))
+    };
     let next = events
-        .last()
+        .iter()
+        .rev()
+        .find(|e| !not_applied(e))
         .filter(|e| e.ev == "waiting")
         .and_then(|e| str_of(e, "next"));
     let state = match (last_block, last_acquired) {
@@ -178,6 +190,34 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         raw_mismatch: Vec::new(),
         next,
         blackout_until,
+    })
+}
+
+/// The finally step a journal says the run is at.
+pub fn finally_step(events: &[Event]) -> Option<FinallyStep> {
+    let n_of = |e: &Event| e.fields.get("n").and_then(Value::as_u64);
+    let i = events.iter().rposition(|e| e.ev == FINALLY_STEP)?;
+    let at = &events[i];
+    let over = events[i..]
+        .iter()
+        .any(|e| e.ev == "step-ended" && n_of(e) == n_of(at));
+    if over {
+        return None;
+    }
+    Some(FinallyStep {
+        n: n_of(at).and_then(|n| u32::try_from(n).ok())?,
+        id: str_of(at, "id")?,
+    })
+}
+
+/// Whether a journal says the run, or a step of it, was already cancelled.
+pub fn cancelled_before(events: &[Event]) -> bool {
+    let is = |e: &Event, k: &str| e.str_field(k) == Some("cancelled");
+    events.iter().any(|e| match e.ev.as_str() {
+        FINALLY_STEP => is(e, "main"),
+        "step-ended" => is(e, "reason"),
+        CANCEL_REQUESTED => e.fields.get("applied") == Some(&Value::Bool(true)),
+        _ => false,
     })
 }
 
