@@ -3,6 +3,7 @@
 //! mode takes them all in one go; the console shows them on its start screen.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ordo_store::ProjectStore;
 use ordo_store::locks::ConsoleLock;
@@ -13,12 +14,13 @@ use crate::driver::internal;
 use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::human::{Human, Sink};
-use crate::rrun::{self, Candidate, Candidates, Offer};
+use crate::rrun::{self, Candidate, Candidates, Offer, Ready};
 use crate::runs;
 
 /// One operator client on one project. It holds `console.lock` for as long as it lives.
 pub struct Session {
-    pub(crate) project: Project,
+    /// The definitions as last read; a run keeps the copy it was approved with (D129).
+    current: Mutex<Arc<Project>>,
     pub(crate) store: ProjectStore,
     _console: ConsoleLock,
     /// Whether this process is in its own job (D27): without it tty steps are refused when
@@ -51,7 +53,7 @@ impl Session {
         ordo_exec::install_interrupts();
         let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
         Ok(Session {
-            project,
+            current: Mutex::new(Arc::new(project)),
             store,
             _console: console,
             outer,
@@ -65,6 +67,33 @@ impl Session {
         &self.store
     }
 
+    /// The definitions as last read.
+    pub fn project(&self) -> Arc<Project> {
+        let current = self.current.lock();
+        Arc::clone(&current.unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Reads the definitions again from the session's root (D129): before every take, start and
+    /// recovery offer. An error leaves everything as it was; the copy read earlier is not an
+    /// answer to it.
+    pub fn read_definitions(&self) -> Result<Arc<Project>, Fail> {
+        let before = self.project();
+        let project = Arc::new(ctx::load_project(Some(&before.root))?);
+        if project.config.id != before.config.id {
+            return Err(Fail::new(
+                Exit::State,
+                format!(
+                    "the project id changed from {} to {}; restart the operator client",
+                    before.config.id, project.config.id
+                ),
+            ));
+        }
+        ctx::check_root(&project, &self.store)?;
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = Arc::clone(&project);
+        Ok(project)
+    }
+
     /// Why tty steps are refused, when this process has no job of its own (D27).
     pub fn outer(&self) -> &Result<(), String> {
         &self.outer
@@ -73,7 +102,7 @@ impl Session {
     /// Crash recovery (spec 11.6), one line per action. It marks every run without an end, so
     /// it is called before this session starts one.
     pub fn recover(&self) -> Result<Vec<String>, Fail> {
-        runs::recover(&self.store, &self.project.config).map_err(internal("crash recovery"))
+        runs::recover(&self.store, &self.project().config).map_err(internal("crash recovery"))
     }
 
     /// Removes the cancel requests nobody took (D107): none is for a run of this session yet.
@@ -83,8 +112,8 @@ impl Session {
     }
 
     /// Runs every executor's check once (D34) and shows each result.
-    pub fn check_executors(&mut self, out: &mut dyn Sink) {
-        self.checks.at_start(&self.project, &self.store, out);
+    pub fn check_executors(&self, out: &mut dyn Sink) {
+        self.checks.at_start(&self.project(), &self.store, out);
     }
 
     /// The interrupted runs whose finally steps may be offered (spec 11.6 step 3).
@@ -92,14 +121,18 @@ impl Session {
         rrun::candidates(&self.store)
     }
 
-    /// Prepares the recovery offer of an interrupted run.
-    pub fn prepare_offer(&mut self, of: &Candidate) -> Offer {
-        rrun::prepare_offer(&self.project, &self.store, of, &mut self.checks)
+    /// Prepares the recovery offer of an interrupted run, with the definitions as they are now.
+    pub fn prepare_offer(&self, of: &Candidate) -> Offer {
+        match self.read_definitions() {
+            Ok(project) => rrun::prepare_offer(project, &self.store, of, &self.checks),
+            Err(f) => rrun::refused(&of.run, &f.message),
+        }
     }
 
     /// Shows a prepared offer and runs it once the human typed its hash; `n` declines it, and it
     /// is not made again (D91).
-    pub fn answer_offer(&self, p: &crate::pipeline::PPrepared, human: &mut dyn Human) -> CmdResult {
-        rrun::approve_and_run(&self.project, &self.store, p, &self.table, human)
+    pub fn answer_offer(&self, offer: &Ready, human: &mut dyn Human) -> CmdResult {
+        let (project, p) = (&offer.project, &offer.prepared);
+        rrun::approve_and_run(project, &self.store, p, &self.table, human)
     }
 }

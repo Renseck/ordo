@@ -41,7 +41,7 @@ fn session<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> Result<(Session, Attended<H>), Fail> {
-    let mut s = Session::open(flag, out)?;
+    let s = Session::open(flag, out)?;
     for line in s.recover()? {
         note!(out, "ordo: {line}");
     }
@@ -50,7 +50,7 @@ fn session<H: Human>(
     }
     let mut human = Attended::new(human(), s.store.clone());
     s.check_executors(&mut human);
-    crate::rrun::offer_all(&mut s, &mut human);
+    crate::rrun::offer_all(&s, &mut human);
     Ok((s, human))
 }
 
@@ -61,10 +61,12 @@ pub fn approve<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> CmdResult {
-    let (mut s, mut human) = session(flag, out, human)?;
+    let (s, mut human) = session(flag, out, human)?;
     let Some(id) = choose(&s.store, sub, &mut human)? else {
         return Ok(Exit::Ok);
     };
+    // D129: read again now; when that fails the entry stays queued.
+    let project = s.read_definitions()?;
     let _held = crate::interrupts::hold();
     let bytes = s.store.take(&id).map_err(|_| {
         Fail::new(
@@ -76,7 +78,7 @@ pub fn approve<H: Human>(
     // A queued entry that is not UTF-8 is invalid; it is never decoded lossily.
     let Ok(text) = std::str::from_utf8(&bytes) else {
         let created = json!({ "submission": id, "submission_sha256": sha256_hex(&bytes) });
-        let config = &s.project.config;
+        let config = &project.config;
         let run = refuse(
             &s.store,
             config,
@@ -94,9 +96,9 @@ pub fn approve<H: Human>(
         ));
     };
     if ordo_config::submission_kind(text).as_deref() == Some("start") {
-        take_start(&mut s.op(&mut human), &id, &bytes)
+        take_start(&mut s.op(&project, &mut human), &id, &bytes)
     } else {
-        take_and_run(&mut s.op(&mut human), &id, &bytes)
+        take_and_run(&mut s.op(&project, &mut human), &id, &bytes)
     }
 }
 
@@ -109,16 +111,16 @@ pub fn start<H: Human>(
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,
 ) -> CmdResult {
-    let (mut s, mut human) = session(flag, out, human)?;
+    let (s, mut human) = session(flag, out, human)?;
+    let project = s.read_definitions()?;
     let invalid = |m: String| Fail::new(Exit::Invalid, m);
-    let loaded = s
-        .project
+    let loaded = project
         .defs
         .pipelines
         .get(id)
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("pipeline {id} is not defined")))?;
     let given = collect_pairs(&loaded.pipeline, pairs).map_err(invalid)?;
-    let tree = ctx::definitions_tree(&s.project)?;
+    let tree = ctx::definitions_tree(&project)?;
     let choices = discover(&loaded.pipeline, tree.as_ref()).map_err(invalid)?;
     let pending = ordo_config::inputs::pending_commands(&loaded.pipeline, &given);
     let fixed: BTreeSet<String> = pending.keys().cloned().collect();
@@ -126,7 +128,7 @@ pub fn start<H: Human>(
         check_given(&loaded.pipeline, &given, &choices).map_err(|e| invalid(e.join("; ")))?;
     let _held = crate::interrupts::hold();
     start_with(
-        &mut s.op(&mut human),
+        &mut s.op(&project, &mut human),
         id,
         given,
         &pending,
@@ -143,18 +145,18 @@ struct Op<'a> {
     outer: &'a Result<(), String>,
     table: &'a Admission,
     human: &'a mut dyn Human,
-    checks: &'a mut Checks,
+    checks: &'a Checks,
 }
 
 impl Session {
-    fn op<'a>(&'a mut self, human: &'a mut dyn Human) -> Op<'a> {
+    fn op<'a>(&'a self, project: &'a Project, human: &'a mut dyn Human) -> Op<'a> {
         Op {
-            project: &self.project,
+            project,
             store: &self.store,
             outer: &self.outer,
             table: &self.table,
             human,
-            checks: &mut self.checks,
+            checks: &self.checks,
         }
     }
 }
@@ -242,7 +244,7 @@ fn start_with(
         pipeline,
         pending,
         choices,
-        checks: &mut *s.checks,
+        checks: s.checks,
     };
     let inputs = match form.ask(given, ends.pre.as_mut(), human) {
         Ok(inputs) => inputs,
@@ -333,7 +335,7 @@ struct Form<'a> {
     pipeline: &'a Pipeline,
     pending: &'a BTreeMap<String, InputValue>,
     choices: &'a BTreeMap<String, Vec<String>>,
-    checks: &'a mut Checks,
+    checks: &'a Checks,
 }
 
 impl Form<'_> {
