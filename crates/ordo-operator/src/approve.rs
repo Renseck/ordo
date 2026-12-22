@@ -58,8 +58,7 @@ fn session<H: Human>(
         ));
     }
     let store = state.store;
-    let Some(console) = ConsoleLock::try_acquire(store.dir()).map_err(internal("console.lock"))?
-    else {
+    let Some(console) = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))? else {
         return Err(Fail::new(
             Exit::State,
             "another operator client holds console.lock for this project",

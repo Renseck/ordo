@@ -92,6 +92,8 @@ every executor `check` once (D34, D87), then the recovery offers.
   why). The recovery run is approved by its short hash like any run; `n` ends it `rejected`, `declined`. Either way
   the interrupted run's journal names the recovery run, `status` prints `recovered by: <run>`, and it is not offered
   again.
+- One operator client per project: `approve`, `start` and the console hold `console.lock` for their whole life. A busy
+  lock is tried again for at most 250 ms, because a status probe holds it for an instant; then exit 13 (D122).
 - Multi choices (D37, D89): the input form takes numbers or values separated by spaces, or `-` for the empty set; the
   value is one canonical set (sorted, no duplicates). `--input name=value` repeats for a multi input. `-` is never a
   choice value.
