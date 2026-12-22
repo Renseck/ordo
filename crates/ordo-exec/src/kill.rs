@@ -43,6 +43,9 @@ pub(crate) struct Tree {
     reaped: Option<ExitStatus>,
     #[cfg(windows)]
     job: windows::Job,
+    /// Its place in the signal handler's table; `None` once the process may be reaped.
+    #[cfg(unix)]
+    slot: Option<unix::Slot>,
 }
 
 /// While set, Ctrl-C does not end ordo: a step runs and the operator client asks first.
@@ -62,8 +65,24 @@ impl Tree {
     /// when planrun dies on Linux), and puts it in a tree. When the tree cannot be made
     /// (Windows: a job that refuses nesting), the process is killed and the spawn fails: there
     /// is no session without the tree kill. On Windows the process starts suspended and runs
-    /// only once it is in the job, so no descendant can start outside it (V29).
+    /// only once it is in the job, so no descendant can start outside it (V29). On Unix the
+    /// spawn also fails, before anything runs, when the signal handler's table is full (D130).
     pub(crate) fn spawn(command: &mut Command, stdin: bool) -> io::Result<(Tree, Pipes)> {
+        #[cfg(unix)]
+        let slot = unix::GROUPS.reserve()?;
+        Tree::spawn_in(
+            #[cfg(unix)]
+            slot,
+            command,
+            stdin,
+        )
+    }
+
+    fn spawn_in(
+        #[cfg(unix)] slot: unix::Slot,
+        command: &mut Command,
+        stdin: bool,
+    ) -> io::Result<(Tree, Pipes)> {
         let input = if stdin { Stdio::piped() } else { Stdio::null() };
         command
             .stdin(input)
@@ -89,7 +108,7 @@ impl Tree {
             return Err(e);
         }
         #[cfg(unix)]
-        unix::register(child.id());
+        slot.fill(child.id());
         let input = child.stdin.take();
         let pipes = match (input, child.stdout.take(), child.stderr.take()) {
             (input, Some(stdout), Some(stderr)) if input.is_some() == stdin => Pipes {
@@ -100,7 +119,7 @@ impl Tree {
             _ => {
                 let _ = child.kill();
                 #[cfg(unix)]
-                unix::unregister(child.id());
+                drop(slot);
                 let _ = child.wait();
                 return Err(io::Error::other("the session's pipes were not created"));
             }
@@ -110,6 +129,8 @@ impl Tree {
             reaped: None,
             #[cfg(windows)]
             job,
+            #[cfg(unix)]
+            slot: Some(slot),
         };
         Ok((tree, pipes))
     }
@@ -155,7 +176,7 @@ impl Tree {
             return Ok(status);
         }
         #[cfg(unix)]
-        unix::unregister(self.child.id());
+        drop(self.slot.take());
         let status = self.child.wait()?;
         self.reaped = Some(status);
         Ok(status)
@@ -169,14 +190,59 @@ impl Drop for Tree {
     }
 }
 
+/// What a tree around a process another crate spawns needs, taken before that spawn, so that a
+/// tree that cannot be made means nothing ran (D130): on Windows its job, on Unix its place in
+/// the signal handler's table.
+pub(crate) struct Reserved {
+    #[cfg(windows)]
+    job: windows::Job,
+    #[cfg(unix)]
+    slot: unix::Slot,
+}
+
+impl Reserved {
+    /// Reserves the job or the place.
+    pub(crate) fn new() -> io::Result<Reserved> {
+        Ok(Reserved {
+            #[cfg(windows)]
+            job: windows::Job::new()?,
+            #[cfg(unix)]
+            slot: unix::GROUPS.reserve()?,
+        })
+    }
+
+    /// Puts process `pid`, a child of ordo that was not waited on, in a tree.
+    pub(crate) fn adopt(self, pid: u32) -> io::Result<Adopted> {
+        #[cfg(windows)]
+        let process = windows::Process::open(pid)?;
+        #[cfg(windows)]
+        self.job.assign_handle(&process)?;
+        #[cfg(unix)]
+        self.slot.fill(pid);
+        Ok(Adopted {
+            #[cfg(unix)]
+            pid,
+            released: false,
+            #[cfg(unix)]
+            slot: Some(self.slot),
+            #[cfg(windows)]
+            job: self.job,
+            #[cfg(windows)]
+            process,
+        })
+    }
+}
+
 /// A tree around a process another crate spawned (the PTY child): on Windows a job the process
 /// is assigned to right after its spawn, with a process handle of its own; on Unix the process
-/// group the spawner made with `setsid` (portable-pty does). The caller reaps the process
-/// itself, after [`Adopted::release`].
+/// group the spawner made with `setsid` (portable-pty does). Made by [`Reserved::adopt`]; the
+/// caller reaps the process itself, after [`Adopted::release`].
 pub(crate) struct Adopted {
     #[cfg(unix)]
     pid: u32,
     released: bool,
+    #[cfg(unix)]
+    slot: Option<unix::Slot>,
     #[cfg(windows)]
     job: windows::Job,
     #[cfg(windows)]
@@ -184,28 +250,6 @@ pub(crate) struct Adopted {
 }
 
 impl Adopted {
-    /// Puts process `pid`, a child of ordo that was not waited on, in a tree.
-    pub(crate) fn adopt(pid: u32) -> io::Result<Adopted> {
-        #[cfg(windows)]
-        let (job, process) = {
-            let job = windows::Job::new()?;
-            let process = windows::Process::open(pid)?;
-            job.assign_handle(&process)?;
-            (job, process)
-        };
-        #[cfg(unix)]
-        unix::register(pid);
-        Ok(Adopted {
-            #[cfg(unix)]
-            pid,
-            released: false,
-            #[cfg(windows)]
-            job,
-            #[cfg(windows)]
-            process,
-        })
-    }
-
     /// True when the process itself has exited, without reaping it (as [`Tree::exited`]).
     pub(crate) fn exited(&self) -> io::Result<bool> {
         #[cfg(windows)]
@@ -239,7 +283,7 @@ impl Adopted {
     /// that, so it leaves the interrupt handler's list and [`Adopted::kill`] stops.
     pub(crate) fn release(&mut self) {
         #[cfg(unix)]
-        unix::unregister(self.pid);
+        drop(self.slot.take());
         self.released = true;
     }
 }
@@ -247,8 +291,6 @@ impl Adopted {
 impl Drop for Adopted {
     fn drop(&mut self) {
         let _ = self.kill();
-        #[cfg(unix)]
-        unix::unregister(self.pid);
     }
 }
 
@@ -269,7 +311,7 @@ pub(crate) fn detach(command: &mut Command) {
 /// Puts this process (the operator client) in a job of its own with `KILL_ON_JOB_CLOSE`, kept
 /// open until the process ends (V29, spec 9.1). Its children start in that job, the PTY child
 /// too, which portable-pty creates with flags ordo cannot change: a grandchild the PTY child
-/// starts before [`Adopted::adopt`] is in this job only, until `crate::descendants` puts it in
+/// starts before [`Reserved::adopt`] is in this job only, until `crate::descendants` puts it in
 /// its run's job; one it cannot find is killed when the operator client ends (D125). Nothing to
 /// do on Unix, where the PTY child leads its own process group from its first instruction.
 /// Calling it twice is harmless.
@@ -307,7 +349,7 @@ pub(crate) fn ignore_interrupts(on: bool) {
 /// killed first, as the signal handler does.
 pub(crate) fn end_now(code: i32) -> ! {
     #[cfg(unix)]
-    unix::kill_registered();
+    unix::GROUPS.kill_all();
     std::process::exit(code)
 }
 
@@ -335,41 +377,65 @@ mod unix {
         fn raise(signum: i32) -> i32;
     }
 
-    /// The process groups of the live sessions, for the signal handler; 0 is a free slot.
-    static GROUPS: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+    /// A free slot.
+    const FREE: i32 = 0;
+    /// A slot taken for a process that is not spawned yet; never a group to kill.
+    const RESERVED: i32 = -1;
 
-    pub(super) fn register(pid: u32) {
-        let Ok(pid) = i32::try_from(pid) else {
-            return;
-        };
-        for slot in &GROUPS {
-            if slot
-                .compare_exchange(0, pid, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                return;
-            }
+    /// The process groups of the live sessions, for the signal handler, which may neither
+    /// allocate nor lock.
+    pub(super) struct Groups<const N: usize>([AtomicI32; N]);
+
+    pub(super) static GROUPS: Groups<64> = Groups::new();
+
+    /// One place in a table, free again when dropped. It is dropped right before the group's
+    /// leader is reaped, so the handler never signals a group id that may be reused.
+    pub(super) struct Slot(&'static AtomicI32);
+
+    impl Slot {
+        /// Names the group: `pid` leads it.
+        pub(super) fn fill(&self, pid: u32) {
+            // Linux and macOS process ids fit; one that does not would be no group to kill.
+            let pid = i32::try_from(pid).unwrap_or(RESERVED);
+            self.0.store(pid, Ordering::SeqCst);
         }
     }
 
-    pub(super) fn unregister(pid: u32) {
-        let Ok(pid) = i32::try_from(pid) else {
-            return;
-        };
-        for slot in &GROUPS {
-            let _ = slot.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.store(FREE, Ordering::SeqCst);
         }
     }
 
-    /// Kills every registered group. Only async-signal-safe calls (atomics and `kill`), so the
-    /// signal handler may call it.
-    pub(super) fn kill_registered() {
-        for slot in &GROUPS {
-            let pid = slot.load(Ordering::SeqCst);
-            if pid > 0 {
-                // SAFETY: `kill` takes plain integers; the slot is cleared before its leader
-                // is reaped, so the group id is still the session's.
-                unsafe { kill(-pid, SIGKILL) };
+    impl<const N: usize> Groups<N> {
+        pub(super) const fn new() -> Self {
+            Groups([const { AtomicI32::new(FREE) }; N])
+        }
+
+        /// Takes a slot, before the spawn (D130).
+        pub(super) fn reserve(&'static self) -> io::Result<Slot> {
+            self.0
+                .iter()
+                .find(|slot| {
+                    slot.compare_exchange(FREE, RESERVED, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                })
+                .map(Slot)
+                .ok_or_else(|| {
+                    io::Error::other(format!("ordo already runs {N} processes, its maximum"))
+                })
+        }
+
+        /// Kills every group in the table. Only async-signal-safe calls (atomics and `kill`), so
+        /// the signal handler may call it.
+        pub(super) fn kill_all(&self) {
+            for slot in &self.0 {
+                let pid = slot.load(Ordering::SeqCst);
+                if pid > 0 {
+                    // SAFETY: `kill` takes plain integers; the slot is freed before its leader
+                    // is reaped, so the group id is still the session's.
+                    unsafe { kill(-pid, SIGKILL) };
+                }
             }
         }
     }
@@ -381,7 +447,7 @@ mod unix {
             super::INTERRUPTED.store(true, Ordering::SeqCst);
             return;
         }
-        kill_registered();
+        GROUPS.kill_all();
         // SAFETY: restoring the default action and raising the signal again ends the process
         // as the signal would have; both calls are async-signal-safe.
         unsafe {
@@ -978,6 +1044,56 @@ mod tests {
 
     use super::Tree;
     use crate::shells::{self, Shell};
+
+    /// D130, on tables of the tests' own: the other tests use the real one.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_table_fails_the_spawn_before_anything_runs() {
+        static TABLE: super::unix::Groups<1> = super::unix::Groups::new();
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let marker = std::env::temp_dir().join(format!("ordo-slots-{}", std::process::id()));
+        let run = || {
+            let slot = TABLE.reserve()?;
+            let mut command = Command::new(&sh);
+            command.args(["-c", ": > \"$0\""]).arg(&marker);
+            let (mut tree, pipes) = Tree::spawn_in(slot, &mut command, false)?;
+            drop(pipes);
+            tree.wait()
+        };
+        let taken = TABLE.reserve().unwrap_or_else(|e| panic!("{e}"));
+        let full = run().err().map(|e| e.to_string());
+        assert_eq!(
+            full.as_deref(),
+            Some("ordo already runs 1 processes, its maximum")
+        );
+        assert!(!marker.exists(), "the command ran without a slot");
+        drop(taken);
+        assert!(run().unwrap_or_else(|e| panic!("{e}")).success());
+        let ran = std::fs::remove_file(&marker);
+        assert!(ran.is_ok(), "{ran:?}");
+        assert!(TABLE.reserve().is_ok(), "the reaped tree kept its slot");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_handler_kills_filled_slots_and_skips_reserved_ones() {
+        static TABLE: super::unix::Groups<2> = super::unix::Groups::new();
+        let Some(sh) = shells::for_test(Shell::Sh) else {
+            return;
+        };
+        let reserved = TABLE.reserve().unwrap_or_else(|e| panic!("{e}"));
+        let slot = TABLE.reserve().unwrap_or_else(|e| panic!("{e}"));
+        let mut command = Command::new(sh);
+        command.args(["-c", "read x"]);
+        let (mut tree, pipes) =
+            Tree::spawn_in(slot, &mut command, true).unwrap_or_else(|e| panic!("{e}"));
+        TABLE.kill_all();
+        let status = tree.wait().unwrap_or_else(|e| panic!("{e}"));
+        assert!(!status.success(), "{status}");
+        drop((pipes, reserved));
+    }
 
     #[cfg(windows)]
     #[test]
