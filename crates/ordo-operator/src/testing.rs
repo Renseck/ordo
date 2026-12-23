@@ -43,13 +43,14 @@ default = "required"
 "#;
 
 /// A project with a repo and a state dir under a temporary directory, gone when dropped.
-pub(crate) struct Fixture {
-    pub(crate) root: PathBuf,
+pub struct Fixture {
+    /// The directory; `repo/` is the project, `state/` its state dir.
+    pub root: PathBuf,
 }
 
 impl Fixture {
     /// `None` when there is no sh to run steps with ([`ordo_exec::shells::for_test`]).
-    pub(crate) fn new(tag: &str) -> Option<Fixture> {
+    pub fn new(tag: &str) -> Option<Fixture> {
         let sh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Sh)?;
         let root = std::env::temp_dir().join(format!("ordo-flow-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -64,12 +65,13 @@ impl Fixture {
         Some(f)
     }
 
-    pub(crate) fn slashes(&self, path: &std::path::Path) -> String {
+    /// `path` as a config or a script can hold it.
+    pub fn slashes(&self, path: &std::path::Path) -> String {
         path.to_string_lossy().replace('\\', "/")
     }
 
     /// Writes `text` at `rel` under `.ordo/`.
-    pub(crate) fn put(&self, rel: &str, text: &str) {
+    pub fn put(&self, rel: &str, text: &str) {
         let path = self.root.join("repo").join(".ordo").join(rel);
         let dir = path.parent().unwrap_or(&path);
         std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
@@ -77,24 +79,35 @@ impl Fixture {
     }
 
     /// Replaces `from`, which must occur, in the project config.
-    pub(crate) fn edit(&self, from: &str, to: &str) {
+    pub fn edit(&self, from: &str, to: &str) {
         let path = self.root.join("repo").join(".ordo").join("project.toml");
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
         assert!(text.contains(from), "{from}");
         self.put("project.toml", &text.replacen(from, to, 1));
     }
 
-    pub(crate) fn store(&self) -> ProjectStore {
+    /// Queues a block with this script; its id.
+    pub fn queue(&self, n: u8, script: &str) -> String {
+        let id = format!("s-20260101T00000{n}Z-00aa");
+        let block = serde_json::json!({ "schema": 1, "kind": "block", "title": format!("block {n}"),
+            "executor": "sh", "script": script, "no_gates": "demo" });
+        let queued = self.store().enqueue(&id, block.to_string().as_bytes());
+        queued.unwrap_or_else(|e| panic!("{e}"));
+        id
+    }
+
+    /// The store of [`Fixture::session`].
+    pub fn store(&self) -> ProjectStore {
         ProjectStore::new(self.root.join("state"))
     }
 
     /// A session of a client that lives on after a failure.
-    pub(crate) fn session(&self) -> Session {
+    pub fn session(&self) -> Session {
         self.session_in(self.store())
     }
 
     /// Another one, with a state dir of its own.
-    pub(crate) fn session_on(&self, state: &str) -> Session {
+    pub fn session_on(&self, state: &str) -> Session {
         self.session_in(ProjectStore::new(self.root.join(state)))
     }
 
@@ -106,12 +119,12 @@ impl Fixture {
     }
 
     /// Whether `lock` is free now.
-    pub(crate) fn free(&self, lock: &str) -> bool {
+    pub fn free(&self, lock: &str) -> bool {
         acquire_all(self.store().dir(), &[lock.to_owned()]).is_ok()
     }
 
     /// The names of the events in `run`'s journal.
-    pub(crate) fn events(&self, run: &str) -> Vec<String> {
+    pub fn events(&self, run: &str) -> Vec<String> {
         let events = self.store().events(run).unwrap_or_else(|e| panic!("{e}"));
         events.into_iter().map(|e| e.ev).collect()
     }
@@ -124,12 +137,14 @@ impl Drop for Fixture {
 }
 
 /// What a scripted client does with a running step's output.
-type Live = Box<dyn FnMut(&str) + Send>;
+pub type Live = Box<dyn FnMut(&str) + Send>;
 
 /// Types the hash of every document, `y` to every yes/no question, and nothing else.
-pub(crate) struct Agrees {
-    pub(crate) shown: String,
-    pub(crate) live: Live,
+pub struct Agrees {
+    /// The text it was shown.
+    pub shown: String,
+    /// Gets the output of its steps.
+    pub live: Live,
 }
 
 impl Default for Agrees {

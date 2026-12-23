@@ -1964,7 +1964,12 @@ ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state R
 
 - Header (one line): project, definitions source (ref and commit, or `worktree`), state-dir mode (`RW` or `RO`),
   counters. `ORDO_STATE_DIR`, when set, is shown in the header in the alarm colour and with its word. Below 140
-  columns the path goes first, then the counters' words; glyphs and numbers stay.
+  columns the path goes first, then the counters' words; glyphs and numbers stay. When the definitions could not be
+  read again (D129) the header says so next to the copy that is shown; the next one that is read takes that away.
+  `health` counts sensitive leftovers, unreadable runs, recoveries that deleted nothing and runs that could not be
+  repaired (D128).
+- Above the prompt line the console tells what the last thing that was done came to: how a flow ended, with its exit code
+  and error, or why something was refused. It stays until Esc or the next one.
 - Prompt line: the one active question (D102). It takes one line, and more when the question, or what it needs the
   human to know, does not fit: a gate's words are never cut, the body gets smaller. It names its run. Switching to another question clears
   what was typed. Nothing typed there is logged, kept in a history or written anywhere (hard rule 7); a note becomes
@@ -2096,7 +2101,8 @@ screen differs. A prompt names its run.
 The start sequence (at launch and after a project switch) is shown on its own screen in line mode's order, with the
 lines line mode prints: crash recovery (with sensitive deletion first), leftover retries, the cancel requests nobody took
 (D107), executor checks, and the recovery offers found, or why none could be made. The executor checks execute (D34); no
-step runs and no question is asked on this screen. Enter continues to the console.
+step runs and no question is asked on this screen. Enter continues to the console once all of it is done; an error that
+ends line mode's start ends the console with the same code.
 
 Each recovery offer is an item in 1 Needs you (D127). While one is open, taking an entry and starting a pipeline are
 refused with that reason; everything else works. Its document is prepared again when the item is opened. The 8 digits

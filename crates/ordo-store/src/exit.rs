@@ -89,7 +89,7 @@ impl From<Exit> for ExitCode {
 }
 
 /// A command's failure: an exit code and one diagnostic line (printed `ordo: <message>`).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fail {
     /// The exit code.
     pub exit: Exit,

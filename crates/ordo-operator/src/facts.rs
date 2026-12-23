@@ -27,6 +27,7 @@ use serde_json::Value;
 use crate::ctx::{self, Project, Source, State, var};
 use crate::exit::{Exit, Fail};
 use crate::runs;
+use crate::session::Session;
 
 /// Whether lock state can be read here (D15).
 pub fn observable(state: &State) -> bool {
@@ -35,17 +36,29 @@ pub fn observable(state: &State) -> bool {
 
 /// `ordo status` without an id.
 pub fn status(project: &Project, state: &State) -> Status {
-    let store = &state.store;
+    status_of(&project.config.id, &state.store, operator_client(state))
+}
+
+/// The same from inside the operator client that holds `console.lock`.
+pub fn overview(session: &Session) -> Status {
+    let client = (OperatorClient::Running, None);
+    status_of(&session.project().config.id, session.store(), client)
+}
+
+fn status_of(
+    project: &str,
+    store: &ProjectStore,
+    (operator_client, lock_error): (OperatorClient, Option<String>),
+) -> Status {
     let (queued, queue_error) = match store.queued() {
         Ok(q) => (q, None),
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
-    let (operator_client, lock_error) = operator_client(state);
     let (active, active_unreadable) = active(store);
     let leftovers = runs::all_leftovers(store);
     Status {
         schema: SCHEMA,
-        project: project.config.id.clone(),
+        project: project.to_owned(),
         operator_client,
         queued,
         active,

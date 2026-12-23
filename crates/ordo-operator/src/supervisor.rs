@@ -22,7 +22,7 @@ use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
 pub use crate::desk::NotOffered;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
-use crate::human::{Kind, Line, Phase, Question, Subject, question};
+use crate::human::{Kind, Line, Phase, Question, Sink, Subject, question};
 use crate::requests::{Attended, cancel_question};
 use crate::rrun::{Offer, refused};
 use crate::session::Session;
@@ -42,6 +42,20 @@ pub enum FlowKind {
     Dismiss(String),
     /// `ordo prune`.
     Prune,
+}
+
+impl std::fmt::Display for FlowKind {
+    /// The command line that does the same.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FlowKind::Take(sub) => write!(f, "approve {sub}"),
+            FlowKind::Start(id) => write!(f, "start {id}"),
+            FlowKind::Offer(run) => write!(f, "recovery {run}"),
+            FlowKind::Release(run) => write!(f, "release {run}"),
+            FlowKind::Dismiss(name) => write!(f, "dismiss {name}"),
+            FlowKind::Prune => write!(f, "prune"),
+        }
+    }
 }
 
 /// Whose question it is.
@@ -146,6 +160,21 @@ pub struct Supervisor {
     threads: Mutex<BTreeMap<u64, JoinHandle<()>>>,
 }
 
+/// What a step of the start sequence shows goes to the notes.
+struct Notes<'a>(&'a Supervisor);
+
+impl Sink for Notes<'_> {
+    fn out(&mut self, text: &str) {
+        for line in text.lines() {
+            self.0.note(line);
+        }
+    }
+
+    fn err(&mut self, text: &str) {
+        self.out(text);
+    }
+}
+
 /// While this lives, a [`Chore`] is under way.
 pub struct Busy {
     desk: Arc<Desk>,
@@ -176,6 +205,36 @@ impl Supervisor {
     /// The session.
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The start sequence (spec 17.5), in line mode's order: crash recovery with its deletions,
+    /// the cancel requests nobody took, the executor checks, the recovery offers. What each did
+    /// is in the notes. An error is one that line mode does not start with either.
+    pub fn start_up(&self) -> Result<(), Fail> {
+        let head = |what: &str| self.note(&format!("-- {what} --"));
+        head("crash recovery");
+        let busy = self.busy(Chore::LeftoverRetry)?;
+        let recovered = self.session.recover()?;
+        drop(busy);
+        let swept = self.session.sweep();
+        for line in recovered.iter().chain(&swept) {
+            self.note(line);
+        }
+        if recovered.is_empty() && swept.is_empty() {
+            self.note("nothing to recover");
+        }
+        head("executor checks");
+        let busy = self.busy(Chore::Check)?;
+        self.session.check_executors(&mut Notes(self));
+        drop(busy);
+        head("recovery offers");
+        self.find_offers();
+        let n = self.offers().len();
+        self.note(&match n {
+            0 => "none is offered".to_owned(),
+            n => format!("{n} to answer in 1 Needs you, before anything is taken or started"),
+        });
+        Ok(())
     }
 
     /// Looks for the interrupted runs to offer (D127) and prepares each once to see whether it

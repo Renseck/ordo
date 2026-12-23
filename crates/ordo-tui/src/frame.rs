@@ -85,6 +85,8 @@ pub struct Header {
     pub path: String,
     /// `ref <ref>@<short commit>`, or `worktree`.
     pub definitions: String,
+    /// The definitions could not be read again: what is shown is the copy read before (D129).
+    pub stale: bool,
     /// Whether the state dir can be written.
     pub writable: bool,
     /// The value of `ORDO_STATE_DIR` when it is set.
@@ -119,7 +121,12 @@ impl Header {
             line.push_span(Span::styled(path, theme.dim()));
         }
         let definitions = format!(" {}", field(&self.definitions));
-        line.push_span(Span::styled(definitions, theme.dim()));
+        let style = if self.stale {
+            theme.alarm()
+        } else {
+            theme.dim()
+        };
+        line.push_span(Span::styled(definitions, style));
         line.push_span(bar());
         line.push_span(if self.writable {
             Span::styled("state RW", theme.token(Token::Succeeded))
@@ -207,11 +214,13 @@ fn footer(keys: &[Hint], width: u16, theme: Theme) -> Vec<Line<'static>> {
 pub struct Chrome<'a> {
     /// The header.
     pub header: &'a Header,
-    /// The open tab.
-    pub tab: Tab,
+    /// The open tab; `None` on the start-up screen, which has none.
+    pub tab: Option<Tab>,
     /// The footer: every key of the pane that has the focus, then the global ones
     /// ([`crate::keys::footer`]).
     pub keys: &'a [Hint],
+    /// What the console says about the last thing that was done, a line each.
+    pub says: &'a [String],
     /// The active question.
     pub asked: Option<&'a Asked>,
     /// What was typed for it.
@@ -229,16 +238,31 @@ impl Chrome<'_> {
         }
         f.render_widget(self.header.fitted(area.width, theme), row(area, 0));
         rule(f, below(area, 1), theme);
-        f.render_widget(self.tabs(theme), row(area, 2));
-        rule(f, below(area, 3), theme);
+        let top = if self.tab.is_some() {
+            f.render_widget(self.tabs(theme), row(area, 2));
+            rule(f, below(area, 3), theme);
+            4
+        } else {
+            2
+        };
 
         let foot = footer(self.keys, area.width, theme);
         let foot_height = u16::try_from(foot.len()).unwrap_or(u16::MAX);
         let prompt = PromptLine::new(self.asked, self.typed, area.width, theme);
+        let columns = usize::from(area.width).max(1);
+        let says = self.says.iter().flat_map(|l| fit::rows(&field(l), columns));
+        let says: Vec<String> = says.collect();
+        let says_height = u16::try_from(says.len()).unwrap_or(u16::MAX);
         let bottom = prompt.height().saturating_add(foot_height) + 1;
-        let body = below(area, 4);
-        let height = body.height.saturating_sub(bottom);
+        let body = below(area, top);
+        // The question and the keys come first.
+        let says_height = says_height.min(body.height.saturating_sub(bottom) / 2);
+        let height = body.height.saturating_sub(bottom + says_height);
         let end = below(body, height);
+        for (n, text) in (0..says_height).zip(says) {
+            f.render_widget(Line::styled(text, theme.strong()), row(end, n));
+        }
+        let end = below(end, says_height);
         rule(f, end, theme);
         let end = below(end, 1);
         prompt.draw(f, end, theme);
@@ -251,13 +275,14 @@ impl Chrome<'_> {
 
     fn tabs(&self, theme: Theme) -> Line<'static> {
         let tab = |t: Tab| {
-            let style = if t == self.tab {
+            let open = Some(t) == self.tab;
+            let style = if open {
                 theme.chosen()
             } else {
                 Default::default()
             };
             // Without colours and styles the open tab still shows.
-            let text = if t == self.tab {
+            let text = if open {
                 format!("[{}]", t.title())
             } else {
                 format!(" {} ", t.title())
@@ -306,6 +331,7 @@ mod tests {
             project: "example".into(),
             path: "/work/example".into(),
             definitions: "ref main@0123456".into(),
+            stale: false,
             writable: true,
             state_override: None,
             counts: vec![
@@ -338,8 +364,9 @@ mod tests {
         };
         let chrome = Chrome {
             header,
-            tab: Tab::Queue,
+            tab: Some(Tab::Queue),
             keys,
+            says: &[],
             asked: Some(&asked),
             typed: &Prompt::default(),
         };

@@ -1,0 +1,137 @@
+//! What the console reads from disk, away from the thread that draws: a slow disk holds up
+//! neither the keys nor a question. Disk is history here (hard rule 6 of spec 17.1); nothing
+//! read this way is ever acted on.
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ordo_model::facts::{Obligations, Status};
+use ordo_model::record::RunState;
+use ordo_operator::facts;
+use ordo_operator::human::Phase;
+use ordo_operator::supervisor::{About, FlowKind, Supervisor};
+
+/// How long a reading may be old before the next one starts.
+const EVERY: Duration = Duration::from_millis(500);
+
+/// One reading.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    /// What `ordo status` tells; `None` before the first reading.
+    pub status: Option<Status>,
+}
+
+impl Snapshot {
+    /// Reads now.
+    pub fn read(supervisor: &Supervisor) -> Snapshot {
+        Snapshot {
+            status: Some(facts::overview(supervisor.session())),
+        }
+    }
+
+    fn in_state(&self, state: RunState) -> usize {
+        let runs = self.status.iter().flat_map(|s| &s.active);
+        runs.filter(|r| r.state == state).count()
+    }
+
+    pub(crate) fn running(&self) -> usize {
+        self.in_state(RunState::Running)
+    }
+
+    pub(crate) fn blocked(&self) -> usize {
+        self.in_state(RunState::Blocked)
+    }
+
+    pub(crate) fn obligations(&self) -> usize {
+        match self.status.as_ref().map(|s| &s.obligations) {
+            Some(Obligations::Open(list)) => list.len(),
+            _ => 0,
+        }
+    }
+
+    /// What is wrong with the state dir's contents, and needs a look.
+    pub(crate) fn health(&self) -> usize {
+        let Some(s) = &self.status else {
+            return 0;
+        };
+        let unreadable = matches!(s.obligations, Obligations::Unreadable { .. });
+        let errors = [s.queue_error.is_some(), s.lock_error.is_some(), unreadable];
+        let errors = errors.iter().filter(|e| **e).count();
+        s.sensitive_leftovers.len() + s.unreadable_runs.len() + s.unverified_recovery.len() + errors
+    }
+
+    /// How much waits for the human.
+    pub(crate) fn waiting(&self, supervisor: &Supervisor) -> usize {
+        let flows = supervisor.flows();
+        let asked = supervisor.questions();
+        let asked = asked.iter().filter(|a| a.about == About::Flow).count();
+        let terminal = |p: &Phase| matches!(p, Phase::Terminal { .. });
+        let live = flows.iter().filter(|f| f.ended.is_none());
+        let terminals = live.clone().filter(|f| terminal(&f.phase)).count();
+        let open = |run: &String| {
+            let kind = FlowKind::Offer(run.clone());
+            live.clone().any(|f| f.kind == kind)
+        };
+        let offers = supervisor.offers();
+        asked + terminals + offers.iter().filter(|r| !open(r)).count()
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    seen: Mutex<(Arc<Snapshot>, bool)>,
+    stop: Condvar,
+}
+
+/// Reads again and again on a thread of its own until it is dropped. It also removes the cancel
+/// requests nobody takes (D107).
+pub struct Reader {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Reader {
+    /// Starts reading.
+    pub fn start(supervisor: Arc<Supervisor>) -> std::io::Result<Reader> {
+        let shared = Arc::<Shared>::default();
+        let at = Arc::clone(&shared);
+        let run = move || {
+            loop {
+                let began = Instant::now();
+                supervisor.sweep();
+                let seen = Arc::new(Snapshot::read(&supervisor));
+                // A state dir that takes long to read is read less often.
+                let pause = EVERY.max(began.elapsed() * 3);
+                let mut to = at.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                to.0 = seen;
+                let wait = at.stop.wait_timeout_while(to, pause, |(_, stop)| !*stop);
+                if wait.unwrap_or_else(PoisonError::into_inner).0.1 {
+                    return;
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("read".into()).spawn(run)?;
+        Ok(Reader {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// The last reading.
+    pub fn seen(&self) -> Arc<Snapshot> {
+        let seen = self.shared.seen.lock();
+        Arc::clone(&seen.unwrap_or_else(PoisonError::into_inner).0)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let seen = self.shared.seen.lock();
+        seen.unwrap_or_else(PoisonError::into_inner).1 = true;
+        self.shared.stop.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

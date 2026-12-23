@@ -113,14 +113,8 @@ impl Console {
         repo
     }
 
-    /// Queues a block with this script; its id.
     fn queue(&self, n: u8, script: &str) -> String {
-        let id = format!("s-20260101T00000{n}Z-00aa");
-        let block = serde_json::json!({ "schema": 1, "kind": "block", "title": format!("block {n}"),
-            "executor": "sh", "script": script, "no_gates": "demo" });
-        let queued = self.f.store().enqueue(&id, block.to_string().as_bytes());
-        queued.unwrap_or_else(|e| panic!("{e}"));
-        id
+        self.f.queue(n, script)
     }
 
     /// Waits until `f` gives something.
