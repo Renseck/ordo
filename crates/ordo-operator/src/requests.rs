@@ -77,6 +77,12 @@ impl<H: Human> Attended<H> {
         self.requests.sub = Some(sub.to_owned());
     }
 
+    /// The client, for a test that looks at what it was shown.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> &H {
+        &self.human
+    }
+
     fn show_notes(&mut self) {
         for line in std::mem::take(&mut self.requests.notes) {
             note!(self.human, "ordo: {line}");

@@ -115,9 +115,9 @@ fn a_running_command_can_be_cancelled_and_the_form_ends_declined_d124() {
     );
     let pipe = PIPE.replace(
         r"printf 'beta\\nalpha\\n\\n'\nexit RC",
-        &format!(r"printf x > '{mark}'\nsleep 60\nexit 0"),
+        &format!(r"printf x > '{mark}'\nwhile :; do :; done"),
     );
-    assert!(pipe.contains("sleep 60"), "{pipe}");
+    assert!(pipe.contains("while :"), "{pipe}");
     f.put(".ordo/pipelines/cmd.toml", &pipe);
     f.edit_project(
         "[policy.definitions]\n",

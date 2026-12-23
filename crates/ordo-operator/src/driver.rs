@@ -31,12 +31,13 @@ use ordo_model::record::{
 };
 use ordo_model::{GateSpec, ParsedValue, ProjectConfig, Submission};
 use ordo_store::ProjectStore;
-use ordo_store::locks::{HeldLocks, LockError, acquire_all};
+use ordo_store::locks::LockError;
 use ordo_store::view::LOCK_FAILED;
 use serde_json::{Value, json};
 
 use crate::ctx::{Project, Source, var};
 use crate::exit::{CmdResult, Exit, Fail};
+use crate::locks::Locks;
 use crate::runs::{self, event, exit_for, now};
 use crate::trees::Trees;
 
@@ -227,6 +228,10 @@ impl<'a> StepControl<'a> {
 /// The step ended: what the filters still held is shown, and the style is reset.
 impl Drop for StepControl<'_> {
     fn drop(&mut self) {
+        // A client that panicked is not called again: a second panic would end ordo.
+        if std::thread::panicking() {
+            return;
+        }
         let (out, err) = (self.out.finish(), self.err.finish());
         self.human.live(Stream::Out, &out);
         self.human.live(Stream::Err, &err);
@@ -492,7 +497,7 @@ pub fn run_job(
                 .result
                 .as_ref()
                 .and_then(|r| r.as_ref().err())
-                .map(|e| e.0.clone()),
+                .map(|e| streams.rules_mut().value(&e.0)),
             text: done.text.as_ref().map(|t| streams.rules_mut().value(t)),
             rc: done.rc,
             stderr: done.stderr.clone(),
@@ -763,6 +768,8 @@ pub fn unspawned(
     human: &mut dyn Sink,
 ) -> Result<Ran, Fail> {
     let mut rules = redact_rules(config)?;
+    // The record and the screen get the same text (D139).
+    let detail = rules.value(detail);
     let record = StepRecord {
         n: job.n,
         stage: job.stage.clone(),
@@ -791,7 +798,7 @@ pub fn unspawned(
         vars: Vec::new(),
         warnings: vec![Warning {
             code: cause_code(cause).into(),
-            detail: rules.value(detail),
+            detail: detail.clone(),
         }],
         redactions: rules.counts().clone(),
         lossy_chars: None,
@@ -986,10 +993,10 @@ pub fn execute(
     locks.sort();
     locks.dedup();
     let mut engine = BlockRun::new();
-    let mut held: Option<HeldLocks> = None;
+    let mut held: Option<Locks> = None;
     let mut blocked = None;
     // A block has no pipeline locks, so it is never refused by the lock order (D103).
-    let _entered = table.enter(Claim::new(&p.run_id, &[], []));
+    let entered = table.enter(Claim::new(&p.run_id, &[], []));
     let mut ran: Option<Ran> = None;
     let mut started_at = None;
     let mut blackout = None;
@@ -1006,7 +1013,7 @@ pub fn execute(
     }
     while let Some(action) = actions.pop_front() {
         let input = match action {
-            Action::AcquireLocks => match acquire_all(store.dir(), &locks) {
+            Action::AcquireLocks => match Locks::acquire(store.dir(), &locks) {
                 Ok(h) => {
                     held = Some(h);
                     table.took(&p.run_id, &locks);
@@ -1025,7 +1032,7 @@ pub fn execute(
                 let why = blocked
                     .take()
                     .unwrap_or_else(|| Blocked::lock(store, table, holder));
-                let mut attempt = || match acquire_all(store.dir(), &locks) {
+                let mut attempt = || match Locks::acquire(store.dir(), &locks) {
                     Ok(h) => {
                         held = Some(h);
                         table.took(&p.run_id, &locks);
@@ -1120,7 +1127,9 @@ pub fn execute(
                 ));
             }
             Action::ReleaseLocks => {
-                held = None;
+                if let Some(held) = held.take() {
+                    held.release();
+                }
                 table.released(&p.run_id, &locks);
                 let _ = journal("lock-released", json!({ "locks": locks }));
                 None
@@ -1134,7 +1143,10 @@ pub fn execute(
             actions.extend(engine.input(input).map_err(engine_fail)?);
         }
     }
-    drop(held);
+    if let Some(held) = held {
+        held.release();
+    }
+    entered.leave();
     let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
     let outcome = engine.step_outcome();
     let mut steps = Vec::new();

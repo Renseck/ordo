@@ -159,6 +159,17 @@ pub struct HeldLocks {
     held: Vec<(String, File)>,
 }
 
+impl Drop for HeldLocks {
+    /// Unlocks, and does not leave that to the closing of the files: on Linux a child that
+    /// another thread is just starting has them open until it runs its program, and a lock would
+    /// look busy that long.
+    fn drop(&mut self) {
+        for (_, file) in &self.held {
+            let _ = file.unlock();
+        }
+    }
+}
+
 impl HeldLocks {
     /// The names held, sorted.
     pub fn names(&self) -> Vec<String> {
@@ -296,6 +307,21 @@ mod tests {
         let bad = acquire_all(&dir, &["no spaces".into()]);
         assert!(matches!(bad, Err(LockError::InvalidName(_))));
         assert!(dir.join("locks").join("host%3Amain.lock").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_released_lock_is_free_while_another_handle_of_its_file_is_open_d128() {
+        let dir = temp("dup");
+        let take = || acquire_all(&dir, &["a".to_owned()]);
+        let held = take().unwrap_or_else(|e| panic!("{e}"));
+        // What a child has between fork and exec.
+        let other = held.held[0].1.try_clone();
+        let other = other.unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(take(), Err(LockError::Busy(_))));
+        drop(held);
+        assert!(take().is_ok());
+        drop(other);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

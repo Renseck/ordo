@@ -132,6 +132,9 @@ reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). 
 step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
 could not be written; the step still passes), `journal-failed` (D91).
 
+Run reasons of an `interrupted` run, both exit 4: `operator-client-died` (marked at the next operator-client start) and
+`internal-error` (the run failed inside a console that lives on, which repaired it, D128).
+
 ## Cancel from another terminal
 
 `ordo cancel <id>` asks `cancel the run <id>? [y/N]`, writes a request, and waits for the run to end, as `wait` does. It

@@ -188,6 +188,40 @@ pub fn bare_record(
     }
 }
 
+/// The reason of a run its operator client did not live to end.
+pub const CLIENT_DIED: &str = "operator-client-died";
+/// The reason of a run that failed inside an operator client that lives on (D128).
+pub const INTERNAL_ERROR: &str = "internal-error";
+
+/// Ends a run that has no end and no live process as `interrupted`, with `reason`: its
+/// sensitive artifacts and hand-off directories are deleted first, then the journal, then the
+/// record. Returns one line per deletion, and why the record could not be written: the run has
+/// its end by then.
+pub(crate) fn interrupt(
+    store: &ProjectStore,
+    project: &str,
+    run: &str,
+    events: &[Event],
+    reason: &str,
+) -> std::io::Result<(Vec<String>, std::io::Result<()>)> {
+    let start = Instant::now();
+    let report = crate::recovery::clean(store, run, events, start)?;
+    let outcome = (!in_flight(events).is_empty()).then_some("interrupted");
+    let fields = serde_json::json!({ "outcome": outcome });
+    store.append_event(run, &event("interrupted", start, fields))?;
+    let fields =
+        serde_json::json!({ "state": "interrupted", "reason": reason, "outcome": outcome });
+    store.append_event(run, &event("ended", start, fields))?;
+    let Some(created) = events.first().filter(|e| e.ev == "created") else {
+        return Ok((report, Ok(())));
+    };
+    let mut record = bare_record(project, run, created, RunState::Interrupted, reason);
+    // D36: what the run's choices commands recorded before it was interrupted.
+    (record.approvals, record.choices) = crate::choices::from_events(events);
+    record.cancel = crate::requests::from_events(events);
+    Ok((report, store.write_record(&record)))
+}
+
 /// Crash recovery (spec 11.6, D85) at operator-client start: first every leftover sensitive
 /// file is retried; then every run without an `ended` event has its sensitive artifacts and
 /// hand-off directories deleted, with targets from its `approval.json`, and is marked
@@ -205,47 +239,32 @@ pub fn recover(
         if ended(&events).is_some() {
             continue;
         }
-        let start = Instant::now();
-        report.extend(crate::recovery::clean(store, &run, &events, start)?);
-        let in_flight = !in_flight(&events).is_empty();
-        let outcome = in_flight.then_some("interrupted");
-        store.append_event(
-            &run,
-            &event(
-                "interrupted",
-                start,
-                serde_json::json!({ "outcome": outcome }),
-            ),
-        )?;
-        store.append_event(
-            &run,
-            &event(
-                "ended",
-                start,
-                serde_json::json!({ "state": "interrupted", "reason": "operator-client-died", "outcome": outcome }),
-            ),
-        )?;
-        if let Some(created) = events.first().filter(|e| e.ev == "created") {
-            let mut record = bare_record(
-                &project.id,
-                &run,
-                created,
-                RunState::Interrupted,
-                "operator-client-died",
-            );
-            // D36: what the run's choices commands recorded before the crash.
-            (record.approvals, record.choices) = crate::choices::from_events(&events);
-            record.cancel = crate::requests::from_events(&events);
-            store.write_record(&record)?;
-        }
+        let (lines, recorded) = interrupt(store, &project.id, &run, &events, CLIENT_DIED)?;
+        report.extend(lines);
+        recorded?;
         report.push(format!("{run}: marked interrupted"));
     }
     for sub in store.orphaned_takes()? {
-        report.push(format!(
-            "{sub}: taken by an operator client that died before creating its run; resubmit it"
-        ));
+        report.push(orphaned(store, &sub)?);
     }
     Ok(report)
+}
+
+/// What became of `sub`, taken and left: no run was made of it, or its client died between the
+/// run's `created` event and the approval (D140). A run stands for its entry, which then goes.
+fn orphaned(store: &ProjectStore, sub: &str) -> std::io::Result<String> {
+    let Some(run) = store.run_for_submission(sub)? else {
+        return Ok(format!(
+            "{sub}: taken by an operator client that died before creating its run; resubmit it"
+        ));
+    };
+    let approved = store.events(&run)?.iter().any(|e| e.ev == "approved");
+    store.finish_take(sub)?;
+    Ok(if approved {
+        format!("{sub}: its run is {run}; the entry it left in the queue is removed")
+    } else {
+        format!("{sub}: its run {run} was interrupted before the approval; resubmit it")
+    })
 }
 
 #[cfg(test)]
@@ -366,6 +385,45 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         recover(&store, &config).unwrap_or_else(|e| panic!("{e}"));
         assert!(!handoff.join("r-1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_left_taken_says_whether_a_run_was_made_of_it_d140() {
+        let dir = std::env::temp_dir().join(format!("ordo-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        let ok = |r: std::io::Result<()>| r.unwrap_or_else(|e| panic!("{e}"));
+        for (sub, run, events) in [
+            ("s-1", None, vec![]),
+            ("s-2", Some("r-2"), vec!["created"]),
+            ("s-3", Some("r-3"), vec!["created", "approved"]),
+        ] {
+            ok(store.enqueue(sub, b"{}"));
+            ok(store.take(sub).map(|_| ()));
+            let Some(run) = run else {
+                continue;
+            };
+            ok(store.create_run(run).map(|_| ()));
+            for ev in events {
+                let fields = serde_json::json!({ "submission": sub });
+                ok(store.append_event(run, &event(ev, Instant::now(), fields)));
+            }
+        }
+        let line = |sub: &str| orphaned(&store, sub).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            line("s-1"),
+            "s-1: taken by an operator client that died before creating its run; resubmit it"
+        );
+        assert_eq!(
+            line("s-2"),
+            "s-2: its run r-2 was interrupted before the approval; resubmit it"
+        );
+        assert_eq!(
+            line("s-3"),
+            "s-3: its run is r-3; the entry it left in the queue is removed"
+        );
+        assert_eq!(store.orphaned_takes().unwrap_or_default(), ["s-1"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

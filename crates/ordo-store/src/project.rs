@@ -6,8 +6,9 @@
 //! `queue/<id>.taken.json` (taken by the operator client until its run's `created` event is
 //! written).
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ordo_model::RunRecord;
 use serde::{Deserialize, Serialize};
@@ -82,12 +83,29 @@ pub struct Collision {
 #[derive(Debug, Clone)]
 pub struct ProjectStore {
     dir: PathBuf,
+    /// The runs made through this value and its clones; `None` when nobody asked.
+    made: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl ProjectStore {
     /// The store at `dir` (`<root>/projects/<id>`). Nothing is created until a write.
     pub fn new(dir: PathBuf) -> ProjectStore {
-        ProjectStore { dir }
+        ProjectStore { dir, made: None }
+    }
+
+    /// The same store, noting the runs made through it.
+    pub fn noting(&self) -> ProjectStore {
+        ProjectStore {
+            dir: self.dir.clone(),
+            made: Some(Arc::default()),
+        }
+    }
+
+    /// The runs made through a [`ProjectStore::noting`] store, in order.
+    pub fn noted(&self) -> Vec<String> {
+        let made = self.made.as_ref().map(|m| m.lock());
+        made.map(|m| m.unwrap_or_else(PoisonError::into_inner).clone())
+            .unwrap_or_default()
     }
 
     /// The directory.
@@ -170,9 +188,10 @@ impl ProjectStore {
 
     /// Taken entries without a run (left by a crash between take and run creation).
     pub fn orphaned_takes(&self) -> io::Result<Vec<String>> {
-        let dir = self.dir.join("queue");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(Vec::new());
+        let entries = match std::fs::read_dir(self.dir.join("queue")) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
         let mut ids = Vec::new();
         for entry in entries {
@@ -195,6 +214,10 @@ impl ProjectStore {
         let dir = self.run_dir(run);
         std::fs::create_dir_all(self.dir.join("runs"))?;
         std::fs::create_dir(&dir)?;
+        if let Some(made) = &self.made {
+            let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
+            made.push(run.to_owned());
+        }
         Ok(dir)
     }
 
@@ -216,14 +239,27 @@ impl ProjectStore {
         Ok(ids)
     }
 
-    /// Appends one event to a run's journal and flushes it to disk.
+    /// Appends one event to a run's journal and flushes it to disk. A last line without its
+    /// newline (an append that a crash or a full disk cut short) is cut off first: behind it the
+    /// new line would make one that does not parse (D138).
+    ///
+    /// Two processes can append to one journal: the operator client, which holds
+    /// `console.lock`, and `ordo release`, which does not. Each append holds the run's
+    /// `events.lock` from its look at the last line to its own newline, so a line without a
+    /// newline is never one that is still being written.
     pub fn append_event(&self, run: &str, event: &Event) -> io::Result<()> {
         let mut line = serde_json::to_vec(event).map_err(io::Error::other)?;
         line.push(b'\n');
+        let dir = self.run_dir(run);
+        let mut lock = std::fs::OpenOptions::new();
+        lock.write(true).create(true).truncate(false);
+        // Held until it is dropped.
+        let lock = lock.open(dir.join("events.lock"))?;
+        cut_torn_line(&dir.join("events.jsonl"), lock.lock())?;
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.run_dir(run).join("events.jsonl"))?;
+            .open(dir.join("events.jsonl"))?;
         f.write_all(&line)?;
         f.sync_data()
     }
@@ -364,6 +400,41 @@ pub enum CheckRootError {
     Io(#[from] io::Error),
 }
 
+/// Cuts a last line without its newline off the journal. Where the file system has no locks
+/// (`held`) nothing is cut, and a torn line refuses the append.
+fn cut_torn_line(journal: &Path, held: io::Result<()>) -> io::Result<()> {
+    let mut f = match std::fs::File::open(journal) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let (len, whole) = whole_lines(&mut f)?;
+    if whole == len {
+        return Ok(());
+    }
+    held?;
+    let f = std::fs::OpenOptions::new().write(true).open(journal)?;
+    f.set_len(whole)
+}
+
+/// The length of a journal, and of its whole lines only.
+fn whole_lines(f: &mut std::fs::File) -> io::Result<(u64, u64)> {
+    const BLOCK: u64 = 4096;
+    let len = f.metadata()?.len();
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(BLOCK);
+        let mut block = Vec::new();
+        f.seek(io::SeekFrom::Start(start))?;
+        Read::take(&mut *f, end - start).read_to_end(&mut block)?;
+        if let Some(at) = block.iter().rposition(|b| *b == b'\n') {
+            return Ok((len, start + at as u64 + 1));
+        }
+        end = start;
+    }
+    Ok((len, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +496,63 @@ mod tests {
         );
         assert!(s.create_run("r-1").is_err());
         assert_eq!(s.runs().unwrap_or_default(), ["r-1"]);
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn an_append_cuts_a_torn_last_line_off_first_d138() {
+        let s = store("torn");
+        s.create_run("r-1").unwrap_or_else(|e| panic!("{e}"));
+        let path = s.run_dir("r-1").join("events.jsonl");
+        let append = |ev: &str| {
+            let e = event(ev, serde_json::json!({}));
+            s.append_event("r-1", &e).unwrap_or_else(|e| panic!("{e}"));
+        };
+        let tear = |torn: &[u8]| {
+            let f = std::fs::OpenOptions::new().append(true).open(&path);
+            let done = f.and_then(|mut f| f.write_all(torn));
+            done.unwrap_or_else(|e| panic!("{e}"));
+        };
+        // Torn at the very first line, after a whole one, and longer than one read back.
+        std::fs::write(&path, "{\"t\":").unwrap_or_else(|e| panic!("{e}"));
+        append("one");
+        tear(b"{\"t\":\"torn");
+        append("two");
+        tear(&vec![b'x'; 10_000]);
+        append("three");
+        let events = s.events("r-1").unwrap_or_else(|e| panic!("{e}"));
+        let names: Vec<&str> = events.iter().map(|e| e.ev.as_str()).collect();
+        assert_eq!(names, ["one", "two", "three"]);
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn appends_at_the_same_time_lose_no_line_and_cut_none_d138() {
+        let s = store("together");
+        s.create_run("r-1").unwrap_or_else(|e| panic!("{e}"));
+        std::thread::scope(|scope| {
+            for n in 0..4 {
+                let s = &s;
+                scope.spawn(move || {
+                    for i in 0..10 {
+                        let e = event(&format!("e{n}-{i}"), serde_json::json!({}));
+                        s.append_event("r-1", &e).unwrap_or_else(|e| panic!("{e}"));
+                    }
+                });
+            }
+        });
+        let events = s.events("r-1").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(events.len(), 40);
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn a_queue_that_cannot_be_listed_is_an_error_and_an_absent_one_is_empty() {
+        let s = store("queue-file");
+        assert_eq!(s.orphaned_takes().ok(), Some(Vec::new()));
+        std::fs::create_dir_all(s.dir()).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(s.dir().join("queue"), "").unwrap_or_else(|e| panic!("{e}"));
+        assert!(s.orphaned_takes().is_err());
         let _ = std::fs::remove_dir_all(s.dir());
     }
 

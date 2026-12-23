@@ -13,6 +13,7 @@ use ordo_model::project::{FileEncoding, FileHandoff};
 use sha2::{Digest, Sha256};
 
 use crate::kill::Tree;
+use crate::redact::Rules;
 use crate::stream::{StepStreams, Stream};
 
 /// The sha256 of `bytes` in lowercase hex.
@@ -67,6 +68,14 @@ pub enum End {
 }
 
 impl End {
+    /// Runs why the step did not run through the redaction rules: a program, a path or the
+    /// operating system's text may hold a value.
+    pub(crate) fn redact(&mut self, rules: &mut Rules) {
+        if let End::Handoff(why) | End::Spawn(why) = self {
+            *why = rules.value(why);
+        }
+    }
+
     /// The record's step `reason` code when the end itself fails the step.
     pub fn reason(&self) -> Option<&'static str> {
         match self {
@@ -103,11 +112,15 @@ pub trait Control {
     fn output(&mut self, _stream: Stream, _bytes: &[u8]) {}
 }
 
-/// The per-run hand-off directory; removed with everything in it on drop.
+/// The per-run hand-off directory; removed with everything in it on drop. A panic that left a
+/// tree behind leaves it too: the next start removes it (D128).
 pub(crate) struct HandoffDir(PathBuf);
 
 impl Drop for HandoffDir {
     fn drop(&mut self) {
+        if std::thread::panicking() && crate::kill::tree_left_behind() {
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -186,8 +199,15 @@ fn reader(mut pipe: impl Read + Send + 'static, stream: Stream, tx: Sender<Msg>)
 }
 
 /// Runs the step to its end: hand-off, spawn, stream into `streams`, timeout and cancel. The
-/// hand-off file is removed on every exit path.
+/// hand-off file is removed on every exit path. Why a step did not run is redacted here, once,
+/// for the record, the parser error and the screen alike (D139).
 pub fn run_step(spec: &StepSpec, streams: &mut StepStreams, control: &mut dyn Control) -> StepRun {
+    let mut run = run(spec, streams, control);
+    run.end.redact(streams.rules_mut());
+    run
+}
+
+fn run(spec: &StepSpec, streams: &mut StepStreams, control: &mut dyn Control) -> StepRun {
     let not_run = |end| StepRun {
         rc: None,
         killed: false,
