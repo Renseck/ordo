@@ -1,0 +1,20 @@
+[package]
+name = "ordo-tui"
+description = "ordo: the console, screens and keys over the operator library's supervisor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ordo-exec.workspace = true
+ordo-model.workspace = true
+ordo-operator.workspace = true
+ratatui.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

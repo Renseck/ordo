@@ -1,0 +1,19 @@
+//! ordo-tui: the console (spec 17), screens and keys over the operator library's supervisor.
+//!
+//! Every pane draws text that is redacted before it gets here (D114). Text that ordo did not
+//! write itself goes through [`ordo_exec::visible`] in the widgets of this crate, never past
+//! them (D110).
+
+pub mod frame;
+pub mod input;
+pub mod list;
+pub mod pane;
+pub mod prompt;
+pub mod text;
+pub mod theme;
+pub mod token;
+
+mod fit;
+
+#[cfg(test)]
+mod testing;
