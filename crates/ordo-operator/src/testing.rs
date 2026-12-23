@@ -266,8 +266,8 @@ impl Human for Agrees {
     fn live(&mut self, _: Stream, text: &str) {
         (self.live)(text);
     }
-    fn enter_passthrough(&mut self) {}
-    fn leave_passthrough(&mut self) {}
+    fn enter_passthrough(&mut self, _: &str) {}
+    fn leave_passthrough(&mut self, _: Option<i32>) {}
     fn write_passthrough(&mut self, _: &[u8]) {}
     fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
         None

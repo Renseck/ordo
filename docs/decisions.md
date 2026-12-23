@@ -1703,11 +1703,15 @@ Rejected:
 
 - A CLI form: any operator-client start retries.
 
-## D113 The foreground in the console
+## D113 The foreground in the console (amended 2026-12-22)
 
 Decision: `f` gives the terminal to a run whose tty step waits for it (D104). The console leaves the alternate screen,
 runs line mode's passthrough code with D24's keys, and returns after the step ends. One step at a time owns the
 terminal. (S9.2, S17)
+
+From `f` until the step has the terminal the console takes no key but Ctrl-C, which cancels: what is typed then is meant
+for the program. After the end ordo writes `ESC[?1049l ESC[0m ESC[?25h` (V38), names the step and its rc, and waits for
+Enter, which counts from 100 ms after the end (D141); the run goes on without waiting for it.
 
 Rationale: passthrough needs the operator's real terminal; with several runs the human chooses which one gets it.
 

@@ -6,7 +6,26 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+pub mod console;
 pub mod screen;
+
+/// A tty block that prints which keys it read.
+pub const TTY: &str = r#"{"schema":1,"kind":"block","title":"keys","executor":"box","tty":true,"no_gates":"keystroke test",
+  "script":"set -o posix\ntrap 'echo got-int' INT\nprintf '%s> ' st1\nIFS= read -rsn1 a\nprintf 'a=%d\\n' \"'$a\"\nprintf '%s> ' st2\nIFS= read -rsn1 b\nprintf 'b=%d\\n' \"'$b\"\nprintf '%s> ' st3\nread -r -t 60 z\n"}"#;
+
+/// Points the `box` executor at bash: the keys script needs `read -s`, `-n` and `-t`, which
+/// dash (`/bin/sh` on Debian and Ubuntu) refuses.
+pub fn box_on_bash(f: &Fixture) {
+    let path =
+        |shell| ordo_exec::shells::for_test(shell).map(|p| p.to_string_lossy().replace('\\', "/"));
+    let sh = path(ordo_exec::shells::Shell::Sh).unwrap_or_else(|| "sh".to_owned());
+    let bash = path(ordo_exec::shells::Shell::Bash).unwrap_or_else(|| "bash".to_owned());
+    let tail = "args = [\"{script}\"]\nhandoff = \"file\"\ndialect = ";
+    f.edit_project(
+        &format!("program = '{sh}'\n{tail}\"sh\""),
+        &format!("program = '{bash}'\n{tail}\"bash\""),
+    );
+}
 
 /// A project with one stdin executor (`sh`) and one file hand-off executor (`box`).
 pub const PROJECT: &str = r#"schema = 1
@@ -394,6 +413,19 @@ impl Pty {
     pub fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// Closes the terminal's window. On Linux the terminal is still held by the reader, so the
+    /// process gets the signal that its closing sends.
+    pub fn close_window(&mut self) {
+        #[cfg(windows)]
+        drop(self.master.take());
+        #[cfg(not(windows))]
+        {
+            let kill = format!("kill -HUP {}", self.pid());
+            let sent = Command::new("sh").args(["-c", &kill]).status();
+            assert!(sent.is_ok_and(|s| s.success()));
+        }
     }
 
     /// Waits for the exit code (30 s at most).

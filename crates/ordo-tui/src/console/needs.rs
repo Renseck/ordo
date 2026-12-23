@@ -6,6 +6,62 @@ use ratatui::crossterm::event::KeyCode;
 
 use crate::testing::Operated;
 
+/// A terminal that comes free only when the test says so.
+struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl ordo_operator::supervisor::Tty for Held {
+    fn enter(&self, _: &str) {
+        let free = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = free.recv_timeout(std::time::Duration::from_secs(20));
+    }
+    fn leave(&self, _: Option<i32>) {}
+    fn write(&self, _: &[u8]) {}
+    fn keys(&self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[test]
+fn what_is_typed_before_the_step_has_the_terminal_is_no_key_of_the_console_d113() {
+    let Some(mut o) = Operated::new("typed-ahead") else {
+        return;
+    };
+    let (free, held) = std::sync::mpsc::channel();
+    o.s.lend(std::sync::Arc::new(Held(held.into())));
+    let block = serde_json::json!({ "schema": 1, "kind": "block", "title": "typed",
+        "executor": "sh", "script": "true", "no_gates": "demo", "tty": true });
+    let id = "s-20260101T000001Z-00aa";
+    let queued = o.f.store().enqueue(id, block.to_string().as_bytes());
+    queued.unwrap_or_else(|e| panic!("{e}"));
+    let flow = o.take(id);
+    o.until("approve: type the first 8 hex digits");
+    o.approve();
+    o.until("waits for the terminal");
+    o.key(KeyCode::Esc);
+    o.typed("1");
+    o.until("wants the terminal");
+    o.typed("f");
+    // The start of a password: q closes nothing, 3 opens no tab.
+    o.typed("q3:");
+    let seen = o.see();
+    assert!(seen.contains("[1 Needs you]"), "{seen}");
+    assert!(!seen.contains("the console stays open"), "{seen}");
+    // Ctrl-C asks, and its answer gets through.
+    o.ctrl('c');
+    o.until("cancel the run");
+    o.typed("n");
+    o.key(KeyCode::Enter);
+    assert!(free.send(()).is_ok());
+    let ended = |s: &ordo_operator::supervisor::Supervisor| {
+        s.flows().iter().any(|f| f.id == flow && f.ended.is_some())
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !ended(&o.s) && std::time::Instant::now() < end {
+        std::thread::yield_now();
+    }
+    assert!(ended(&o.s));
+}
+
 #[test]
 fn a_question_is_listed_and_answered_from_here() {
     let Some(mut o) = Operated::new("needs") else {

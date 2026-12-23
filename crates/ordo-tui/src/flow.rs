@@ -71,7 +71,9 @@ fn title(flow: &FlowView, theme: Theme) -> String {
         (None, Phase::Approval) => "approval".to_owned(),
         (None, Phase::Run) => "runs".to_owned(),
         (None, Phase::Step { id, .. }) => format!("step {id} runs"),
-        (None, Phase::Terminal { id }) => format!("step {id} waits for the terminal"),
+        (None, Phase::Terminal { id }) => {
+            format!("step {id} waits for the terminal; f in 1 or 3 gives it")
+        }
         (None, Phase::Blackout) => "waits for the end of a blackout window".to_owned(),
         (None, Phase::Repair) => "the run is repaired".to_owned(),
     };

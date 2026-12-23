@@ -136,6 +136,8 @@ pub struct Console {
     small: bool,
     /// The last drawing was the first of a question.
     fresh: bool,
+    /// The flow that was given the terminal, until its step took it and gave it back.
+    gives: Option<u64>,
     end: Option<CmdResult>,
 }
 
@@ -162,6 +164,7 @@ impl Console {
             says: Vec::new(),
             small: false,
             fresh: false,
+            gives: None,
             end: None,
         }
     }
@@ -212,6 +215,9 @@ impl Console {
         if let Some(Err(fail)) = failed {
             self.end = Some(Err(fail));
         }
+        // It got no terminal after all: a blackout window or a changed tree came in between.
+        let foreground = self.supervisor.foreground();
+        self.gives.take_if(|f| foreground != Some(*f));
         self.asked = self.supervisor.questions();
         self.show_question();
         let to = self.asking().map(|a| a.question.id);
@@ -312,6 +318,12 @@ impl Console {
         }
         if self.start.is_some() {
             self.start_key(key);
+        } else if let Some(flow) = self.gives {
+            // What is typed now is for the program that is about to get the terminal.
+            if is_ctrl_c(key) {
+                self.cancel(flow);
+                self.gives = None;
+            }
         } else if self.palette.is_some() {
             self.palette_key(key, paste);
         } else if self.line.is_some() {
@@ -715,7 +727,13 @@ impl Console {
                 self.cancel(flow);
                 self.watch(flow, true);
             }
-            Act::Terminal(_) => self.not_yet(Area::Passthrough),
+            Act::Terminal(flow) => match self.supervisor.give_terminal(flow) {
+                Ok(()) => {
+                    self.gives = Some(flow);
+                    self.say("its step gets the terminal; Ctrl-C cancels");
+                }
+                Err(f) => self.say(&f.message),
+            },
             Act::Watch(flow, typing) => self.watch(flow, typing),
             Act::Run(run) => {
                 self.open(Tab::Runs);
@@ -734,11 +752,6 @@ impl Console {
             Act::Say(text) => self.say(&text),
             Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
         }
-    }
-
-    /// Says what does the job of a part that is not built yet (D126).
-    fn not_yet(&mut self, area: Area) {
-        self.say(&meanwhile(area).unwrap_or_default());
     }
 
     /// Selects what `id` names in the open tab; whether it is there.
@@ -865,6 +878,12 @@ impl Console {
             let fresh = &mut self.fresh;
             self.typed.drawn(|| *fresh = true);
         }
+    }
+
+    /// The console has the terminal again: a tty step ended.
+    pub fn returned(&mut self, now: Instant) {
+        self.gives = None;
+        self.quiet.start(now);
     }
 
     /// The last drawing is on the screen since `now`. Only what is typed after its question was

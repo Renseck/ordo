@@ -3,7 +3,7 @@
 //! console sees it through [`crate::supervisor::Supervisor`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ordo_exec::redact::Rules;
@@ -224,12 +224,29 @@ impl State {
     }
 }
 
+/// The client's terminal, lent to one tty step at a time (D113). Called from the step's flow.
+pub trait Tty: Send + Sync {
+    /// Waits until the terminal is free for `step`: raw, and off the client's own screen.
+    fn enter(&self, step: &str);
+
+    /// The step ended, with this rc when it has one. Does not wait.
+    fn leave(&self, rc: Option<i32>);
+
+    /// Writes the program's bytes as they are.
+    fn write(&self, bytes: &[u8]);
+
+    /// The keystrokes typed since the last call; never recorded (hard rule 7).
+    fn keys(&self) -> Option<Vec<u8>>;
+}
+
 /// The shared state and its change signal.
 #[derive(Default)]
 pub(crate) struct Desk {
     state: Mutex<State>,
     changed: Condvar,
     looking: Mutex<()>,
+    /// The client's terminal; without one a tty step runs unseen and gets no keys.
+    pub(crate) tty: OnceLock<Arc<dyn Tty>>,
     /// Called by a look at the interrupted runs once it has read them.
     #[cfg(test)]
     pub(crate) read_runs: Mutex<Option<Box<dyn FnMut() + Send>>>,
@@ -452,14 +469,26 @@ impl Human for Routed {
         self.desk.with(|s| s.take_back(self.flow));
     }
 
-    fn enter_passthrough(&mut self) {}
+    fn enter_passthrough(&mut self, step: &str) {
+        if let Some(tty) = self.desk.tty.get() {
+            tty.enter(step);
+        }
+    }
 
-    fn leave_passthrough(&mut self) {}
+    fn leave_passthrough(&mut self, rc: Option<i32>) {
+        if let Some(tty) = self.desk.tty.get() {
+            tty.leave(rc);
+        }
+    }
 
-    fn write_passthrough(&mut self, _: &[u8]) {}
+    fn write_passthrough(&mut self, bytes: &[u8]) {
+        if let Some(tty) = self.desk.tty.get() {
+            tty.write(bytes);
+        }
+    }
 
     fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
-        None
+        self.desk.tty.get()?.keys()
     }
 
     fn at_finally(&mut self, _: &str, step: Option<FinallyStep>) {

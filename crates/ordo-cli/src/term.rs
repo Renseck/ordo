@@ -222,11 +222,11 @@ impl Human for Term {
     }
 
     /// Raw mode, unless the session is raw already (Windows).
-    fn enter_passthrough(&mut self) {
+    fn enter_passthrough(&mut self, _: &str) {
         self.passthrough_raw = !self.raw && crossterm::terminal::enable_raw_mode().is_ok();
     }
 
-    fn leave_passthrough(&mut self) {
+    fn leave_passthrough(&mut self, _: Option<i32>) {
         if std::mem::take(&mut self.passthrough_raw) {
             let _ = crossterm::terminal::disable_raw_mode();
         }

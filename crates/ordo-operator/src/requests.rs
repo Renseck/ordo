@@ -372,12 +372,12 @@ impl<H: Human> Human for Attended<H> {
         self.human.release_terminal();
     }
 
-    fn enter_passthrough(&mut self) {
-        self.human.enter_passthrough();
+    fn enter_passthrough(&mut self, step: &str) {
+        self.human.enter_passthrough(step);
     }
 
-    fn leave_passthrough(&mut self) {
-        self.human.leave_passthrough();
+    fn leave_passthrough(&mut self, rc: Option<i32>) {
+        self.human.leave_passthrough(rc);
     }
 
     fn write_passthrough(&mut self, bytes: &[u8]) {
@@ -459,8 +459,8 @@ mod tests {
         fn live(&mut self, _: Stream, text: &str) {
             self.0.push_str(text);
         }
-        fn enter_passthrough(&mut self) {}
-        fn leave_passthrough(&mut self) {}
+        fn enter_passthrough(&mut self, _: &str) {}
+        fn leave_passthrough(&mut self, _: Option<i32>) {}
         fn write_passthrough(&mut self, _: &[u8]) {}
         fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
             None

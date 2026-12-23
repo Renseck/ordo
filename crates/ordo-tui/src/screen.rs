@@ -7,15 +7,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ordo_exec::visible;
-use ordo_operator::supervisor::Supervisor;
+use ordo_operator::supervisor::{Supervisor, Tty};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
+use ratatui::crossterm::terminal::{
+    Clear, ClearType, EnterAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 
 use crate::console::{Console, Setup};
+use crate::foreground::{Foreground, Keys};
 use crate::input::{Input, input};
 use crate::read::{Reader, Snapshot};
 
@@ -32,8 +35,12 @@ const LEAVE: &str = "\x1b[?2004l\x1b[?1049l\x1b[0m\x1b[?25h";
 pub fn run(supervisor: Arc<Supervisor>, setup: Setup) -> CmdResult {
     // Ctrl-C is a key here; one that comes as a signal is read as that key.
     let _held = ordo_operator::interrupts::hold();
+    let foreground = Arc::<Foreground>::default();
+    supervisor.lend(Arc::clone(&foreground) as Arc<dyn Tty>);
     let panics = Panics::keep();
-    let shown = catch_unwind(AssertUnwindSafe(|| show(supervisor, setup, &panics)));
+    let shown = catch_unwind(AssertUnwindSafe(|| {
+        show(supervisor, setup, &panics, &foreground)
+    }));
     let told = panics.stop();
     for text in &told {
         eprintln!("ordo: {}", visible::text(text));
@@ -61,7 +68,12 @@ enum Broken {
     During(std::io::Error),
 }
 
-fn show(supervisor: Arc<Supervisor>, setup: Setup, panics: &Panics) -> Result<CmdResult, Broken> {
+fn show(
+    supervisor: Arc<Supervisor>,
+    setup: Setup,
+    panics: &Panics,
+    foreground: &Arc<Foreground>,
+) -> Result<CmdResult, Broken> {
     let mut screen = Screen::enter().map_err(Broken::Before)?;
     let mut console = Console::new(Arc::clone(&supervisor), setup);
     let lost = Broken::During;
@@ -72,6 +84,10 @@ fn show(supervisor: Arc<Supervisor>, setup: Setup, panics: &Panics) -> Result<Cm
         // Nothing reads the state dir while the start sequence repairs it.
         if reader.is_none() && console.started() {
             reader = Some(Reader::start(Arc::clone(&supervisor)).map_err(lost)?);
+        }
+        if let Some(step) = foreground.wanted() {
+            screen.lend(foreground, step).map_err(lost)?;
+            console.returned(Instant::now());
         }
         for text in panics.after(&mut told) {
             supervisor.note(&format!("ordo has a defect: {text}"));
@@ -97,7 +113,9 @@ fn show(supervisor: Arc<Supervisor>, setup: Setup, panics: &Panics) -> Result<Cm
             let read = reader
                 .as_ref()
                 .is_some_and(|r| !Arc::ptr_eq(&r.seen(), &seen));
-            read || supervisor.wait(version, Duration::ZERO) != version || drawn.elapsed() > REDRAW
+            read || foreground.wanted().is_some()
+                || supervisor.wait(version, Duration::ZERO) != version
+                || drawn.elapsed() > REDRAW
         };
         if let Some(input) = next(&changed).map_err(lost)? {
             console.input(input, Instant::now());
@@ -138,6 +156,23 @@ impl Screen {
             leave();
         }
         entered.map(Screen)
+    }
+
+    /// Gives the terminal to a tty step and takes it back (D113).
+    fn lend(&mut self, foreground: &Arc<Foreground>, step: String) -> std::io::Result<()> {
+        let mut out = stdout();
+        out.write_all(LEAVE.as_bytes()).and_then(|()| out.flush())?;
+        let mut keys = Keys::start(foreground)?;
+        foreground.lend(step, &mut || keys.pump())?;
+        execute!(out, EnterAlternateScreen)?;
+        paste_as_one_event()?;
+        // A Ctrl-Break meanwhile was the program's.
+        ordo_exec::take_interrupt();
+        // A new one draws every cell. `Terminal::clear` asks the terminal where its cursor is, and
+        // one that does not answer would end the console.
+        execute!(out, Clear(ClearType::All))?;
+        self.0 = Terminal::new(CrosstermBackend::new(BufWriter::new(stdout())))?;
+        Ok(())
     }
 }
 

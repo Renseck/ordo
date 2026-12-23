@@ -43,22 +43,26 @@ enforcement (spec 14.3).
 full (preamble and script), the executor, the tree with HEAD and dirty status, locks, timeout, expected rc, gates,
 `no_gates`, outcomes, lints and the release requirement, then the document's sha256. The human types its first 8 hex
 digits to approve, or `n` to decline. The run then executes in that terminal; pipe output is shown as it arrives, a
-`tty` block gets the terminal (raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step
-asks `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program. A failed waivable gate asks for a note;
-an empty note does not waive. The command exits with the run's code, as `wait` would.
+`tty` block gets the terminal (raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
+`cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program and Ctrl-] asks (D24). A failed waivable gate
+asks for a note; an empty note does not waive. The command exits with the run's code, as `wait` would.
 
 Text that an agent wrote or a step printed is shown with every control and invisible character as a visible escape
 (`\x1b`, `\u{202e}`), here and in the text output of every agent command (D110); a line break inside a one-line field
 reads `\n`. The live output of a pipe step passes colour and style sequences only, and the style is reset before a
 prompt and when the step ends. `--json` output and `log --raw` are the stored bytes; a `tty` block's terminal is its own.
 
+Ctrl-] is also Ctrl-5 in terminals that send the same byte for both. VS Code's terminal keeps Ctrl-] for itself. There,
+cancel with `ordo cancel <run>` from another terminal, or set `terminal.integrated.allowChords` to `false` in VS Code
+(I).
+
 ## The console
 
-`ordo console` is the operator client as a full-screen program (spec section 17). It does what `ordo approve` does at its
-start (crash recovery, the executor checks, the recovery offers), shows that on a screen of its own, and then stays:
-several runs at once, each approved by the same short hash. Only one operator client runs per project, so `approve` and
-`start` refuse while it is open (exit 13); the agent commands go on, and so do `release`, `dismiss` and `cancel` from
-another terminal.
+`ordo console` is the operator client as a full-screen program (spec section 17). It does what `ordo approve` does at
+its start (crash recovery, the executor checks, the recovery offers), shows that on a screen of its own, and then
+stays: several runs at once, each approved by the same short hash. Only one operator client runs per project, so
+`approve` and `start` refuse while it is open (exit 13); the agent commands go on, and so do `release`, `dismiss` and
+`cancel` from another terminal.
 
 - It is not complete yet: 1 Needs you, 2 Queue, 3 Runs and the record view work. The tabs 4 to 9 name the commands that
   do their job until they are built (D126).
@@ -68,6 +72,9 @@ another terminal.
 - `q` or Ctrl-C closes it, and is refused while a run or an approval is open, naming it. Closing the terminal's window
   cannot be refused: the steps are killed and the next start offers the recovery.
 - What is typed or pasted before a question is on the screen, or within 100 ms after it, answers nothing (D141).
+- A `tty` step waits, with nothing of it started, until `f` gives it the terminal. The console then leaves the screen
+  and every key goes to the program, except Ctrl-]. When the step ended its last output stays until Enter. Other runs
+  go on meanwhile; a question of theirs waits.
 - `NO_COLOR` (set and not empty) turns colours off.
 - Exit codes: 0 when the human closes it; 10, 11 and 13 when the project, the policy or the state dir refuses it, before
   its screen opens; 14 in an agent context, before anything is read; 70 when the console itself fails.
