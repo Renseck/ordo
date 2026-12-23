@@ -117,15 +117,17 @@ mod tests {
     }
 
     #[test]
-    fn the_not_built_list_names_the_tasks_that_are_to_come() {
-        for (area, task) in NOT_BUILT {
-            let n: Option<u32> = task.strip_prefix("P2-T").and_then(|n| n.parse().ok());
-            assert!(
-                n.is_some_and(|n| (24..=42).contains(&n)),
-                "{area:?}: {task}"
-            );
-        }
-        assert!(Area::Palette.not_built().is_none());
-        assert!(Area::PromptLine.not_built().is_none());
+    fn the_not_built_list_is_exactly_what_p2c_builds_d126() {
+        let tabs = [
+            (Tab::Pipelines, "P2-T34"),
+            (Tab::Obligations, "P2-T35"),
+            (Tab::Project, "P2-T36"),
+            (Tab::Health, "P2-T37"),
+            (Tab::Tools, "P2-T38"),
+            (Tab::Settings, "P2-T39"),
+        ];
+        let mut to_come: Vec<_> = tabs.map(|(tab, task)| (Area::Tab(tab), task)).into();
+        to_come.push((Area::ProjectSwitch, "P2-T40"));
+        assert_eq!(NOT_BUILT.to_vec(), to_come);
     }
 }

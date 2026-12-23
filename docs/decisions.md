@@ -399,7 +399,7 @@ Ctrl-C keeps going to the program. Spec 9.2 and 13.1; the approve PTY test cover
 
 VS Code's terminal never delivers Ctrl-] (V37). There is no second key. `docs/cli.md` documents both ways out:
 `ordo cancel <run>` from another terminal, and VS Code's setting `terminal.integrated.allowChords = false`, which is
-(I) until it has been tried.
+(I) until it has been tried (V47).
 
 Rationale: in raw mode the program owns Ctrl-C (an interactive program may need it), so the operator needs another
 way out that no program receives.
@@ -2049,10 +2049,10 @@ Rejected:
 
 ## D135 What refuses a close or a project switch (amends D106)
 
-Decision: besides a run that is `running`, `blocked` or `waiting_human`, a close and a project switch are refused, naming
-the cause, while any of these is open: a held take, on any tab; an input form; a choices command; an executor check; a
-leftover retry; a prune. Inside the approval view D105's question stays. An open recovery offer refuses nothing here.
-(S11.5, S17.4)
+Decision: besides a run that is `running`, `blocked` or `waiting_human`, a close and a project switch are refused,
+naming the cause, while any of these is open: a held take, on any tab; an input form; a choices command; an executor
+check; a leftover retry; a prune. Inside the approval view D105's question stays. An open recovery offer refuses nothing
+here. (S11.5, S17.4)
 
 Rationale: a run whose choices command runs has no state that says so: its journal has `choices-approved` and it reads
 as `awaiting_start`. Leaving then would kill a process on an executor or orphan a take.
@@ -2138,9 +2138,9 @@ Rejected:
 
 ## D141 Input counts again after a quiet moment
 
-Decision: when the prompt line gets another question, and after every answer, the console drops input until none came for
-100 ms. The time is counted from the moment the question is on the screen and from the last input that was dropped, so
-what was typed while the screen was drawn is dropped, and a paste to its end however long it is.
+Decision: when the prompt line gets another question, and after every answer, the console drops input until none came
+for 100 ms. The time is counted from the moment the question is on the screen and from the last input that was dropped,
+so what was typed while the screen was drawn is dropped, and a paste to its end however long it is.
 (S17.4)
 
 Rationale: a paste arrives as single keys (V37) and can still be under way when the queue is empty for an instant.
