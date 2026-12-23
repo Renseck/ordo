@@ -21,28 +21,82 @@ use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::pipeline::{ExecPrep, Kind, Origin, PPrepared, PStep, RecoveredVar, Recovery, document};
 use crate::runs::{self, event};
+use crate::session::Session;
 use crate::trees::Trees;
 
 /// The event in the interrupted run that names its recovery run: it is offered once (D91).
 pub const RECOVERED_BY: &str = ordo_store::view::RECOVERED_BY;
 
+/// An interrupted run that may be offered a recovery.
+pub struct Candidate {
+    /// The run.
+    pub run: String,
+    events: Vec<Event>,
+}
+
+/// The runs to offer, and what could not be read: never taken as "no offers" (D127).
+#[derive(Default)]
+pub struct Candidates {
+    /// The runs, oldest first.
+    pub found: Vec<Candidate>,
+    /// One line per run, or for all of them, that could not be read.
+    pub errors: Vec<String>,
+}
+
 /// The interrupted runs to offer: pipeline runs ended `interrupted` by crash recovery, not
 /// offered before.
-fn candidates(store: &ProjectStore) -> Vec<(String, Vec<Event>)> {
-    let mut out = Vec::new();
-    for run in store.runs().unwrap_or_default() {
-        let Ok(events) = store.events(&run) else {
-            continue;
-        };
-        let pipeline = events.first().and_then(|e| e.str_field("kind")) == Some("pipeline");
-        let crashed = runs::ended(&events).and_then(|e| e.str_field("reason"))
-            == Some("operator-client-died");
-        let offered = events.iter().any(|e| e.ev == RECOVERED_BY);
-        if pipeline && crashed && !offered {
-            out.push((run, events));
+pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
+    let mut out = Candidates::default();
+    let runs = match store.runs() {
+        Ok(r) => r,
+        Err(e) => {
+            out.errors
+                .push(format!("no recovery offered: runs unreadable: {e}"));
+            return out;
+        }
+    };
+    for run in runs {
+        match store.events(&run) {
+            Ok(events) if offerable(&events) => out.found.push(Candidate { run, events }),
+            Ok(_) => {}
+            Err(e) => out.errors.push(format!(
+                "{run}: no recovery offered: journal unreadable: {e}"
+            )),
         }
     }
     out
+}
+
+fn offerable(events: &[Event]) -> bool {
+    let pipeline = events.first().and_then(|e| e.str_field("kind")) == Some("pipeline");
+    let crashed =
+        runs::ended(events).and_then(|e| e.str_field("reason")) == Some("operator-client-died");
+    let offered = events.iter().any(|e| e.ev == RECOVERED_BY);
+    pipeline && crashed && !offered
+}
+
+/// What became of a candidate.
+pub enum Offer {
+    /// Its recovery run, to show and approve.
+    Ready(Box<PPrepared>),
+    /// Every finally step already ran: nothing to offer.
+    Nothing,
+    /// It cannot be offered; the line says why.
+    Refused(String),
+}
+
+/// Builds the recovery run of `of`.
+pub(crate) fn prepare_offer(
+    project: &Project,
+    store: &ProjectStore,
+    of: &Candidate,
+    checks: &mut Checks,
+) -> Offer {
+    match prepare(project, store, &of.run, &of.events, checks) {
+        Ok(Some(p)) => Offer::Ready(Box::new(p)),
+        Ok(None) => Offer::Nothing,
+        Err(why) => Offer::Refused(format!("{}: no recovery offered: {why}", of.run)),
+    }
 }
 
 /// The step ids of the interrupted run's `step-ended` events, with their outcome, and its
@@ -343,34 +397,31 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 /// Offers every interrupted run's recovery once (spec 11.6): shown, then approved by short hash
 /// and run, or declined (the run ends `rejected`, `declined`). Either way the interrupted run's
 /// journal names the recovery run and it is not offered again.
-pub fn offer_all(
-    project: &Project,
-    store: &ProjectStore,
-    table: &Admission,
-    human: &mut dyn Human,
-    checks: &mut Checks,
-) -> Result<(), Fail> {
-    for (run, events) in candidates(store) {
-        let p = match prepare(project, store, &run, &events, checks) {
-            Ok(Some(p)) => p,
-            Ok(None) => continue,
-            Err(why) => {
-                note!(human, "ordo: {run}: no recovery offered: {why}");
+pub(crate) fn offer_all(session: &mut Session, human: &mut dyn Human) {
+    let candidates = session.candidates();
+    for line in &candidates.errors {
+        note!(human, "ordo: {line}");
+    }
+    for c in &candidates.found {
+        let p = match session.prepare_offer(c) {
+            Offer::Ready(p) => p,
+            Offer::Nothing => continue,
+            Offer::Refused(line) => {
+                note!(human, "ordo: {line}");
                 continue;
             }
         };
         // `recovered-by` is journaled only once the human has answered: by the recovery run
-        // after its approval is stored, or below after a decline. A client that dies during
-        // the offer leaves the run to be offered again.
-        let result = approve_and_run(project, store, &p, table, human);
-        if let Err(f) = result {
+        // after its approval is stored, or on a decline. A client that dies during the offer
+        // leaves the run to be offered again.
+        if let Err(f) = session.answer_offer(&p, human) {
             note!(human, "ordo: recovery {}: {}", p.run_id, f.message);
         }
     }
-    Ok(())
 }
 
-fn approve_and_run(
+/// Shows the offer, then runs it once its hash is typed, or records that it was declined.
+pub(crate) fn approve_and_run(
     project: &Project,
     store: &ProjectStore,
     p: &PPrepared,
@@ -379,10 +430,8 @@ fn approve_and_run(
 ) -> CmdResult {
     crate::pipeline::show(p, project, human);
     if approve_run(human, &p.run_id, &p.doc_sha256) {
-        ordo_exec::ignore_interrupts(true);
-        let result = crate::prun::execute(project, store, p, table, human);
-        ordo_exec::ignore_interrupts(false);
-        return result;
+        let _held = crate::interrupts::hold();
+        return crate::prun::execute(project, store, p, table, human);
     }
     let created = crate::prun::created_fields(p);
     crate::approve::refuse_as(
@@ -412,4 +461,46 @@ pub fn mark_recovered(store: &ProjectStore, p: &PPrepared) -> Result<(), Fail> {
             &event(RECOVERED_BY, Instant::now(), json!({ "run": p.run_id })),
         )
         .map_err(crate::driver::internal("journal"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_that_cannot_be_read_are_errors_and_never_no_offers_d127() {
+        let dir = std::env::temp_dir().join(format!("ordo-offers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        let write = |run: &str, text: &str| {
+            let _ = store.create_run(run);
+            let path = store.run_dir(run).join("events.jsonl");
+            std::fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+        };
+        let line = |ev: &str, fields: Value| {
+            let mut v = json!({ "t": "2026-01-01T00:00:00Z", "mono_ms": 0, "ev": ev });
+            crate::pipeline::merge(&mut v, fields);
+            format!("{v}\n")
+        };
+        let ended = line("ended", json!({ "reason": "operator-client-died" }));
+        let created = line("created", json!({ "kind": "pipeline" }));
+        write("r-1", &format!("{created}{ended}"));
+        write("r-2", "{broken\n{}\n");
+        write(
+            "r-3",
+            &format!("{}{ended}", line("created", json!({ "kind": "block" }))),
+        );
+        let c = candidates(&store);
+        let found: Vec<_> = c.found.iter().map(|c| c.run.as_str()).collect();
+        assert_eq!(found, ["r-1"]);
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        assert!(c.errors[0].starts_with("r-2: no recovery offered: journal unreadable"));
+        let runs = dir.join("runs");
+        std::fs::remove_dir_all(&runs).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&runs, "x").unwrap_or_else(|e| panic!("{e}"));
+        let c = candidates(&store);
+        assert!(c.found.is_empty());
+        assert!(c.errors[0].starts_with("no recovery offered: runs unreadable"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

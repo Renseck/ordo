@@ -48,7 +48,7 @@ pub fn cancel(flag: Option<&Path>, id: &str, timeout: Option<&str>) -> CmdResult
     }
     // Ctrl-C arrives as a key or as a signal; either way it only ends the wait.
     ordo_exec::install_interrupts();
-    ordo_exec::ignore_interrupts(true);
+    let _held = ordo_operator::interrupts::hold();
     let mut term = Term::start();
     let step = finally_step(&events);
     if !human::ask_yes(&mut term, &question(&target, step.as_ref(), &events)) {
