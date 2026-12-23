@@ -89,6 +89,18 @@ pub enum InputType {
     Int,
 }
 
+impl InputType {
+    /// The name as serialised.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputType::Choice => "choice",
+            InputType::String => "string",
+            InputType::Bool => "bool",
+            InputType::Int => "int",
+        }
+    }
+}
+
 /// Where a choice's values come from: exactly one of `glob` and `command`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

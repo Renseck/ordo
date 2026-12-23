@@ -12,6 +12,7 @@ mod choices;
 pub mod ctx;
 mod driver;
 mod echeck;
+pub mod facts;
 pub mod human;
 mod out;
 mod passthrough;

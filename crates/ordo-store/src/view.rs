@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use ordo_model::RunRecord;
+use ordo_model::facts::{Observation, ObservedRun, SCHEMA};
 use ordo_model::record::RunState;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -400,7 +401,7 @@ pub fn last_taker(store: &ProjectStore, lock: &str) -> Option<String> {
 /// One `wait`/`status` observation.
 pub struct Observed {
     /// What `wait --json` and `status <id> --json` print.
-    pub json: Value,
+    pub facts: Observation,
     /// The exit code, once there is nothing left to wait for.
     pub exit: Option<Exit>,
     /// A note `wait` prints once on stderr.
@@ -415,23 +416,40 @@ pub fn observe(
     id: &str,
     until_released: bool,
 ) -> Result<Observed, Fail> {
-    let console_free = observable.then(|| console_lock_free(store.dir()).unwrap_or(false));
+    // A lock that cannot be probed is taken as held, and the error is carried.
+    let probe = observable.then(|| console_lock_free(store.dir()));
+    let lock_error = match &probe {
+        Some(Err(e)) => Some(e.to_string()),
+        _ => None,
+    };
+    let console_free = probe.map(|p| p.unwrap_or(false));
     match target(store, id)? {
         Target::Queued { id, state: q } => {
-            let (name, exit) = match q {
-                QueueState::Withdrawn => ("withdrawn", Some(Exit::Rejected)),
-                QueueState::Taken => ("awaiting_start", None),
-                _ => ("queued", None),
+            let (state, exit) = match q {
+                QueueState::Withdrawn => (RunState::Withdrawn, Some(Exit::Rejected)),
+                QueueState::Taken => (RunState::AwaitingStart, None),
+                _ => (RunState::Queued, None),
             };
             let note = match console_free {
                 None => Some("operator client status unknown"),
                 Some(true) if exit.is_none() => Some("no operator client running; waiting"),
                 _ => None,
             };
-            let json = json!({ "schema": 1, "id": id, "run": null, "state": name, "outcome": null,
-                "failed_gates": [], "released": false, "next": if exit.is_some() { "none" } else { "start" }, "note": note });
+            let facts = Observation {
+                schema: SCHEMA,
+                id,
+                run: None,
+                state,
+                outcome: None,
+                failed_gates: Vec::new(),
+                released: false,
+                next: if exit.is_some() { "none" } else { "start" }.into(),
+                note: note.map(str::to_owned),
+                of_run: None,
+                lock_error,
+            };
             Ok(Observed {
-                json,
+                facts,
                 exit,
                 note_once: note.filter(|_| console_free == Some(true)),
             })
@@ -469,12 +487,25 @@ pub fn observe(
             }
             // D91: an interrupted run names the recovery run offered for its finally steps.
             let recovered_by = store.events(&run).ok().and_then(|e| recovered_by(&e));
-            let json = json!({ "schema": 1, "id": sub.unwrap_or_else(|| run.clone()), "run": run,
-                "state": state_name(s.state), "outcome": s.outcome, "reason": s.reason, "failed_gates": failed,
-                "released": s.released, "release_mismatch": s.release_mismatch, "next": next, "note": note,
-                "recovered_by": recovered_by });
+            let facts = Observation {
+                schema: SCHEMA,
+                id: sub.unwrap_or_else(|| run.clone()),
+                run: Some(run),
+                state: s.state,
+                failed_gates: failed,
+                released: s.released,
+                next,
+                note: note.map(str::to_owned),
+                of_run: Some(ObservedRun {
+                    reason: s.reason,
+                    release_mismatch: s.release_mismatch,
+                    recovered_by,
+                }),
+                outcome: s.outcome,
+                lock_error,
+            };
             Ok(Observed {
-                json,
+                facts,
                 exit,
                 note_once: None,
             })

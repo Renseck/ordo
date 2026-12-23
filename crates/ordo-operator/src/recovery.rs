@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use ordo_exec::artifacts::Deletion;
+use ordo_model::facts::Unverified;
 use ordo_model::pipeline::RunStep;
 use ordo_model::project::Executor;
 use ordo_store::{Event, ProjectStore};
@@ -229,26 +230,34 @@ pub fn retry_leftovers(store: &ProjectStore) -> std::io::Result<Vec<String>> {
 /// Runs whose recovery could not verify its targets (D85), with the reason: `status` and
 /// `doctor` list them. A run whose journal cannot be read, or the runs directory itself
 /// (`None`), is listed too: its recovery state is unknown, never taken as clean.
-pub fn unverified(store: &ProjectStore) -> Vec<(Option<String>, String)> {
+pub fn unverified(store: &ProjectStore) -> Vec<Unverified> {
     let runs = match store.runs() {
         Ok(r) => r,
-        Err(e) => return vec![(None, format!("runs unreadable: {e}"))],
+        Err(e) => {
+            return vec![Unverified {
+                run: None,
+                reason: format!("runs unreadable: {e}"),
+            }];
+        }
     };
     let mut out = Vec::new();
     for run in runs {
         let events = match store.events(&run) {
             Ok(e) => e,
             Err(e) => {
-                out.push((Some(run), format!("journal unreadable: {e}")));
+                out.push(Unverified {
+                    run: Some(run),
+                    reason: format!("journal unreadable: {e}"),
+                });
                 continue;
             }
         };
         let last = events.iter().rev().find(|e| e.ev == UNVERIFIED);
         if let Some(e) = last {
-            out.push((
-                Some(run),
-                e.str_field("reason").unwrap_or_default().to_owned(),
-            ));
+            out.push(Unverified {
+                run: Some(run),
+                reason: e.str_field("reason").unwrap_or_default().to_owned(),
+            });
         }
     }
     out
