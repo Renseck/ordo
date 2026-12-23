@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ordo_model::facts::{Obligations, Status};
 use ordo_model::record::RunState;
-use ordo_operator::facts;
+use ordo_operator::facts::{self, QueueEntry};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
 
@@ -16,17 +16,30 @@ use ordo_operator::supervisor::{About, FlowKind, Supervisor};
 const EVERY: Duration = Duration::from_millis(500);
 
 /// One reading.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Snapshot {
     /// What `ordo status` tells; `None` before the first reading.
     pub status: Option<Status>,
+    /// The queue, or why it cannot be read.
+    pub queue: Result<Vec<Arc<QueueEntry>>, String>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Snapshot {
+        Snapshot {
+            status: None,
+            queue: Ok(Vec::new()),
+        }
+    }
 }
 
 impl Snapshot {
-    /// Reads now.
-    pub fn read(supervisor: &Supervisor) -> Snapshot {
+    /// Reads now; `before` is the last reading, whose files that never change are kept.
+    pub fn read(supervisor: &Supervisor, before: &Snapshot) -> Snapshot {
+        let known = before.queue.as_deref().unwrap_or_default();
         Snapshot {
             status: Some(facts::overview(supervisor.session())),
+            queue: facts::queue(supervisor.session().store(), known),
         }
     }
 
@@ -97,10 +110,12 @@ impl Reader {
         let shared = Arc::<Shared>::default();
         let at = Arc::clone(&shared);
         let run = move || {
+            let mut before = Arc::<Snapshot>::default();
             loop {
                 let began = Instant::now();
                 supervisor.sweep();
-                let seen = Arc::new(Snapshot::read(&supervisor));
+                let seen = Arc::new(Snapshot::read(&supervisor, &before));
+                before = Arc::clone(&seen);
                 // A state dir that takes long to read is read less often.
                 let pause = EVERY.max(began.elapsed() * 3);
                 let mut to = at.seen.lock().unwrap_or_else(PoisonError::into_inner);

@@ -225,6 +225,8 @@ pub struct Chrome<'a> {
     pub asked: Option<&'a Asked>,
     /// What was typed for it; `None` when keys do not go to the prompt line.
     pub typed: Option<&'a Prompt>,
+    /// A line of the console's own that is typed now, with its label: it has the keys.
+    pub line: Option<(&'a str, &'a str)>,
 }
 
 impl Chrome<'_> {
@@ -248,7 +250,10 @@ impl Chrome<'_> {
 
         let foot = footer(self.keys, area.width, theme);
         let foot_height = u16::try_from(foot.len()).unwrap_or(u16::MAX);
-        let prompt = PromptLine::new(self.asked, self.typed, area.width, theme);
+        let prompt = match self.line {
+            Some((label, text)) => PromptLine::line(label, text, area.width, theme),
+            None => PromptLine::new(self.asked, self.typed, area.width, theme),
+        };
         let columns = usize::from(area.width).max(1);
         let says = self.says.iter().flat_map(|l| fit::rows(&field(l), columns));
         let says: Vec<String> = says.collect();
@@ -369,6 +374,7 @@ mod tests {
             says: &[],
             asked: Some(&asked),
             typed: Some(&Prompt::default()),
+            line: None,
         };
         let Some(body) = chrome.draw(f, theme) else {
             return;

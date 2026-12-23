@@ -79,6 +79,17 @@ impl PromptLine {
         }
     }
 
+    /// A line of the console's own: what a filter or a number is typed in.
+    pub fn line(label: &str, text: &str, width: u16, theme: Theme) -> PromptLine {
+        let label = format!("{label} > ");
+        let room = usize::from(width).saturating_sub(fit::width(&label) + 1);
+        PromptLine {
+            open: true,
+            hints: Vec::new(),
+            rows: vec![format!("{label}{}", end(&field(text), room, theme))],
+        }
+    }
+
     /// How many rows it takes; at least one.
     pub fn height(&self) -> u16 {
         u16::try_from(self.hints.len() + self.rows.len().max(1)).unwrap_or(u16::MAX)
@@ -102,6 +113,14 @@ impl PromptLine {
         let last = u16::try_from(last).unwrap_or(u16::MAX);
         let y = area.y + self.height().min(area.height).saturating_sub(1);
         f.set_cursor_position(Position::new(area.x.saturating_add(last), y));
+    }
+}
+
+/// What a paste types in one line, and whether a line break ended it.
+pub(crate) fn ends_line(paste: &str) -> (&str, bool) {
+    match paste.split_once(['\r', '\n']) {
+        Some((line, _)) => (line, true),
+        None => (paste, false),
     }
 }
 

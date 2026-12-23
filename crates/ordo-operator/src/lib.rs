@@ -36,6 +36,7 @@ mod supervisor_tests;
 pub mod testing;
 mod trees;
 
+pub use ordo_store::QueueState;
 pub use ordo_store::exit::{CmdResult, Exit, Fail};
 
 pub(crate) use ordo_store::exit;

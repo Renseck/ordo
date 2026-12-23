@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
@@ -16,12 +17,12 @@ use ordo_model::facts::{
     Obligations, OpenObligation, OperatorClient, PipelineFacts, Pipelines, RunRow, Runs, SCHEMA,
     ShellFacts, Status, StoreFacts, TreeKind, Unreadable,
 };
-use ordo_model::pipeline::{InputValue, Pipeline};
+use ordo_model::pipeline::{InputValue, Pipeline, StartRequest};
 use ordo_model::project::{Executor, Handoff};
 use ordo_model::record::ApprovalLint;
-use ordo_store::ProjectStore;
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{seen, state_name};
+use ordo_store::{ProjectStore, QueueState};
 use serde_json::Value;
 
 use crate::ctx::{self, Project, Source, State, var};
@@ -375,6 +376,81 @@ pub fn checked_block(
     }
     let found = lints(&project.config, &block.script);
     Ok((block, found))
+}
+
+/// What a queue entry holds, read as a take reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Submitted {
+    /// A block.
+    Block {
+        /// It.
+        submission: Box<Submission>,
+        /// The lints of its script.
+        lints: Vec<ApprovalLint>,
+        /// Why a take would end it, with the definitions as they are now.
+        refusal: Option<Fail>,
+    },
+    /// A request to start a pipeline.
+    Start(StartRequest),
+    /// Neither, and why.
+    Invalid(String),
+}
+
+/// Reads the file of a queue entry.
+pub fn submitted(project: &Project, bytes: &[u8]) -> Submitted {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Submitted::Invalid("the submission is not valid UTF-8".into());
+    };
+    if ordo_config::submission_kind(text).as_deref() == Some("start") {
+        let request = ordo_config::start_from_json(text);
+        return request.map_or_else(|e| Submitted::Invalid(e.to_string()), Submitted::Start);
+    }
+    let submission = match ordo_config::submission_from_json(text) {
+        Ok(b) => b,
+        Err(e) => return Submitted::Invalid(e.to_string()),
+    };
+    Submitted::Block {
+        lints: lints(&project.config, &submission.script),
+        refusal: checked_block(project, text).err(),
+        submission: Box::new(submission),
+    }
+}
+
+/// A queue entry with its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueEntry {
+    /// The submission.
+    pub id: String,
+    /// Where it is.
+    pub state: QueueState,
+    /// The run of a taken one, when there is one, or why the runs cannot be read.
+    pub run: Result<Option<String>, String>,
+    /// Its bytes as written, or why they cannot be read.
+    pub file: Result<Vec<u8>, String>,
+}
+
+/// Every queue entry, oldest first. A file that `known` has in the same state is not read again:
+/// it never changes there.
+pub fn queue(
+    store: &ProjectStore,
+    known: &[Arc<QueueEntry>],
+) -> Result<Vec<Arc<QueueEntry>>, String> {
+    let entries = store.queue_entries().map_err(|e| e.to_string())?;
+    let one = |(id, state): (String, QueueState)| {
+        let before = known.iter().find(|e| e.id == id && e.state == state);
+        if let Some(e) = before.filter(|e| state != QueueState::Taken && e.file.is_ok()) {
+            return Arc::clone(e);
+        }
+        let taken = state == QueueState::Taken;
+        let run = taken.then(|| store.run_for_submission(&id));
+        Arc::new(QueueEntry {
+            file: store.read_entry(&id, state).map_err(|e| e.to_string()),
+            run: run.unwrap_or(Ok(None)).map_err(|e| e.to_string()),
+            id,
+            state,
+        })
+    };
+    Ok(entries.into_iter().map(one).collect())
 }
 
 fn forbidden(hits: &[String]) -> Fail {

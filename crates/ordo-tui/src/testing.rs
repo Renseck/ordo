@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::Command;
+use clap::{Arg, Command};
 use ordo_operator::supervisor::Supervisor;
 use ordo_operator::testing::Fixture;
 use ratatui::backend::TestBackend;
@@ -75,7 +75,10 @@ impl Operated {
     }
 
     pub(crate) fn see_in(&mut self, width: u16, height: u16) -> String {
-        let (seen, now) = (Arc::new(Snapshot::read(&self.s)), self.now);
+        let (seen, now) = (
+            Arc::new(Snapshot::read(&self.s, &Snapshot::default())),
+            self.now,
+        );
         self.c.update(seen, now);
         draw(width, height, |f| self.c.draw(f, now))
     }
@@ -146,6 +149,7 @@ impl Operated {
 
 pub(crate) fn setup() -> Setup {
     let root = Command::new("ordo")
+        .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))
         .subcommand(Command::new("status"));
     Setup {

@@ -114,6 +114,32 @@ impl List {
         self.selected = self.id_at(self.at);
     }
 
+    /// Selects the entry `id`, if it is shown.
+    pub fn select(&mut self, id: &str) -> bool {
+        let at = self.shown().position(|r| r.id == id);
+        let Some(at) = at else {
+            return false;
+        };
+        self.at = at;
+        self.selected = Some(id.to_owned());
+        true
+    }
+
+    /// How many entries it shows.
+    pub fn len(&self) -> usize {
+        self.shown().count()
+    }
+
+    /// Whether it shows none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// What it is filtered by.
+    pub fn filtered(&self) -> &str {
+        &self.filter
+    }
+
     /// The id of the selected entry.
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
