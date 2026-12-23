@@ -2,6 +2,8 @@
 //! steps. Step indexes are global: main steps first (0-based), then finally steps; the record's
 //! `n` is the index plus one.
 
+use std::collections::BTreeSet;
+
 use ordo_model::record::{RunState, StepOutcome};
 
 use crate::{Action, Cause, Input, StepEnd, Unexpected};
@@ -34,6 +36,9 @@ pub struct Plan {
     pub main: Vec<Planned>,
     /// Finally steps in declared order.
     pub finally: Vec<FinallyPlan>,
+    /// The run steps, by global index, that wait for the terminal before their spawn: the tty
+    /// steps in a client whose runs share one (D104).
+    pub terminal: BTreeSet<usize>,
 }
 
 impl Plan {
@@ -42,6 +47,7 @@ impl Plan {
         Plan {
             main: vec![Planned::Run { step_locks: false }],
             finally: Vec::new(),
+            terminal: BTreeSet::new(),
         }
     }
 }
@@ -57,6 +63,8 @@ enum Sub {
     Blackout,
     /// The trees are being re-checked.
     Trees,
+    /// Waiting for the terminal.
+    Terminal,
     /// The step's process runs.
     Process,
     /// Waiting for waivers.
@@ -90,6 +98,8 @@ pub struct Run {
     /// The current finally step's offer was accepted: its checks are repeated before the spawn,
     /// the trees against what that offer showed (D123).
     accepted: bool,
+    /// The run has the terminal: for the checks before the spawn and for the step.
+    terminal: bool,
     spawned: bool,
     result: Option<(RunState, &'static str)>,
 }
@@ -112,6 +122,7 @@ impl Run {
             cancelled_finally: false,
             finally_cancel: None,
             accepted: false,
+            terminal: false,
             spawned: false,
             result: None,
         }
@@ -278,33 +289,55 @@ impl Run {
         actions
     }
 
+    /// Every check passed: the step starts, or waits for the terminal first. Once it has that,
+    /// the checks are repeated (D123).
+    fn start(&mut self) -> Vec<Action> {
+        if self.plan.terminal.contains(&self.current) && !self.terminal {
+            self.state = RunState::WaitingHuman;
+            self.sub = Sub::Terminal;
+            return vec![Action::AwaitTerminal];
+        }
+        self.sub = Sub::Process;
+        vec![Action::StartStep]
+    }
+
+    /// Gives the terminal back when the run has it, before `then`.
+    fn give_back(&mut self, then: Vec<Action>) -> Vec<Action> {
+        if !std::mem::take(&mut self.terminal) {
+            return then;
+        }
+        std::iter::once(Action::ReleaseTerminal)
+            .chain(then)
+            .collect()
+    }
+
     fn trees_checked(&mut self, changed: bool) -> Vec<Action> {
         if !self.in_finally() {
             if changed {
-                return self.stop_main(RunState::Failed, "tree-changed");
+                let stop = self.stop_main(RunState::Failed, "tree-changed");
+                return self.give_back(stop);
             }
-            self.sub = Sub::Process;
-            return vec![Action::StartStep];
+            return self.start();
         }
-        // D123: an offer can stay open for hours, so its answer covers the trees it showed.
-        let again = std::mem::take(&mut self.accepted);
+        // D123: an offer can stay open for hours, so its answer covers the trees it showed, also
+        // after a wait for the terminal.
+        let again = self.accepted;
         if again && !changed {
-            self.sub = Sub::Process;
-            return vec![Action::StartStep];
+            return self.start();
         }
+        self.accepted = false;
         let k = self.current - self.plan.main.len();
         let always = self.plan.finally.get(k).is_some_and(|f| f.always);
         let auto = (always || self.result.is_none()) && !self.cancelled_finally;
         if auto && !changed {
-            self.sub = Sub::Process;
-            return vec![Action::StartStep];
+            return self.start();
         }
         self.state = RunState::WaitingHuman;
         self.sub = Sub::Offer;
-        vec![Action::AskFinally {
+        self.give_back(vec![Action::AskFinally {
             tree_changed: changed,
             again,
-        }]
+        }])
     }
 
     fn step_ended(&mut self, end: StepEnd) -> Vec<Action> {
@@ -412,6 +445,10 @@ impl Run {
                 self.stop_main(RunState::Cancelled, "cancelled")
             }
             (RunState::WaitingHuman, Sub::Offer) => self.skip_rest(),
+            (RunState::WaitingHuman, Sub::Terminal) if finally => self.skip_rest(),
+            (RunState::WaitingHuman, Sub::Terminal) => {
+                self.stop_main(RunState::Cancelled, "cancelled")
+            }
             _ => return None,
         };
         Some(actions)
@@ -477,15 +514,21 @@ impl Run {
             }
             (S::Running, Input::BlackoutBlocked { until }) if self.sub == Sub::Blackout => {
                 self.state = S::Blocked;
-                vec![Action::WaitForBlackout {
+                self.give_back(vec![Action::WaitForBlackout {
                     until: until.clone(),
-                }]
+                }])
+            }
+            (S::WaitingHuman, Input::TerminalGranted) if self.sub == Sub::Terminal => {
+                self.state = S::Running;
+                self.terminal = true;
+                self.check_blackout()
             }
             (S::Running, Input::TreesChecked { changed }) if self.sub == Sub::Trees => {
                 self.trees_checked(*changed)
             }
             (S::Running, Input::StepEnded(end)) if self.sub == Sub::Process => {
-                self.step_ended(end.clone())
+                let then = self.step_ended(end.clone());
+                self.give_back(then)
             }
             (S::WaitingHuman, Input::Waived { gate })
                 if self.sub == Sub::Waiver && self.pending.contains(gate) =>
@@ -638,6 +681,7 @@ pub(crate) mod tests {
                     step_locks: *step_locks,
                 })
                 .collect(),
+            terminal: BTreeSet::new(),
         }
     }
 
@@ -823,6 +867,7 @@ pub(crate) mod tests {
                     step_locks: false,
                 },
             ],
+            terminal: BTreeSet::new(),
         });
         let a = feed(
             &mut r,
@@ -952,6 +997,130 @@ pub(crate) mod tests {
         assert!(!all.contains(&Action::ReleaseStepLocks), "{all:?}");
         let end = r.input(exited(true, &[])).unwrap_or_default();
         assert_eq!(end[0], Action::ReleaseStepLocks);
+    }
+
+    /// A run whose step 0 (main) and step 1 (finally, always) need the terminal, both with
+    /// locks of their own.
+    fn sharing() -> Run {
+        let mut plan = plan(&[LOCKED], &[(true, true)]);
+        plan.terminal = BTreeSet::from([0, 1]);
+        let mut r = Run::new(plan);
+        feed(&mut r, vec![Input::Approved, Input::LocksAcquired]);
+        r
+    }
+
+    #[test]
+    fn a_tty_step_waits_unspawned_and_is_checked_again_with_the_terminal_d104_d123() {
+        let mut r = sharing();
+        let a = feed(&mut r, vec![Input::LocksAcquired, checked()]);
+        assert_eq!(a, [Action::CheckTrees, Action::AwaitTerminal]);
+        assert_eq!(r.state(), S::WaitingHuman);
+        assert!(!r.spawned());
+        let mut step = |i: Input| r.input(i).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(step(Input::TerminalGranted), [Action::CheckBlackout]);
+        // A window gives the terminal back before the wait, and asks for it again after it.
+        let until = "x".to_owned();
+        let blocked = step(Input::BlackoutBlocked {
+            until: until.clone(),
+        });
+        assert_eq!(
+            blocked,
+            [Action::ReleaseTerminal, Action::WaitForBlackout { until }]
+        );
+        assert_eq!(step(Input::BlackoutClear), [Action::CheckTrees]);
+        assert_eq!(step(checked()), [Action::AwaitTerminal]);
+        let a = feed(
+            &mut r,
+            vec![Input::TerminalGranted, checked(), exited(true, &[])],
+        );
+        assert_eq!(
+            a,
+            [
+                Action::CheckTrees,
+                Action::StartStep,
+                Action::ReleaseTerminal,
+                Action::ReleaseStepLocks,
+                Action::AcquireStepLocks
+            ]
+        );
+    }
+
+    #[test]
+    fn trees_that_moved_during_the_terminal_wait_fail_a_main_step_and_offer_a_finally_step() {
+        let moved = || Input::TreesChecked { changed: true };
+        let mut r = sharing();
+        feed(&mut r, vec![Input::LocksAcquired, checked()]);
+        let a = feed(&mut r, vec![Input::TerminalGranted, moved()]);
+        assert_eq!(a[..2], [Action::CheckTrees, Action::ReleaseTerminal]);
+        assert_eq!(r.main_result(), Some(S::Failed));
+
+        let mut r = sharing();
+        feed(
+            &mut r,
+            vec![
+                Input::LocksAcquired,
+                checked(),
+                Input::TerminalGranted,
+                checked(),
+                exited(true, &[]),
+                Input::LocksAcquired,
+                checked(),
+            ],
+        );
+        let a = feed(&mut r, vec![Input::TerminalGranted, moved()]);
+        let offer = |again| Action::AskFinally {
+            tree_changed: true,
+            again,
+        };
+        assert_eq!(
+            a,
+            [Action::CheckTrees, Action::ReleaseTerminal, offer(false)]
+        );
+        // Accepted, the offer covers those trees, also after the wait that follows.
+        let a = feed(
+            &mut r,
+            vec![
+                Input::FinallyAccepted,
+                checked(),
+                Input::TerminalGranted,
+                checked(),
+            ],
+        );
+        assert_eq!(
+            a,
+            [
+                Action::CheckTreesSinceOffer,
+                Action::AwaitTerminal,
+                Action::CheckTreesSinceOffer,
+                Action::StartStep
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancel_at_the_terminal_wait_is_one_at_a_step_lock_wait() {
+        let mut r = sharing();
+        feed(&mut r, vec![Input::LocksAcquired, checked()]);
+        let a = feed(&mut r, vec![Input::Cancel]);
+        assert_eq!(a[0], Action::ReleaseStepLocks);
+        assert_eq!(r.state(), S::Cancelled);
+        assert_eq!(r.outcome(1), Some(StepOutcome::Skipped));
+        let mut r = sharing();
+        feed(
+            &mut r,
+            vec![
+                Input::LocksAcquired,
+                checked(),
+                Input::TerminalGranted,
+                checked(),
+                exited(false, &[]),
+                Input::LocksAcquired,
+                checked(),
+                Input::Cancel,
+            ],
+        );
+        assert_eq!(r.outcome(1), Some(StepOutcome::Skipped));
+        assert_eq!(r.state(), S::Failed, "the main phase had its result");
     }
 
     #[test]
