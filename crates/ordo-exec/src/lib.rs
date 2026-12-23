@@ -41,6 +41,17 @@ pub fn take_interrupt() -> bool {
     kill::take_interrupt()
 }
 
+/// Unix: while `leave` is set, SIGTERM, SIGHUP and an unhandled SIGINT write it to the terminal
+/// and put back the terminal's settings of the first call, after every step's tree is killed
+/// (V39). Call it before the terminal is made raw. Windows ends the process itself, and its
+/// terminal needs nothing.
+pub fn restore_on_signal(leave: Option<&'static str>) {
+    #[cfg(unix)]
+    kill::restore_on_signal(leave);
+    #[cfg(windows)]
+    let _ = leave;
+}
+
 /// For tests: whether process `pid` still runs.
 pub fn alive(pid: u32) -> bool {
     kill::alive(pid)

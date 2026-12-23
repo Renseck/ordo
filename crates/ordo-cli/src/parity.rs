@@ -75,11 +75,6 @@ fn every_palette_entry_is_a_command_or_not_built_yet() {
     let root = root();
     for e in ENTRIES {
         let at = words(&root, e.usage);
-        if e.usage == "console" {
-            assert!(at.path.is_empty(), "take the exception out");
-            assert_eq!(Area::Console.not_built(), Some("P2-T30"));
-            continue;
-        }
         let of = command(&root, &at.path).unwrap_or_else(|| panic!("{}", e.usage));
         let has = |f: &dyn Fn(&Arg) -> bool| of.get_arguments().any(f);
         match &at.flag {

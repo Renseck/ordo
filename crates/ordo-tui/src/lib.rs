@@ -20,6 +20,7 @@ pub mod quiet;
 pub mod read;
 pub mod record;
 mod runs;
+pub mod screen;
 pub mod text;
 pub mod theme;
 pub mod token;

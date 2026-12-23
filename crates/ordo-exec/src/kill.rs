@@ -7,7 +7,8 @@
 //! client can ask whether to cancel; [`Adopted`] puts a process spawned elsewhere (the PTY
 //! child portable-pty starts) in a tree; on Windows [`Tree::spawn`] starts the process suspended
 //! and resumes it only once it is in its job, and [`contain_self`] puts the operator client in
-//! an outer job (V29); [`outer_job`] and `Adopted::job_handle` lend their job handles to
+//! an outer job (V29); on Unix a signal gives the terminal back once the trees are killed
+//! ([`restore_on_signal`], D143); [`outer_job`] and `Adopted::job_handle` lend their job handles to
 //! `crate::descendants` (D125, D131); dropping a tree confirms that it is dead
 //! ([`tree_left_behind`], D128); the module test spawns sh instead of git (hard rule 6);
 //! references to planrun's decisions keep their planrun numbers. A fix needed here and in
@@ -17,7 +18,8 @@
 //! `crate::descendants` (D20, D131). Here: the job object, the handle wait, the thread snapshot
 //! that resumes a suspended child, the job's process list and count, and the console control handler on
 //! Windows; `setsid`,
-//! `prctl`, `getppid`, `waitid`, `kill`, `signal` and `raise` on Unix, each declared by hand.
+//! `prctl`, `getppid`, `waitid`, `kill`, `signal`, `raise`, `write`, `tcgetattr` and `tcsetattr`
+//! on Unix, each declared by hand.
 //! The rest of the crate sees safe operations: [`Tree::spawn`], [`Tree::exited`],
 //! [`Tree::kill`], [`Tree::wait`], [`Adopted`], [`contain_self`], [`install_interrupts`],
 //! [`ignore_interrupts`], [`take_interrupt`] and [`end_now`].
@@ -402,6 +404,13 @@ pub(crate) fn install_interrupts() {
     windows::install();
 }
 
+/// What a signal gives back once the trees are killed (D143): `leave` is written to the terminal,
+/// and its settings are those of the first call. `None`: nothing.
+#[cfg(unix)]
+pub(crate) fn restore_on_signal(leave: Option<&'static str>) {
+    unix::restore_on_signal(leave);
+}
+
 /// Ctrl-C leaves planrun alone while `on` (the `[o]` shell runs in the foreground).
 pub(crate) fn ignore_interrupts(on: bool) {
     IGNORE_INTERRUPT.store(on, Ordering::SeqCst);
@@ -419,10 +428,12 @@ pub(crate) fn end_now(code: i32) -> ! {
 
 #[cfg(unix)]
 mod unix {
+    use std::ffi::c_void;
     use std::io;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     use super::IGNORE_INTERRUPT;
 
@@ -439,6 +450,63 @@ mod unix {
         fn kill(pid: i32, signal: i32) -> i32;
         fn signal(signum: i32, handler: usize) -> usize;
         fn raise(signum: i32) -> i32;
+        fn write(fd: i32, bytes: *const c_void, len: usize) -> isize;
+        fn tcgetattr(fd: i32, settings: *mut c_void) -> i32;
+        fn tcsetattr(fd: i32, when: i32, settings: *const c_void) -> i32;
+    }
+
+    const STDIN: i32 = 0;
+    const STDOUT: i32 = 1;
+    /// `TCSANOW`.
+    const NOW: i32 = 0;
+    /// Linux and macOS.
+    const SIGTTOU: i32 = 22;
+    /// `SIG_IGN`.
+    const IGNORE: usize = 1;
+
+    /// A terminal's settings as `tcgetattr` wrote them. They are only given back, never read, so
+    /// their layout does not matter; `struct termios` takes 60 bytes on Linux, 72 on macOS.
+    struct Settings([u64; 32]);
+
+    /// The terminal as it was: its settings when they could be read, and what leaves the screen.
+    struct Before {
+        settings: Option<Settings>,
+        leave: &'static str,
+    }
+
+    static BEFORE: OnceLock<Before> = OnceLock::new();
+    static RESTORE: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn restore_on_signal(leave: Option<&'static str>) {
+        if let Some(leave) = leave {
+            BEFORE.get_or_init(|| {
+                let mut settings = Settings([0; 32]);
+                // SAFETY: the buffer is larger than any `struct termios` and aligned for it.
+                let read = unsafe { tcgetattr(STDIN, settings.0.as_mut_ptr().cast()) } == 0;
+                let settings = read.then_some(settings);
+                Before { settings, leave }
+            });
+        }
+        RESTORE.store(leave.is_some(), Ordering::SeqCst);
+    }
+
+    /// Only async-signal-safe calls: atomics (a set `OnceLock` is one), `signal`, `write` and
+    /// `tcsetattr`. The terminal may be gone; every error is ignored.
+    fn give_back() {
+        let on = RESTORE.load(Ordering::SeqCst);
+        let Some(before) = BEFORE.get().filter(|_| on) else {
+            return;
+        };
+        let leave = before.leave.as_bytes();
+        // SAFETY: SIGTTOU would stop a process in the background here, so it is ignored first;
+        // `leave` and the settings live for the whole program, and `tcgetattr` wrote these.
+        unsafe {
+            signal(SIGTTOU, IGNORE);
+            write(STDOUT, leave.as_ptr().cast(), leave.len());
+            if let Some(settings) = &before.settings {
+                tcsetattr(STDIN, NOW, settings.0.as_ptr().cast());
+            }
+        }
     }
 
     /// A free slot.
@@ -504,14 +572,16 @@ mod unix {
         }
     }
 
-    /// Kills every registered group, then ends planrun the way `signum` would. Only
-    /// async-signal-safe calls: atomics, `kill`, `signal`, `raise`.
+    /// Kills every registered group, gives the terminal back, then ends planrun the way `signum`
+    /// would. Only async-signal-safe calls: atomics, `kill`, `signal`, `raise` and those of
+    /// [`give_back`].
     extern "C" fn on_signal(signum: i32) {
         if signum == SIGINT && IGNORE_INTERRUPT.load(Ordering::SeqCst) {
             super::INTERRUPTED.store(true, Ordering::SeqCst);
             return;
         }
         GROUPS.kill_all();
+        give_back();
         // SAFETY: restoring the default action and raising the signal again ends the process
         // as the signal would have; both calls are async-signal-safe.
         unsafe {

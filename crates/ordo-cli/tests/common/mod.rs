@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+pub mod screen;
+
 /// A project with one stdin executor (`sh`) and one file hand-off executor (`box`).
 pub const PROJECT: &str = r#"schema = 1
 id = "example"
@@ -224,16 +226,22 @@ pub struct Pty {
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     /// Signals that the reader thread has read everything.
     drained: std::sync::mpsc::Receiver<()>,
+    size: (u16, u16),
 }
 
 impl Fixture {
     /// Starts `ordo <args>` in a PTY with the fixture's environment.
     pub fn pty(&self, args: &[&str]) -> Pty {
+        self.pty_of(args, 2000, 50, &[])
+    }
+
+    /// The same of this size, with these environment variables set too.
+    pub fn pty_of(&self, args: &[&str], cols: u16, rows: u16, env: &[(&str, &str)]) -> Pty {
         use portable_pty::{CommandBuilder, PtySize, native_pty_system};
         let pair = native_pty_system()
             .openpty(PtySize {
-                rows: 50,
-                cols: 2000,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -245,6 +253,9 @@ impl Fixture {
         cmd.env("APPDATA", self.root.join("config"));
         cmd.env("XDG_CONFIG_HOME", self.root.join("config"));
         cmd.env_remove("CLAUDECODE");
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -290,6 +301,7 @@ impl Fixture {
             output,
             master: Some(pair.master),
             drained,
+            size: (cols, rows),
         }
     }
 }
@@ -324,6 +336,46 @@ impl Pty {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// What the terminal shows now.
+    pub fn screen(&self) -> screen::Screen {
+        let (width, height) = self.size;
+        screen::Screen::after(&self.bytes(), width.into(), height.into())
+    }
+
+    /// Waits until all of `needles` are on the screen at once (30 s at most).
+    pub fn shows(&self, needles: &[&str]) -> String {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let text = self.screen().text();
+            if needles.iter().all(|n| text.contains(n)) {
+                return text;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "never saw {needles:?} in:\n{text}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Gives the terminal another size.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.size = (cols, rows);
+        let size = portable_pty::PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let master = self.master.as_ref();
+        assert!(master.is_some_and(|m| m.resize(size).is_ok()));
+    }
+
+    /// The process.
+    pub fn pid(&self) -> u32 {
+        self.child.process_id().unwrap_or_default()
     }
 
     /// Types `line` and Enter.

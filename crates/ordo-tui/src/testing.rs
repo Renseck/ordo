@@ -79,7 +79,9 @@ impl Operated {
         let seen = Snapshot::read(&self.s, &watching, &Snapshot::default());
         let (seen, now) = (Arc::new(seen), self.now);
         self.c.update(seen, now);
-        draw(width, height, |f| self.c.draw(f, now))
+        let drawn = draw(width, height, |f| self.c.draw(f));
+        self.c.shown(now);
+        drawn
     }
 
     /// The screen once `text` is on it.
