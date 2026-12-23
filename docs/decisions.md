@@ -315,7 +315,7 @@ Rejected:
 
 - Deriving them at render time: the project config may have changed since the run.
 
-## D20 Modules with unsafe code (hard rule 11)
+## D20 Modules with unsafe code (hard rule 11) (amended by D131)
 
 Decision: `unsafe` is allowed only in these modules, each with its reason:
 
@@ -707,7 +707,7 @@ Rejected:
 
 - Stopping at the first failed finally step: clean-up steps after it would not run.
 
-## D47 Finally steps after a crash (amended by D85, D91, D92)
+## D47 Finally steps after a crash (amended by D85, D91, D92, D127)
 
 Decision: at approval the approval document is stored as history in `runs/<id>/approval.json`. Recovery creates a new
 run with `definition.source = "recovery"` and `recovers: <run>`. Its document is the finally steps from the stored
@@ -1257,7 +1257,7 @@ Rejected:
 
 - No artifacts in finally steps at all: a clean-up step that needs the plan file's path would have to guess it.
 
-## D87 Freshness of the executor check (amended by D111)
+## D87 Freshness of the executor check (amended by D111, D129, D133)
 
 Decision: a check result is keyed by the sha256 of the executor snapshot it ran for. When a run is taken and its
 snapshot has no result for that key (the definitions moved since the operator client started), the check runs then,
@@ -1315,7 +1315,7 @@ Rejected:
 
 - Keeping the run-time failure for obligation names: inconsistent with D69.
 
-## D91 The scope of a recovery run
+## D91 The scope of a recovery run (amended by D127)
 
 Decision: every step's `step-ended` event is journaled when the step ends, with its exported vars (D92). A failed
 write is a recorded warning, never dropped silently, and leaves the step counted as in flight. A recovery document
@@ -1557,7 +1557,7 @@ Rejected:
 - Esc returning to the queue with the take pending: neither run nor answered, and an orphaned take after a crash.
 - Esc doing nothing: a key with no visible meaning in the one place where the human may want out.
 
-## D106 Project switch in the console; the state dir at the next start
+## D106 Project switch in the console; the state dir at the next start (amended by D135)
 
 Decision: 9 Settings switches the project in process. The switch is refused like a close (S11.5). A switch to another
 root of the same project id (a declared clone) keeps the `console.lock` it has, which is the same one, and runs the
@@ -1885,3 +1885,179 @@ Rejected:
 
 - After a cancel, killing whatever in the outer job belongs to no live run: ordo's own git, check, hash and rm helpers
   and the conhost.exe of other runs are in the outer job too.
+
+## D126 P2b and P2c
+
+Decision: the console is built in two phases with a generated plan each and one continuous `P2-T<n>` numbering. P2b
+(P2-T13..P2-T33): the library for several runs, the start screen, the input form, 1 Needs you, 2 Queue, 3 Runs, the
+record view, the real terminal, passthrough. P2c (P2-T34..P2-T42): 4 Pipelines, 5 Obligations, 6 Project, 7 Health,
+8 Tools, 9 Settings, the project switch, the rest of the end-to-end tests, the closure. Until P2c is done the console
+is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built keeps its number and its key,
+and names the commands that do its job. (S19)
+
+Rationale: the real terminal and passthrough carry the most risk; they are used before six more tabs are built on
+them.
+
+Rejected:
+
+- One plan, or the terminal last: the riskiest part is seen only after every tab exists.
+
+## D127 Recovery offers in the console (amends D47, D91 for the console)
+
+Decision: the start screen lists the recovery offers and asks nothing. Each offer is an item in 1 Needs you. While one
+is open, taking an entry and starting a pipeline are refused with that reason; everything else works. The document is
+prepared again when the item is opened. The 8 digits approve; `n` declines; Ctrl-C asks D105's question; Esc and `q`
+close the view and leave the offer open. Leaving the console or switching project declines nothing. An offer that
+cannot be prepared shows why and refuses nothing. An error while the candidates are listed is shown, in line mode too,
+and never reads as "no offers". (S11.5, S11.6, S17.3, S17.5)
+
+Rationale: line mode asks every offer before anything can be taken, because the finally steps may be a clean-up the
+next run depends on; the console must not be weaker. A document prepared at the start would show trees and checks that
+are hours old when it is approved.
+
+Rejected:
+
+- Asking on the start screen: a document of many screens in a list of lines.
+- Taking new work while an offer is open: weaker than line mode.
+
+## D128 A run that fails inside a living console
+
+Decision: when a run's thread ends with an error or a panic, the operator client repairs that run alone, in this order:
+its process tree is confirmed dead, its sensitive files are deleted, the journal gets `interrupted` and `ended`, the
+record is written; its locks are released only after the tree is confirmed dead. The run ends `interrupted`, reason
+`internal-error`, exit 4. A pipeline run gets a recovery offer, in the same console too, under D127. When the tree
+cannot be confirmed dead, or `ended` cannot be written, nothing more is deleted or claimed, the console keeps showing
+the run, and the next start repairs it. The crash recovery of all runs never runs while a run is active. (S11.6)
+
+Rationale: such a run had no `ended` event until the next start. In a console that stays open for days `wait` would
+never return, because `console.lock` is held.
+
+Rejected:
+
+- The reason `operator-client-died`: not true, the client lives.
+- Crash recovery as it is: it marks every run without `ended`, so also the ones that are running.
+
+## D129 Definitions are read again at every take (amends D87)
+
+Decision: the definitions are read again at every take, start and recovery offer, from the session's root. When that
+fails, the entry stays queued, nothing is created, the message and the exit code line mode would give are shown, and
+the copy read earlier is never used instead. The same holds when the project id changed or the clone check refuses the
+root. Each run owns the copy it was approved with, from its form to its end. The header shows the commit last read.
+(S11.1, S14.2)
+
+Rationale: a line-mode process is one take, so its copy is fresh; a console that is open for hours would approve against
+old definitions. D87's rationale already assumed this.
+
+Rejected:
+
+- One copy per session: approves against definitions that moved.
+- Falling back to the old copy: runs under a policy that is no longer there.
+- Giving a running run the new copy: what runs would no longer be what was approved.
+
+## D130 The process-group table (Linux)
+
+Decision: the table of process groups for the signal handler has 64 slots. A slot is reserved before the spawn and
+filled with the child's pid after it; without a free slot nothing is spawned and the step or command fails with that
+reason. This is a change to ordo's copy of `kill.rs` only. (S9.1)
+
+Rationale: the table had 8 slots and dropped the ninth group without a word, after its child had started; a SIGTERM or
+SIGHUP would have left that group alive. planrun keeps one long-lived shell per kind (D2) and does not reach 8 groups,
+so this is not a fix both copies need (hard rule 11).
+
+Rejected:
+
+- Registering after the spawn and killing the child when the table is full: it has run by then.
+- A growing table: the signal handler may not allocate or lock.
+
+## D131 `ordo-exec::descendants` (amends D20)
+
+Decision: the code of D125 is the module `ordo-exec::descendants`, the second module that may use `unsafe`: the process
+list of a job object, the process snapshot with parent ids, and the creation time of a process, on Windows only. The
+handles of the outer job and of a step's job stay private to `kill.rs`, which offers one small accessor for each use.
+(S9.1)
+
+Rationale: D125 keeps this out of the copied file; none of it is available without `unsafe`.
+
+Rejected:
+
+- In `kill.rs`: the copy would drift from planrun's for something planrun does not need.
+
+## D132 Items without a console place
+
+Decision: five rows of `docs/console.md` have no place in the console. Accepted: `ordo cancel --timeout` (the console's
+cancel does not wait for the end), and the two messages `wait` and `submit` print for the agent (the console is the
+operator client they speak of). Due in their phase, not waived: the `routed` executor column and `ordo claude ...`
+(P4), `ordo status --probes` (P3). With D117 these are all the exceptions to parity. (S17.1)
+
+Rationale: rule 17.1 calls a row without a place a defect; an exception needs a decision.
+
+Rejected:
+
+- Leaving the reasons in the matrix only: a defect and an exception would look the same.
+
+## D133 What the check cache depends on (amends D87)
+
+Decision: an executor check's result is kept per executor snapshot, definitions source kind (a ref or the working tree)
+and redaction rules. A check that failed because a lock was busy is not kept: the next take runs it again and shows
+the result. The cache is not locked while a check runs. This holds in line mode too. (S6.3)
+
+Rationale: the result depends on all three: from the working tree no check runs (D33), and the output is redacted with
+the rules of that moment. A busy lock says nothing about the executor, and with several runs it is common; kept, it
+refused the executor until the client restarts.
+
+Rejected:
+
+- Waiting for the lock: a check only tries its locks (D103).
+- Keeping only results that passed: a failed executor would be checked again at every take without the human asking.
+
+## D134 A block whose preparation fails after the take
+
+Decision: a block that was taken and cannot be prepared (git does not resolve, an artifact root is bad, the preamble
+refuses a value) ends `rejected`, as a pipeline does, with the exit code it had. This holds in line mode too. (S11.1)
+
+Rationale: it left the entry taken without a run: `wait` kept waiting, and only the next start told the operator.
+
+Rejected:
+
+- Putting the entry back in the queue: a take is final (D23).
+
+## D135 What refuses a close or a project switch (amends D106)
+
+Decision: besides a run that is `running`, `blocked` or `waiting_human`, a close and a project switch are refused, naming
+the cause, while any of these is open: a held take, on any tab; an input form; a choices command; an executor check; a
+leftover retry; a prune. Inside the approval view D105's question stays. An open recovery offer refuses nothing here.
+(S11.5, S17.4)
+
+Rationale: a run whose choices command runs has no state that says so: its journal has `choices-approved` and it reads
+as `awaiting_start`. Leaving then would kill a process on an executor or orphan a take.
+
+Rejected:
+
+- Asking whether to leave anyway: a close is refused, not negotiated (S11.5).
+
+## D136 The text a flow writes
+
+Decision: the console keeps, per run and in memory, the text the run's flow writes for the operator (step headers, gate
+tables, `blocked:` lines, `TREE CHANGED` with the trees, spawn errors), after the redaction rules. 3 Runs shows it with
+`m`, also after the run ended. Text without a run is kept for the session and shown in 7 Health. The live bytes of a
+step are neither shown nor kept (D114). Nothing of it is written to disk: after a restart the journal and the record
+carry the facts, and the pane says that the text is of an earlier client. (S17.3)
+
+Rationale: line mode leaves this text in the terminal's scrollback; the console draws over it.
+
+Rejected:
+
+- A file per run: a second record of what the journal already has.
+
+## D137 The console's own takes and orphaned takes
+
+Decision: a held take of a block, or of a start request without a choices command, is `.taken` without a run, like a
+leftover of a crash. The console knows which takes it holds: 2 Queue shows those as `taken, in this console` with the
+view that holds them, and every other `.taken` entry without a run as `taken, no run`. 7 Health lists only the latter.
+(S17.3)
+
+Rationale: `console.lock` allows one operator client, so an entry it did not take itself is a leftover.
+
+Rejected:
+
+- A mark on disk: a leftover would carry it too.
