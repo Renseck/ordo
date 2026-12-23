@@ -213,6 +213,13 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
             return Err(format!("process tree: {e}"));
         }
     };
+    // D125: what the child started before it was in its job joins it now.
+    #[cfg(windows)]
+    if let Err(e) = crate::descendants::join(&tree, pid) {
+        let _ = tree.kill();
+        let _ = child.wait();
+        return Err(format!("process tree: the child's early descendants: {e}"));
+    }
     let (tx, rx) = mpsc::channel();
     reader(read, tx);
     let live = Live {
