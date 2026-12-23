@@ -39,6 +39,8 @@ pub(crate) fn draw(width: u16, height: u16, f: impl FnOnce(&mut Frame)) -> Strin
 pub(crate) struct Operated {
     pub(crate) s: Arc<Supervisor>,
     pub(crate) c: Console,
+    /// The human's clock: a second goes by before each key, and none within a paste.
+    pub(crate) now: Instant,
     // Dropped last: the session holds files in it.
     pub(crate) f: Fixture,
 }
@@ -63,7 +65,8 @@ impl Operated {
         before(&f);
         let s = Arc::new(Supervisor::new(Arc::new(f.session())));
         let c = Console::new(Arc::clone(&s), setup());
-        Some(Operated { s, c, f })
+        let now = Instant::now();
+        Some(Operated { s, c, now, f })
     }
 
     /// The screen as it is now, after a fresh reading.
@@ -72,8 +75,9 @@ impl Operated {
     }
 
     pub(crate) fn see_in(&mut self, width: u16, height: u16) -> String {
-        self.c.update(Arc::new(Snapshot::read(&self.s)));
-        draw(width, height, |f| self.c.draw(f))
+        let (seen, now) = (Arc::new(Snapshot::read(&self.s)), self.now);
+        self.c.update(seen, now);
+        draw(width, height, |f| self.c.draw(f, now))
     }
 
     /// The screen once `text` is on it.
@@ -95,12 +99,41 @@ impl Operated {
     }
 
     pub(crate) fn key(&mut self, code: KeyCode) {
-        self.c.input(Input::Key(KeyEvent::from(code)));
+        self.now += Duration::from_secs(1);
+        self.c.input(Input::Key(KeyEvent::from(code)), self.now);
     }
 
     pub(crate) fn ctrl(&mut self, c: char) {
         let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-        self.c.input(Input::Key(key));
+        self.now += Duration::from_secs(1);
+        self.c.input(Input::Key(key), self.now);
+    }
+
+    /// Pastes `text` as a terminal without paste events does: a key at a time, all at once, with
+    /// the console drawing in between.
+    pub(crate) fn pasted_as_keys(&mut self, text: &str) {
+        self.now += Duration::from_secs(1);
+        for c in text.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                c => KeyCode::Char(c),
+            };
+            self.c.input(Input::Key(KeyEvent::from(code)), self.now);
+            self.see();
+        }
+    }
+
+    /// Pastes `text` as one event.
+    pub(crate) fn pasted(&mut self, text: &str) {
+        self.now += Duration::from_secs(1);
+        self.c.input(Input::Paste(text.to_owned()), self.now);
+    }
+
+    /// Takes `sub` and shows its view, its question on the prompt line.
+    pub(crate) fn take(&mut self, sub: &str) -> u64 {
+        let flow = self.s.take(sub).unwrap_or_else(|f| panic!("{}", f.message));
+        self.c.watch(flow, true);
+        flow
     }
 
     /// Types `text`, a key at a time.

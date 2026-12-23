@@ -4,22 +4,26 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use clap::Command;
 use ordo_operator::ctx::Source;
+use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
-use ordo_operator::supervisor::{Cause, FlowView, Supervisor};
+use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Supervisor};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::area::Area;
+use crate::flow::{self, FlowPane};
 use crate::frame::{Chrome, Header, Tab};
 use crate::input::Input;
 use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
+use crate::quiet::Quiet;
 use crate::read::Snapshot;
 use crate::text::Text;
 use crate::theme::Theme;
@@ -80,17 +84,38 @@ struct Reading {
     text: Text,
 }
 
+/// What lies over a tab.
+enum View {
+    /// One flow.
+    Flow(FlowPane),
+    Reading(Reading),
+}
+
+impl View {
+    fn go(&mut self, to: Move) {
+        match self {
+            View::Flow(pane) => pane.go(to),
+            View::Reading(reading) => reading.text.go(to),
+        }
+    }
+}
+
 /// The console.
 pub struct Console {
     supervisor: Arc<Supervisor>,
     setup: Setup,
     start: Option<StartUp>,
     tab: Tab,
-    reading: Vec<Reading>,
+    /// The last one is on top, and has the keys.
+    views: Vec<View>,
     palette: Option<Palette>,
     typed: Prompt,
+    /// The question that keys go to, as the last drawing showed it.
+    to: Option<u64>,
+    quiet: Quiet,
     seen: Arc<Snapshot>,
     flows: Vec<FlowView>,
+    asked: Vec<Asked>,
     /// What the console says about the last thing that was done, until Esc or the next one.
     says: Vec<String>,
     /// The screen is too small to show what a key would do (D109).
@@ -106,11 +131,14 @@ impl Console {
             supervisor,
             setup,
             tab: Tab::NeedsYou,
-            reading: Vec::new(),
+            views: Vec::new(),
             palette: None,
             typed: Prompt::default(),
+            to: None,
+            quiet: Quiet::default(),
             seen: Arc::default(),
             flows: Vec::new(),
+            asked: Vec::new(),
             says: Vec::new(),
             small: false,
             end: None,
@@ -122,9 +150,9 @@ impl Console {
         self.end.as_ref()
     }
 
-    /// Takes in what changed: the flows, and what was last read from disk. Called before every
-    /// drawing.
-    pub fn update(&mut self, seen: Arc<Snapshot>) {
+    /// Takes in what changed: the flows, their questions, and what was last read from disk.
+    /// Called before every drawing.
+    pub fn update(&mut self, seen: Arc<Snapshot>, now: Instant) {
         self.seen = seen;
         let flows = self.supervisor.flows();
         let before = std::mem::replace(&mut self.flows, flows);
@@ -142,28 +170,173 @@ impl Console {
         if let Some(Err(fail)) = failed {
             self.end = Some(Err(fail));
         }
+        self.asked = self.supervisor.questions();
+        self.show_question();
+        let to = self.asking().map(|a| a.question.id);
+        if self.to != to {
+            // What was typed for the one before, or for a pane, is not for this one.
+            self.quiet.start(now);
+            self.to = to;
+        }
+        self.typed.follow(to);
+    }
+
+    /// The question of the flow on the screen is the one the prompt line shows. One the human
+    /// just asked for, a cancel or leaving a view, goes first.
+    fn show_question(&mut self) {
+        let Some(View::Flow(pane)) = self.views.last() else {
+            return;
+        };
+        let flow = pane.flow;
+        if self
+            .asked
+            .iter()
+            .any(|a| a.active && a.about != About::Flow)
+        {
+            return;
+        }
+        let mut theirs = self.asked.iter().filter(|a| a.flow == flow);
+        let first = theirs.find(|a| !a.active).map(|a| a.question.id);
+        if let Some(id) = first {
+            self.supervisor.activate(id);
+            self.asked = self.supervisor.questions();
+        }
+    }
+
+    /// The question that keys go to: a cancel or leave question, or the one of the flow on the
+    /// screen while the human answers it there. A question that is only listed gets none.
+    fn asking(&self) -> Option<&Asked> {
+        if self.start.is_some() || self.palette.is_some() {
+            return None;
+        }
+        let active = self.asked.iter().find(|a| a.active)?;
+        let here = match self.views.last() {
+            Some(View::Flow(pane)) => pane.typing && pane.flow == active.flow,
+            _ => false,
+        };
+        (here || active.about != About::Flow).then_some(active)
+    }
+
+    /// Shows flow `flow`; `typing`: its question gets the keys.
+    pub fn watch(&mut self, flow: u64, typing: bool) {
+        let same = |v: &View| matches!(v, View::Flow(p) if p.flow == flow);
+        self.views.retain(|v| !same(v));
+        self.views.push(View::Flow(FlowPane::new(flow, typing)));
+    }
+
+    fn flow(&self, id: u64) -> Option<&FlowView> {
+        self.flows.iter().find(|f| f.id == id)
     }
 
     fn say(&mut self, text: &str) {
         self.says = text.lines().map(str::to_owned).collect();
     }
 
-    /// Input from the terminal.
-    pub fn input(&mut self, input: Input) {
+    /// Input from the terminal, which came at `now`.
+    pub fn input(&mut self, input: Input, now: Instant) {
         let (key, paste) = match input {
             Input::Key(key) => (key, None),
             Input::Paste(text) => (KeyEvent::from(KeyCode::Null), Some(text)),
             Input::Resize => return,
         };
-        if self.small || self.end.is_some() {
+        if self.quiet.drops(now) || self.small || self.end.is_some() {
             return;
         }
         if self.start.is_some() {
             self.start_key(key);
         } else if self.palette.is_some() {
             self.palette_key(key, paste);
-        } else if !self.reading_key(key) {
+        } else if let Some(asked) = self.asking().cloned() {
+            self.answer_key(&asked, key, paste, now);
+        } else if !self.view_key(key, now) {
             self.global_key(key);
+        }
+    }
+
+    /// A key for the prompt line (D118): each stands for an answer of line mode.
+    fn answer_key(&mut self, asked: &Asked, key: KeyEvent, paste: Option<String>, now: Instant) {
+        if let Some(text) = paste {
+            let given = self.typed.insert(&text);
+            self.answer(asked, given, now);
+            return;
+        }
+        if let Some(to) = movement(key) {
+            if let Some(view) = self.views.last_mut() {
+                view.go(to);
+            }
+            return;
+        }
+        let own = asked.about != About::Flow;
+        let kind = asked.question.kind;
+        let blank = self.typed.text().is_empty();
+        let given = match key.code {
+            KeyCode::Enter => self.typed.insert("\n"),
+            KeyCode::Backspace => {
+                self.typed.erase();
+                None
+            }
+            KeyCode::Tab | KeyCode::BackTab if !own => {
+                self.type_here(false);
+                None
+            }
+            _ if is_ctrl_c(key) && !own && kind == Kind::RunHash => return self.leave(asked, now),
+            _ if is_ctrl_c(key) && !own => self.typed.give(Line::Interrupt),
+            KeyCode::Char('q') if blank && !own && kind == Kind::RunHash => {
+                return self.put_aside(asked, now);
+            }
+            KeyCode::Esc if !own && matches!(kind, Kind::RunHash | Kind::StepHash) => {
+                return self.put_aside(asked, now);
+            }
+            // The empty line: no, nothing, keep waiting.
+            KeyCode::Esc => self.typed.give(Line::Text(String::new())),
+            _ if is_ctrl_c(key) => self.typed.give(Line::Text(String::new())),
+            _ => typed_char(key).and_then(|c| self.typed.insert(c.encode_utf8(&mut [0; 4]))),
+        };
+        self.answer(asked, given, now);
+    }
+
+    fn answer(&mut self, asked: &Asked, given: Option<(u64, Line)>, now: Instant) {
+        let Some((_, line)) = given.filter(|(id, _)| *id == asked.question.id) else {
+            return;
+        };
+        // The rest of a paste is not for what comes next.
+        self.quiet.start(now);
+        if let Err(f) = self.supervisor.answer(asked, line) {
+            self.say(&f.message);
+        }
+    }
+
+    fn type_here(&mut self, on: bool) {
+        if let Some(View::Flow(pane)) = self.views.last_mut() {
+            pane.typing = on;
+        }
+    }
+
+    /// Esc at a document: an offer stays open, an approve step keeps its question, a take is
+    /// not left without D105's question.
+    fn put_aside(&mut self, asked: &Asked, now: Instant) {
+        let offer = self.flow(asked.flow).map(|f| &f.kind);
+        if matches!(offer, Some(FlowKind::Offer(_))) {
+            self.supervisor.leave_offer(asked.flow);
+            self.views.pop();
+            self.quiet.start(now);
+        } else if asked.question.kind == Kind::StepHash {
+            self.views.pop();
+        } else {
+            self.leave(asked, now);
+        }
+    }
+
+    /// Asks D105's question.
+    fn leave(&mut self, asked: &Asked, now: Instant) {
+        self.quiet.start(now);
+        self.cancel(asked.flow);
+    }
+
+    /// Asks whether to cancel flow `id`, as the point it is at has it.
+    pub(crate) fn cancel(&mut self, id: u64) {
+        if let Err(f) = self.supervisor.cancel(id) {
+            self.say(&f.message);
         }
     }
 
@@ -229,33 +402,53 @@ impl Console {
         }
     }
 
-    fn read(&mut self, title: &str, pane: (Area, &'static str), text: &str) {
+    pub(crate) fn read(&mut self, title: &str, pane: (Area, &'static str), text: &str) {
         let title = title.to_owned();
         let mut shown = Text::default();
         shown.set(text);
         let text = shown;
-        self.reading.push(Reading { title, pane, text });
+        let reading = Reading { title, pane, text };
+        self.views.push(View::Reading(reading));
     }
 
     fn open(&mut self, tab: Tab) {
         self.tab = tab;
-        self.reading.clear();
+        self.views.clear();
     }
 
-    /// A key for what is read over the tab; whether it was one.
-    fn reading_key(&mut self, key: KeyEvent) -> bool {
-        let Some(reading) = self.reading.last_mut() else {
+    /// A key for what lies over the tab; whether it was one.
+    fn view_key(&mut self, key: KeyEvent, now: Instant) -> bool {
+        let Some(view) = self.views.last_mut() else {
             return false;
         };
         if let Some(to) = movement(key) {
-            reading.text.go(to);
+            view.go(to);
             return true;
         }
-        if key.code == KeyCode::Esc {
-            self.reading.pop();
-            return true;
+        let View::Flow(pane) = view else {
+            if key.code == KeyCode::Esc {
+                self.views.pop();
+            }
+            return key.code == KeyCode::Esc;
+        };
+        let flow = pane.flow;
+        let live = self.flow(flow).is_some_and(|f| f.ended.is_none());
+        match key.code {
+            KeyCode::Esc => {
+                let mut open = self.asked.iter();
+                let own = |a: &&Asked| a.flow == flow && a.question.kind == Kind::RunHash;
+                let holds = open.find(own).cloned();
+                match holds {
+                    // Leaving a view that holds a take asks first, wherever the keys go.
+                    Some(asked) => self.put_aside(&asked, now),
+                    None => _ = self.views.pop(),
+                }
+            }
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('a') => self.type_here(true),
+            KeyCode::Char('c') | KeyCode::Char('C') if live => self.cancel(flow),
+            _ => return false,
         }
-        false
+        true
     }
 
     fn global_key(&mut self, key: KeyEvent) {
@@ -333,19 +526,33 @@ impl Console {
             (Area::StartUp, "")
         } else if self.palette.is_some() {
             (Area::Palette, "")
-        } else if let Some(reading) = self.reading.last() {
-            reading.pane
+        } else if let Some(asked) = self.asking() {
+            flow::answers(asked, self.flow(asked.flow))
         } else {
-            (Area::Tab(self.tab), "")
+            match self.views.last() {
+                Some(View::Reading(reading)) => reading.pane,
+                Some(View::Flow(_)) => (Area::Approval, "reading"),
+                None => (Area::Tab(self.tab), ""),
+            }
         };
-        if area.not_built().is_some() {
+        // What lies over a tab comes in with the first task that shows it.
+        if matches!(area, Area::Tab(_)) && area.not_built().is_some() {
             return keys::unbuilt();
         }
         pane_of(area, name).map(keys::footer).unwrap_or_default()
     }
 
     /// Draws all of it.
-    pub fn draw(&mut self, f: &mut Frame) {
+    pub fn draw(&mut self, f: &mut Frame, now: Instant) {
+        self.paint(f);
+        if !self.small {
+            // Only what was typed after its question was on the screen answers it.
+            let quiet = &mut self.quiet;
+            self.typed.drawn(|| quiet.start(now));
+        }
+    }
+
+    fn paint(&mut self, f: &mut Frame) {
         let theme = self.setup.theme;
         let (header, keys) = (self.header(), self.keys());
         let chrome = Chrome {
@@ -353,8 +560,8 @@ impl Console {
             tab: self.start.is_none().then_some(self.tab),
             keys: &keys,
             says: &self.says,
-            asked: None,
-            typed: &self.typed,
+            asked: self.asked.iter().find(|a| a.active),
+            typed: self.asking().map(|_| &self.typed),
         };
         let body = chrome.draw(f, theme);
         self.small = body.is_none();
@@ -376,10 +583,20 @@ impl Console {
             palette.draw(f, body, theme);
             return;
         }
-        if let Some(reading) = self.reading.last_mut() {
-            let area = pane(f, body, &reading.title, true, theme);
-            reading.text.draw(f, area, theme);
-            return;
+        match self.views.last_mut() {
+            Some(View::Reading(reading)) => {
+                let area = pane(f, body, &reading.title, true, theme);
+                reading.text.draw(f, area, theme);
+                return;
+            }
+            Some(View::Flow(pane)) => {
+                let mut flows = self.flows.iter();
+                if let Some(flow) = flows.find(|f| f.id == pane.flow) {
+                    pane.draw(f, body, &self.supervisor, flow, theme);
+                }
+                return;
+            }
+            None => {}
         }
         let area = pane(f, body, self.tab.title(), true, theme);
         let mut text = Text::default();
@@ -433,5 +650,7 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
         && matches!(key.code, KeyCode::Char('c' | 'C'))
 }
 
+#[cfg(test)]
+mod answers;
 #[cfg(test)]
 mod tests;

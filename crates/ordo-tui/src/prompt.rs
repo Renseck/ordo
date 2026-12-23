@@ -16,17 +16,26 @@ use crate::token::Token;
 /// The prompt line, laid out for a width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptLine {
+    /// Whether keys go to it.
+    open: bool,
     hints: Vec<String>,
     rows: Vec<String>,
 }
 
 impl PromptLine {
     /// Of the active question, or of none. A question longer than the line goes on in the next
-    /// one: a gate's words are never cut. What was typed shows its end.
-    pub fn new(active: Option<&Asked>, typed: &Prompt, width: u16, theme: Theme) -> PromptLine {
+    /// one: a gate's words are never cut. What was typed shows its end. Without `typed` the
+    /// question only waits: keys do not go to it.
+    pub fn new(
+        active: Option<&Asked>,
+        typed: Option<&Prompt>,
+        width: u16,
+        theme: Theme,
+    ) -> PromptLine {
         let width = usize::from(width).max(1);
         let Some(asked) = active else {
             return PromptLine {
+                open: false,
                 hints: Vec::new(),
                 rows: Vec::new(),
             };
@@ -40,6 +49,14 @@ impl PromptLine {
             field(prompt)
         } else {
             field(&format!("{run}: {prompt}"))
+        };
+        let Some(typed) = typed else {
+            text.insert_str(0, "waits for you (1 Needs you): ");
+            return PromptLine {
+                open: false,
+                hints: Vec::new(),
+                rows: fit::rows(&text, width),
+            };
         };
         text.push_str(" > ");
         let mut rows = fit::rows(&text, width);
@@ -56,6 +73,7 @@ impl PromptLine {
         }
         let hints = asked.hints.iter().flat_map(|h| fit::rows(&field(h), width));
         PromptLine {
+            open: true,
             hints: hints.collect(),
             rows,
         }
@@ -76,6 +94,9 @@ impl PromptLine {
         let rows = self.rows.iter().map(|r| (r, theme.token(Token::NeedsYou)));
         for (n, (text, style)) in (0..area.height).zip(hints.chain(rows)) {
             f.render_widget(Line::styled(text.as_str(), style), row(area, n));
+        }
+        if !self.open {
+            return;
         }
         let last = self.rows.last().map_or(0, |r| fit::width(r));
         let last = u16::try_from(last).unwrap_or(u16::MAX);
@@ -135,7 +156,7 @@ mod tests {
     }
 
     fn shown(asked: Option<&Asked>, text: &str) -> String {
-        let line = PromptLine::new(asked, &typed(text), 60, plain());
+        let line = PromptLine::new(asked, Some(&typed(text)), 60, plain());
         draw(60, line.height(), |f| line.draw(f, f.area(), plain()))
     }
 
