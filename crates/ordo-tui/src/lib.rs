@@ -4,9 +4,12 @@
 //! write itself goes through [`ordo_exec::visible`] in the widgets of this crate, never past
 //! them (D110).
 
+pub mod area;
 pub mod frame;
 pub mod input;
+pub mod keys;
 pub mod list;
+pub mod palette;
 pub mod pane;
 pub mod prompt;
 pub mod text;

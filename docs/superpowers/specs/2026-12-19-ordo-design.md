@@ -2040,22 +2040,28 @@ Global keys:
 | Ctrl-C | on the focused run: `cancel the run <id>? [y/N]`; in an approval view that holds a take: the D105 question; elsewhere: as `q` |
 | Ctrl-] | in passthrough only: `cancel the run? [y/N]` (D24); Ctrl-C goes to the program there |
 
-Pane keys (each also in the footer; a key belongs to the focused pane): 1 Needs you `a` answer, `Enter` the full view, `r` release (on a release item),
-`f` give the terminal (on a waiting tty step), `g` go to the run; 2 Queue `Enter` take, `w` show or hide withdrawn
-entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and the previous step in the log pane, `o`
-stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the flow's messages (D136), `s` state filter,
-`l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Obligations `d` dismiss, `g` go to the opening run; 6 Project `Enter` check output and
-snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health `Enter` details, `x` retry deletion now
-(D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste buffer (typed or pasted text, line breaks included; F2 validates it as
-`validate -` reads stdin, Esc drops it), `k` kind override, `Enter` view a schema or a
-command's help; 9 Settings `Enter` edit or switch, `S` save to `console.toml`, `u` undo unsaved changes, `D` show the
-defaults; record view ← → tabs, `A`, `r`, `n`, `p`, `o`, `R`, `J`, Esc back.
+Pane keys (each also in the footer; a key belongs to the focused pane; the one table of all keys is
+`crates/ordo-tui/src/keys.rs`): 1 Needs you `a` answer, `Enter` the full view, `r` release (on a release item), `f`
+give the terminal (on a waiting tty step), `g` go to the run; 2 Queue `Enter` take, `w` show or hide withdrawn
+entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and the previous step in the log
+pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the flow's messages (D136), `s`
+state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Obligations `d` dismiss, `g` go to the opening
+run; 6 Project `Enter` check output and snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health
+`Enter` details, `x` retry deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste
+buffer (typed or pasted text, line breaks included; F2 validates it as `validate -` reads stdin, Esc drops it), `k`
+kind override, `Enter` view a schema or a command's help; 9 Settings `Enter` edit or switch, `S` save to
+`console.toml`, `u` undo unsaved changes, `D` show the defaults; record view ← → tabs, `A`, `r`, `n`, `p`, `o`, `R`,
+`J`, Esc back.
 
 The command palette (`:`) is the parity index (D115): it lists every `ordo` command and flag with the tab and key that
 does it in the console, so the CLI's vocabulary works as navigation (`:show <run-id>`, `:approve <sub-id>`,
 `:cancel <run-id>`, `:log <run-id> --step 2`). Agent-only commands are listed with what the console shows of their
 effect instead (`:submit` → 2 Queue, the entry and its file; `:withdraw` → 2 Queue, withdrawn entries; `:wait` → 3
 Runs, what `wait --json` returns). `:schema --write` is listed as CLI only (D117).
+
+A line in the palette is read as a shell line, by the same clap command: a wrong argument is told in clap's words, a
+command without its id goes to its tab, `--help` shows the long help. Text that is no command yet takes the selected one.
+A place that is not built yet says so and names the command to use instead (D126).
 
 Input (V37): the console acts on `KeyEventKind::Press` only (the release of the Enter that started it can be its first
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key

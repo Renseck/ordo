@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::fit;
+use crate::keys::Hint;
 use crate::pane::{below, row, rule};
 use crate::prompt::PromptLine;
 use crate::theme::Theme;
@@ -180,39 +181,10 @@ impl Header {
     }
 }
 
-/// A key of the footer and what it does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hint {
-    /// The key or keys.
-    pub keys: &'static str,
-    /// What they do.
-    pub does: &'static str,
-}
-
-/// The keys that work in every pane; the footer has them last.
-pub const GLOBAL: [Hint; 4] = [
-    Hint {
-        keys: "1-9",
-        does: "tabs",
-    },
-    Hint {
-        keys: ":",
-        does: "command",
-    },
-    Hint {
-        keys: "?",
-        does: "keys",
-    },
-    Hint {
-        keys: "q",
-        does: "quit",
-    },
-];
-
 /// The footer's lines: as many as every key needs.
 fn footer(keys: &[Hint], width: u16, theme: Theme) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
-    for hint in keys.iter().chain(&GLOBAL) {
+    for hint in keys {
         let used = lines.last().map_or(0, Line::width);
         let keys = theme.keys(hint.keys);
         let need = fit::width(&keys) + 1 + fit::width(hint.does);
@@ -237,7 +209,8 @@ pub struct Chrome<'a> {
     pub header: &'a Header,
     /// The open tab.
     pub tab: Tab,
-    /// The keys of the pane that has the focus.
+    /// The footer: every key of the pane that has the focus, then the global ones
+    /// ([`crate::keys::footer`]).
     pub keys: &'a [Hint],
     /// The active question.
     pub asked: Option<&'a Asked>,
@@ -323,6 +296,8 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::area::Area;
+    use crate::keys::{footer as footer_of, pane_of};
     use crate::pane::{beside, pane};
     use crate::testing::{cells, draw, plain};
 
@@ -343,20 +318,10 @@ mod tests {
         }
     }
 
-    const KEYS: [Hint; 3] = [
-        Hint {
-            keys: "↑↓",
-            does: "select",
-        },
-        Hint {
-            keys: "Enter",
-            does: "take",
-        },
-        Hint {
-            keys: "w",
-            does: "withdrawn entries",
-        },
-    ];
+    fn keys() -> Vec<Hint> {
+        let queue = pane_of(Area::Tab(Tab::Queue), "");
+        queue.map(footer_of).unwrap_or_default()
+    }
 
     fn screen(f: &mut Frame, header: &Header, keys: &[Hint], theme: Theme) {
         let asked = Asked {
@@ -390,22 +355,22 @@ mod tests {
     fn the_frame_at_its_design_size_and_at_its_smallest() {
         insta::assert_snapshot!(
             "frame_140x40",
-            draw(140, 40, |f| screen(f, &header(), &KEYS, plain()))
+            draw(140, 40, |f| screen(f, &header(), &keys(), plain()))
         );
         let ascii = Theme::new(false, true);
         insta::assert_snapshot!(
             "frame_100x30_ascii",
-            draw(100, 30, |f| screen(f, &header(), &KEYS, ascii))
+            draw(100, 30, |f| screen(f, &header(), &keys(), ascii))
         );
     }
 
     #[test]
     fn a_screen_that_is_too_small_says_so_and_what_goes_on_d109() {
         for (w, h) in [(99, 30), (100, 29), (20, 5), (1, 1)] {
-            let seen = draw(w, h, |f| screen(f, &header(), &KEYS, plain()));
+            let seen = draw(w, h, |f| screen(f, &header(), &keys(), plain()));
             assert!(!seen.contains("Queue"), "{seen}");
         }
-        insta::assert_snapshot!(draw(50, 4, |f| screen(f, &header(), &KEYS, plain())));
+        insta::assert_snapshot!(draw(50, 4, |f| screen(f, &header(), &keys(), plain())));
     }
 
     #[test]
@@ -439,16 +404,15 @@ mod tests {
         assert!(lines.iter().all(|l| l.width() <= 100));
         let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
         assert_eq!(text.matches("one of many keys").count(), 14);
-        assert!(text.trim_end().ends_with("q quit"));
         let seen = draw(100, 30, |f| screen(f, &header(), &many, plain()));
-        assert!(seen.contains("q quit") && seen.contains("cancel the run r-1?"));
+        assert!(seen.matches("one of many").count() == 14 && seen.contains("cancel the run r-1?"));
     }
 
     #[test]
     fn colours_are_of_the_sixteen_and_none_without_them() {
         let colours = |theme: Theme| {
             let buffer = cells(140, 40, |f| {
-                screen(f, &header(), &KEYS, theme);
+                screen(f, &header(), &keys(), theme);
                 for (n, t) in (5..).zip(Token::ALL) {
                     f.render_widget(theme.mark(t.into()), row(f.area(), n));
                 }
