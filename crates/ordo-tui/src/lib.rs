@@ -5,11 +5,13 @@
 //! them (D110).
 
 pub mod area;
+mod board;
 pub mod console;
 pub mod frame;
 pub mod input;
 pub mod keys;
 pub mod list;
+mod needs;
 pub mod palette;
 pub mod pane;
 pub mod prompt;

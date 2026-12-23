@@ -114,6 +114,27 @@ pub struct Seen {
     pub next: Option<String>,
     /// While blocked by a blackout window: when it ends (D88).
     pub blackout_until: Option<String>,
+    /// While blocked: by what, as the journal says it.
+    pub blocked: Option<String>,
+}
+
+/// Why a `blocked` event says a run waits.
+fn blocked_by(e: &Event) -> String {
+    let text = |k: &str| e.str_field(k).unwrap_or("unknown");
+    match e.str_field("reason") {
+        Some("blackout") => format!(
+            "blackout on {} (window {}) until {}",
+            text("lock"),
+            text("resource"),
+            text("until")
+        ),
+        Some("lock-order") => {
+            let runs = e.fields.get("runs").and_then(Value::as_array);
+            let runs = runs.into_iter().flatten().filter_map(Value::as_str);
+            format!("lock-order: {}", runs.collect::<Vec<_>>().join(", "))
+        }
+        _ => format!("lock {} (holder: {})", text("lock"), text("holder")),
+    }
 }
 
 fn str_of(e: &Event, k: &str) -> Option<String> {
@@ -155,6 +176,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             raw_mismatch: Vec::new(),
             next: None,
             blackout_until: None,
+            blocked: None,
         });
     }
     let last_block = events.iter().rposition(|e| e.ev == "blocked");
@@ -180,6 +202,8 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
     let blackout_until = last_block
         .filter(|_| state == RunState::Blocked)
         .and_then(|b| str_of(&events[b], "until"));
+    let blocked = last_block.filter(|_| state == RunState::Blocked);
+    let blocked = blocked.map(|b| blocked_by(&events[b]));
     Ok(Seen {
         state,
         reason: None,
@@ -193,6 +217,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         raw_mismatch: Vec::new(),
         next,
         blackout_until,
+        blocked,
     })
 }
 

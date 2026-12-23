@@ -16,15 +16,17 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::area::Area;
+use crate::board::{Act, Tabbed, outcome};
 use crate::flow::{self, FlowPane};
 use crate::frame::{Chrome, Header, Tab};
 use crate::input::Input;
 use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
+use crate::needs::NeedsTab;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
 use crate::prompt::ends_line;
-use crate::queue::{Act, QueueTab};
+use crate::queue::QueueTab;
 use crate::quiet::Quiet;
 use crate::read::Snapshot;
 use crate::text::Text;
@@ -128,6 +130,7 @@ pub struct Console {
     palette: Option<Palette>,
     /// What is typed in a line of the console's own.
     line: Option<(LineFor, String)>,
+    needs: NeedsTab,
     queue: QueueTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
@@ -154,6 +157,7 @@ impl Console {
             views: Vec::new(),
             palette: None,
             line: None,
+            needs: NeedsTab::default(),
             queue: QueueTab::default(),
             typed: Prompt::default(),
             to: None,
@@ -208,6 +212,8 @@ impl Console {
             Err(why) => (&[][..], Some(why.as_str())),
         };
         self.queue.update(entries, error, &self.flows, &project);
+        let needs = &mut self.needs;
+        needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
     }
 
     /// The view of a flow that ended before it showed anything has nothing to read; how it
@@ -441,21 +447,12 @@ impl Console {
                 self.palette = None;
                 if let Area::Tab(tab) = at.area {
                     self.open(tab);
-                    self.go_to(tab, args.as_ref());
+                    let id = args.as_ref().and_then(named);
+                    if let Some(id) = id {
+                        self.select(&id);
+                    }
                 }
             }
-        }
-    }
-
-    /// Selects what the arguments of a typed command name.
-    fn go_to(&mut self, tab: Tab, args: Option<&ArgMatches>) {
-        let id = args.and_then(|a| a.try_get_one::<String>("id").ok().flatten());
-        let Some(id) = id else {
-            return;
-        };
-        self.filter("");
-        if tab == Tab::Queue && !self.queue.select(id) {
-            self.say(&format!("{id} is not in the queue (exit 12)"));
         }
     }
 
@@ -537,38 +534,48 @@ impl Console {
     }
 
     fn filter(&mut self, text: &str) {
-        if self.tab == Tab::Queue {
-            self.queue.filter(text);
+        if let Some(tab) = self.tab() {
+            tab.board().filter(text);
+        }
+    }
+
+    /// The open tab, once it is built.
+    fn tab(&mut self) -> Option<&mut dyn Tabbed> {
+        match self.tab {
+            Tab::NeedsYou => Some(&mut self.needs),
+            Tab::Queue => Some(&mut self.queue),
+            _ => None,
         }
     }
 
     /// A key for the open tab; whether it was one.
     fn tab_key(&mut self, key: KeyEvent) -> bool {
-        if self.tab != Tab::Queue || !self.views.is_empty() {
+        if !self.views.is_empty() {
             return false;
         }
+        let Some(tab) = self.tab() else {
+            return false;
+        };
         if let Some(to) = movement(key) {
-            self.queue.go(to);
+            tab.board().go(to);
             return true;
         }
-        let act = match key.code {
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.queue.next_pane();
+        let act = match (key.code, typed_char(key)) {
+            (KeyCode::Tab | KeyCode::BackTab, _) => {
+                tab.board().next_pane();
                 None
             }
-            KeyCode::Enter => self.queue.enter(),
-            _ => match typed_char(key) {
-                Some('/') => {
-                    self.line = Some((LineFor::Filter, String::new()));
-                    self.filter("");
-                    None
-                }
-                Some(c) => match self.queue.key(c) {
-                    Some(act) => act,
-                    None => return false,
-                },
+            (KeyCode::Enter, _) => tab.enter(),
+            (_, Some('/')) => {
+                tab.board().filter("");
+                self.line = Some((LineFor::Filter, String::new()));
+                None
+            }
+            (_, Some(c)) => match tab.key(c) {
+                Some(act) => act,
                 None => return false,
             },
+            _ => return false,
         };
         if let Some(act) = act {
             self.act(act);
@@ -582,9 +589,46 @@ impl Console {
                 let flow = self.supervisor.take(&sub);
                 self.launched(&FlowKind::Take(sub), flow);
             }
-            Act::Watch(flow) => self.watch(flow, true),
+            Act::Offer(run) => {
+                let flow = self.supervisor.open_offer(&run);
+                self.launched(&FlowKind::Offer(run), flow);
+            }
+            Act::Release(run) => {
+                let flow = self.supervisor.release(&run);
+                self.launched(&FlowKind::Release(run), flow);
+            }
+            Act::Look => match self.supervisor.look_again() {
+                Ok(()) => self.say("the interrupted runs are looked for again"),
+                Err(f) => self.say(&f.message),
+            },
+            Act::Window(flow) => {
+                self.cancel(flow);
+                self.watch(flow, true);
+            }
+            Act::Terminal(_) => self.not_yet(Area::Passthrough),
+            Act::Watch(flow, typing) => self.watch(flow, typing),
+            Act::Run(run) => {
+                self.open(Tab::Runs);
+                self.select(&run);
+            }
+            Act::Record(_) => self.not_yet(Area::Record),
             Act::Say(text) => self.say(&text),
             Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
+        }
+    }
+
+    /// Says what does the job of a part that is not built yet (D126).
+    fn not_yet(&mut self, area: Area) {
+        self.say(&meanwhile(area).unwrap_or_default());
+    }
+
+    /// Selects what `id` names in the open tab.
+    fn select(&mut self, id: &str) {
+        self.filter("");
+        let title = self.tab.title();
+        let found = self.tab().is_none_or(|tab| tab.select(id));
+        if !found {
+            self.say(&format!("{id} is not in {title} (exit 12)"));
         }
     }
 
@@ -665,7 +709,7 @@ impl Console {
             (Token::Running, self.seen.running()),
             (Token::Blocked, self.seen.blocked()),
             (Token::Obligation, self.seen.obligations()),
-            (Token::Integrity, self.seen.health() + unrepaired),
+            (Token::Integrity, self.seen.wrong().len() + unrepaired),
         ]
     }
 
@@ -751,8 +795,8 @@ impl Console {
             }
             None => {}
         }
-        if self.tab == Tab::Queue {
-            self.queue.draw(f, body, theme);
+        if let Some(tab) = self.tab() {
+            tab.draw(f, body, theme);
             return;
         }
         let area = pane(f, body, self.tab.title(), true, theme);
@@ -762,14 +806,10 @@ impl Console {
     }
 }
 
-/// How a flow ended, for the line that says so; nothing for one that said it itself.
-fn outcome(flow: &FlowView) -> Option<String> {
-    let end = flow.ended.as_ref()?;
-    let run = flow.run.as_deref();
-    let run = run.map(|r| format!(" ({r})")).unwrap_or_default();
-    let what = format!("{}{run}: exit {}", flow.kind, end.exit.code());
-    let message = end.message.as_deref();
-    Some(message.map_or_else(|| what.clone(), |m| format!("{what}: {m}")))
+/// What the arguments of a typed command name: a run, or an entry of the queue.
+fn named(args: &ArgMatches) -> Option<String> {
+    let of = |name: &str| args.try_get_one::<String>(name).ok().flatten().cloned();
+    of("id").or_else(|| of("run"))
 }
 
 /// What refuses a close.
@@ -809,6 +849,8 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
 
 #[cfg(test)]
 mod answers;
+#[cfg(test)]
+mod needs;
 #[cfg(test)]
 mod queue;
 #[cfg(test)]

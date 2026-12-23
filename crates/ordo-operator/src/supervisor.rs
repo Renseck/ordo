@@ -158,6 +158,8 @@ pub struct Supervisor {
     session: Arc<Session>,
     desk: Arc<Desk>,
     threads: Mutex<BTreeMap<u64, JoinHandle<()>>>,
+    /// The last look at the interrupted runs that the human asked for.
+    look: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// What a step of the start sequence shows goes to the notes.
@@ -199,6 +201,7 @@ impl Supervisor {
             session,
             desk: Arc::default(),
             threads: Mutex::default(),
+            look: Mutex::default(),
         }
     }
 
@@ -242,6 +245,27 @@ impl Supervisor {
     /// both are in [`Supervisor::not_offered`], and in the notes.
     pub fn find_offers(&self) {
         find_offers(&self.session, &self.desk);
+    }
+
+    /// The same on a thread of its own, because the human wants what could not be read tried
+    /// again. Refused while the one before is under way.
+    pub fn look_again(&self) -> Result<(), Fail> {
+        let mut look = self.look.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.desk.read(|s| s.closed) {
+            return Err(closing());
+        }
+        if look.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Err(Fail::new(
+                Exit::State,
+                "the interrupted runs are looked for already",
+            ));
+        }
+        let (session, desk) = (Arc::clone(&self.session), Arc::clone(&self.desk));
+        let thread = std::thread::Builder::new().name("look".into());
+        let thread = thread.spawn(move || find_offers(&session, &desk));
+        let thread = thread.map_err(|e| Fail::new(Exit::Internal, format!("thread: {e}")))?;
+        *look = Some(thread);
+        Ok(())
     }
 
     /// `f` is called by every look at the interrupted runs, once it has read them.
@@ -558,6 +582,10 @@ impl Supervisor {
             self.desk.wait(version + 1, Duration::from_millis(50));
         }
         for (_, thread) in std::mem::take(&mut *self.threads()) {
+            let _ = thread.join();
+        }
+        let look = self.look.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(thread) = { look }.take() {
             let _ = thread.join();
         }
         Ok(())

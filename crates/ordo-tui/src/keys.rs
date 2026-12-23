@@ -93,6 +93,8 @@ pub const PANES: [Pane; 26] = [
             key("r", "release"),
             key("f", "give the terminal"),
             GO_RUN,
+            key("m", "messages of the console"),
+            key("Tab", "to the item"),
             FILTER,
         ],
     ),

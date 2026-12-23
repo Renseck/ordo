@@ -2143,3 +2143,18 @@ Dropping only what waits at that moment lets the rest of it answer the next ques
 Consequence: a human who types within 100 ms of a new question loses those keys; they are never shown as typed, so the
 loss can be seen.
 Rejected: telling a paste from keys (V37: not possible in every terminal); a fixed pause (a long paste outlives it).
+
+## D142 Text that belongs to no run
+
+Decision: `m` on 1 Needs you shows the messages of the console: the runs that could not be repaired, what is wrong with
+the state dir, how each take, start, recovery and release of this console ended, and the start report with what was
+added to it since (swept cancel requests, recoveries that could not be offered). The header's `health` counter counts
+the runs that could not be repaired and what is wrong with the state dir. 7 Health shows the same facts with their
+actions once it is built; `m` stays. (S17.3)
+
+Rationale: the start screen is gone after Enter and an outcome line after the next one, so an error without a run had no
+place to be read again.
+
+Rejected:
+
+- Keeping the start screen as a tab: what happens later would have no place there.

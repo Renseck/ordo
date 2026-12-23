@@ -6,9 +6,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ordo_model::facts::{Obligations, Status};
+use ordo_model::facts::{Obligations, Status, Unreadable};
 use ordo_model::record::RunState;
-use ordo_operator::facts::{self, QueueEntry};
+use ordo_operator::facts::{self, QueueEntry, RunList};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
 
@@ -22,6 +22,8 @@ pub struct Snapshot {
     pub status: Option<Status>,
     /// The queue, or why it cannot be read.
     pub queue: Result<Vec<Arc<QueueEntry>>, String>,
+    /// Every run.
+    pub runs: RunList,
 }
 
 impl Default for Snapshot {
@@ -29,6 +31,7 @@ impl Default for Snapshot {
         Snapshot {
             status: None,
             queue: Ok(Vec::new()),
+            runs: RunList::default(),
         }
     }
 }
@@ -40,6 +43,7 @@ impl Snapshot {
         Snapshot {
             status: Some(facts::overview(supervisor.session())),
             queue: facts::queue(supervisor.session().store(), known),
+            runs: facts::run_list(supervisor.session().store(), &before.runs),
         }
     }
 
@@ -63,15 +67,40 @@ impl Snapshot {
         }
     }
 
-    /// What is wrong with the state dir's contents, and needs a look.
-    pub(crate) fn health(&self) -> usize {
+    /// What is wrong with the state dir's contents, and needs a look: a line for each.
+    pub(crate) fn wrong(&self) -> Vec<String> {
         let Some(s) = &self.status else {
-            return 0;
+            return Vec::new();
         };
-        let unreadable = matches!(s.obligations, Obligations::Unreadable { .. });
-        let errors = [s.queue_error.is_some(), s.lock_error.is_some(), unreadable];
-        let errors = errors.iter().filter(|e| **e).count();
-        s.sensitive_leftovers.len() + s.unreadable_runs.len() + s.unverified_recovery.len() + errors
+        let mut out = Vec::new();
+        for l in &s.sensitive_leftovers {
+            let why = l.detail.as_ref().map(|d| format!(" ({d})"));
+            out.push(format!(
+                "sensitive artifact not deleted: run {} step {} {}{}",
+                l.run,
+                l.n,
+                l.name,
+                why.unwrap_or_default()
+            ));
+        }
+        out.extend(s.unreadable_runs.iter().map(Unreadable::line));
+        let active = s.active_unreadable.iter().map(Unreadable::line);
+        let active: Vec<_> = active.filter(|l| !out.contains(l)).collect();
+        out.extend(active);
+        for u in &s.unverified_recovery {
+            let run = u.run.as_deref().unwrap_or("(runs directory)");
+            out.push(format!(
+                "run {run}: sensitive artifacts and hand-off files not deleted: {}",
+                u.reason
+            ));
+        }
+        let queue = s.queue_error.iter().map(|e| format!("the queue: {e}"));
+        let lock = s.lock_error.iter().map(|e| format!("console.lock: {e}"));
+        out.extend(queue.chain(lock));
+        if let Obligations::Unreadable { error } = &s.obligations {
+            out.push(format!("the obligations: {error}"));
+        }
+        out
     }
 
     /// How much waits for the human.
