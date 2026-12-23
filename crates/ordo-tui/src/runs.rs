@@ -19,6 +19,7 @@ use crate::board::{Act, Board, LineFor, Lines, Tabbed};
 use crate::list::{Cell, Column, Move, Row};
 use crate::pane::{beside, pane, stacked};
 use crate::read::Snapshot;
+use crate::record;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::{Mark, Token};
@@ -205,7 +206,7 @@ impl RunsTab {
         all.find(|(r, _)| r == run).map(|(_, f)| f)
     }
 
-    fn selected(&self) -> Option<String> {
+    pub(crate) fn selected(&self) -> Option<String> {
         self.board.list.selected().map(str::to_owned)
     }
 
@@ -302,11 +303,7 @@ impl RunsTab {
 
     fn log_title(&self, theme: Theme) -> String {
         let dot = theme.dot();
-        let stream = match self.stream {
-            Stream::Out => "out",
-            Stream::Err => "err",
-            Stream::Merged => "merged",
-        };
+        let stream = record::stream(self.stream);
         let form = if self.raw { "raw" } else { "text" };
         let tail = match self.tail {
             Some(n) => format!("last {n}"),
@@ -391,11 +388,7 @@ impl Tabbed for RunsTab {
                 None
             }
             'o' if log => {
-                self.stream = match self.stream {
-                    Stream::Out => Stream::Err,
-                    Stream::Err => Stream::Merged,
-                    Stream::Merged => Stream::Out,
-                };
+                self.stream = record::next(self.stream);
                 None
             }
             'R' if log => {

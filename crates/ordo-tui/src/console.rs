@@ -11,7 +11,6 @@ use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
 use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Supervisor};
-use ordo_operator::watched::Watch;
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -29,7 +28,8 @@ use crate::pane::pane;
 use crate::prompt::ends_line;
 use crate::queue::QueueTab;
 use crate::quiet::Quiet;
-use crate::read::Snapshot;
+use crate::read::{Snapshot, Watching};
+use crate::record::{RecordTab, RecordView};
 use crate::runs::RunsTab;
 use crate::text::Text;
 use crate::theme::Theme;
@@ -95,6 +95,8 @@ enum View {
     /// One flow.
     Flow(FlowPane),
     Reading(Reading),
+    /// A run's record.
+    Record(Box<RecordView>),
 }
 
 impl View {
@@ -102,6 +104,7 @@ impl View {
         match self {
             View::Flow(pane) => pane.go(to),
             View::Reading(reading) => reading.text.go(to),
+            View::Record(record) => record.go(to),
         }
     }
 }
@@ -160,10 +163,19 @@ impl Console {
         }
     }
 
-    /// What is to be read for the next [`Snapshot`]: the run the human watches.
-    pub fn watching(&self) -> Option<Watch> {
+    /// What is to be read for the next [`Snapshot`]: the run the human looks at.
+    pub fn watching(&self) -> Watching {
+        if let Some(View::Record(record)) = self.views.last() {
+            return Watching {
+                output: record.watch(),
+                record: Some(record.run.clone()),
+            };
+        }
         let open = self.start.is_none() && self.tab == Tab::Runs;
-        open.then(|| self.runs.watch()).flatten()
+        Watching {
+            output: open.then(|| self.runs.watch()).flatten(),
+            record: None,
+        }
     }
 
     /// How it ended, once it did.
@@ -210,6 +222,9 @@ impl Console {
         self.runs.update(&self.seen, &self.flows, self.setup.theme);
         let needs = &mut self.needs;
         needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
+        if let Some(View::Record(record)) = self.views.last_mut() {
+            record.update(&self.seen, self.setup.theme);
+        }
     }
 
     /// The view of a flow that ended before it showed anything has nothing to read; how it
@@ -439,13 +454,17 @@ impl Console {
                 self.palette = None;
                 self.say(&text);
             }
+            Went::To { at, args, .. } if at.area == Area::Record => {
+                self.palette = None;
+                self.open_record(at.pane, args.as_ref());
+            }
             Went::To { at, args, .. } => {
                 self.palette = None;
                 if let Area::Tab(tab) = at.area {
                     self.open(tab);
                     let id = args.as_ref().and_then(named);
                     if let Some(id) = id {
-                        self.select(&id);
+                        _ = self.select(&id);
                     }
                     let given = self.tab().zip(args.as_ref()).map(|(tab, args)| {
                         tab.show_pane(at.pane);
@@ -457,6 +476,42 @@ impl Console {
                 }
             }
         }
+    }
+
+    /// `ordo show`: the record of the run that was typed, or of the one selected in 3 Runs. An
+    /// entry without a run has none; the queue tells its state.
+    fn open_record(&mut self, pane: &str, args: Option<&ArgMatches>) {
+        self.open(Tab::Runs);
+        if let Some(id) = args.and_then(named)
+            && !self.select(&id)
+        {
+            return;
+        }
+        let Some(id) = self.runs.selected() else {
+            self.say("there is no run to show");
+            return;
+        };
+        if id.starts_with("s-") {
+            self.act(Act::Entry(id.clone()));
+            self.say(&format!("{id} has no run yet, and no record"));
+            return;
+        }
+        let mut record = RecordView::new(id, false);
+        let given = |flag| {
+            let set = args.map(|a| a.try_get_one::<bool>(flag));
+            matches!(set, Some(Ok(Some(true))))
+        };
+        let pane = match (given("output"), given("json")) {
+            (true, _) => RecordTab::Output.title(),
+            (_, true) => RecordTab::Json.title(),
+            _ => pane,
+        };
+        let mut tabs = RecordTab::ALL.into_iter();
+        record.open(
+            tabs.find(|t| t.title() == pane)
+                .unwrap_or(RecordTab::Summary),
+        );
+        self.views.push(View::Record(Box::new(record)));
     }
 
     pub(crate) fn read(&mut self, title: &str, pane: (Area, &'static str), text: &str) {
@@ -485,8 +540,9 @@ impl Console {
         let View::Flow(pane) = view else {
             if key.code == KeyCode::Esc {
                 self.views.pop();
+                return true;
             }
-            return key.code == KeyCode::Esc;
+            return self.record_key(key);
         };
         let flow = pane.flow;
         let live = self.flow(flow).is_some_and(|f| f.ended.is_none());
@@ -505,6 +561,23 @@ impl Console {
             KeyCode::Char('c') | KeyCode::Char('C') if live => self.cancel(flow),
             _ => return false,
         }
+        true
+    }
+
+    /// A key for the record view, when that is on top; whether it was one.
+    fn record_key(&mut self, key: KeyEvent) -> bool {
+        let Some(View::Record(record)) = self.views.last_mut() else {
+            return false;
+        };
+        let code = match key.code {
+            KeyCode::Char(_) => typed_char(key).map_or(KeyCode::Null, KeyCode::Char),
+            code => code,
+        };
+        if code != KeyCode::Char('r') {
+            return record.key(code);
+        }
+        let run = record.run.clone();
+        self.act(Act::Release(run));
         true
     }
 
@@ -633,14 +706,17 @@ impl Console {
             Act::Watch(flow, typing) => self.watch(flow, typing),
             Act::Run(run) => {
                 self.open(Tab::Runs);
-                self.select(&run);
+                _ = self.select(&run);
             }
             Act::Entry(id) => {
                 self.open(Tab::Queue);
-                self.select(&id);
+                _ = self.select(&id);
             }
             Act::Cancel(flow) => self.cancel(flow),
-            Act::Record(..) => self.not_yet(Area::Record),
+            Act::Record(run, agent) => {
+                let record = RecordView::new(run, agent);
+                self.views.push(View::Record(Box::new(record)));
+            }
             Act::Ask(what) => self.line = Some((what, String::new())),
             Act::Say(text) => self.say(&text),
             Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
@@ -652,14 +728,15 @@ impl Console {
         self.say(&meanwhile(area).unwrap_or_default());
     }
 
-    /// Selects what `id` names in the open tab.
-    fn select(&mut self, id: &str) {
+    /// Selects what `id` names in the open tab; whether it is there.
+    fn select(&mut self, id: &str) -> bool {
         self.filter("");
         let title = self.tab.title();
         let found = self.tab().is_none_or(|tab| tab.select(id));
         if !found {
             self.say(&format!("{id} is not in {title} (exit 12)"));
         }
+        found
     }
 
     /// Shows a flow that was started, or says why it was not.
@@ -757,6 +834,7 @@ impl Console {
             match self.views.last() {
                 Some(View::Reading(reading)) => reading.pane,
                 Some(View::Flow(_)) => (Area::Approval, "reading"),
+                Some(View::Record(_)) => (Area::Record, ""),
                 None => (Area::Tab(self.tab), self.tab_pane()),
             }
         };
@@ -823,6 +901,10 @@ impl Console {
                 }
                 return;
             }
+            Some(View::Record(record)) => {
+                record.draw(f, body, theme);
+                return;
+            }
             None => {}
         }
         if let Some(tab) = self.tab() {
@@ -883,6 +965,8 @@ mod answers;
 mod needs;
 #[cfg(test)]
 mod queue;
+#[cfg(test)]
+mod record;
 #[cfg(test)]
 mod runs;
 #[cfg(test)]

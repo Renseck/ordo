@@ -37,7 +37,7 @@ pub mod testing;
 mod trees;
 pub mod watched;
 
-pub use ordo_store::QueueState;
 pub use ordo_store::exit::{CmdResult, Exit, Fail};
+pub use ordo_store::{Event, QueueState};
 
 pub(crate) use ordo_store::exit;

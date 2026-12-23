@@ -189,8 +189,12 @@ fn every_other_row_of_the_matrix_starts_its_places_with_a_part_of_the_console() 
 /// The field names in the first cells of a table: `a[].b`, `c` is `a.b` and `a.c`. A bare name
 /// is next to the last full one, else under one of its parents.
 fn documented(title: &str, known: &BTreeSet<String>) -> BTreeSet<String> {
+    documented_in(&table(title), title, known)
+}
+
+fn documented_in(rows: &[Vec<String>], title: &str, known: &BTreeSet<String>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for row in table(title) {
+    for row in rows {
         if row[0].starts_with("derived") || row[0].starts_with("`events.jsonl`") {
             continue;
         }
@@ -271,6 +275,22 @@ fn every_field_that_the_json_forms_and_a_record_can_have_has_a_row() {
         let named = documented(title, &known);
         assert_eq!(missing(&known, &named), Vec::<String>::new(), "{of}");
     }
+}
+
+#[test]
+fn a_records_field_is_documented_in_the_tab_that_draws_it() {
+    let known = field_names("record").into_iter().collect();
+    let mut n = 0;
+    for row in table("record.json (record_schema 1)") {
+        let of = documented_in(std::slice::from_ref(&row), "record.json", &known);
+        for field in of {
+            n += 1;
+            let tab = ordo_tui::record::tab_of(&field).title();
+            let place = format!("record view · {tab}");
+            assert!(row[1].starts_with(&place), "{field}: {place}: {}", row[1]);
+        }
+    }
+    assert!(n > 90, "{n}");
 }
 
 #[test]
