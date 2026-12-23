@@ -1900,13 +1900,14 @@ Rejected:
 
 ## D126 P2b and P2c
 
-Decision: the console is built in two phases with a generated plan each and one continuous `P2-T<n>` numbering. P2b
-(P2-T13..P2-T33): the library for several runs, the start screen, the input form, 1 Needs you, 2 Queue, 3 Runs, the
-record view, the real terminal, passthrough. P2c (P2-T34..P2-T43): 4 Pipelines, 5 Obligations, 6 Project, 7 Health,
-8 Tools, 9 Settings, the project switch, the rest of the end-to-end tests, two gaps of the CLI (P2-T42: `ordo log
---raw --tail` applies the tail, and the read commands show what they could not read), the closure (P2-T43). Until P2c
-is done the console is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built keeps its
-number and its key, and names the commands that do its job. (S19)
+Decision: the console is built in two phases with a generated plan each and one `P2-T<n>` numbering. P2b
+(P2-T13..P2-T33, then P2-T44, D144): the library for several runs, the start screen, the input form, 1 Needs you,
+2 Queue, 3 Runs, the record view, the real terminal, passthrough. P2c (P2-T34..P2-T43): 4 Pipelines, 5 Obligations,
+6 Project, 7 Health, 8 Tools, 9 Settings, the project switch, the rest of the end-to-end tests, gaps of the CLI
+(P2-T42: `ordo log --raw --tail` applies the tail, the read commands show what they could not read, a run id that is
+taken is replaced by a new one, and `show --json` leaves out `choices` when there are none), the closure (P2-T43).
+Until P2c is done the console is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built
+keeps its number and its key, and names the commands that do its job. (S19)
 
 Rationale: the real terminal and passthrough carry the most risk; they are used before six more tabs are built on
 them.
@@ -2185,3 +2186,31 @@ Rejected:
 - A handler in a module of its own: two handlers for one signal, and the order (trees first) would be lost.
 - `disable_raw_mode` in the handler: it takes a lock, which a signal handler may not.
 - Panic text on the console's screen: it can hold a value that no redaction saw.
+
+## D144 Guard rails for the agent
+
+Decision: an agent runs cargo, repeats, WSL and CI pushes only through `tools/dev.ps1` (P2-T44). It sets the registry
+PATH and `ORDO_REQUIRE_SHELLS=1`, runs in a planrun scratch clone only, and keeps a ledger in `target/dev`: the tree
+with its uncommitted changes, the command, the result, the time and the failing tests. From the ledger it refuses
+
+- the same failing command on an unchanged tree, but for one run per new hypothesis (`-Because`), or two reruns after
+  the compiler or the linker itself crashed (`-Crash`);
+- further runs of a test that failed three times, or first failed 30 minutes ago (SET ASIDE). A later green gate of
+  another tree lifts it; one of the same tree is luck and does not.
+
+A `PreToolUse` hook, `.claude/hooks/guard.ps1`, blocks the direct calls and names the right one. It looks at the first
+word of each command of a line. It guards against mistakes and is no security boundary. `onFailure` is `block`: with
+the script gone, Claude Code 2.1.322 blocked every shell call (probed 2026-12-22).
+
+The number follows P2c's: P2-T34..P2-T43 were given out before.
+
+Rationale: one failure of P2b existed only under the registry PATH, while its repeats ran under another one, and each
+attempt gated every later commit again. A rule in CLAUDE.md alone relies on being remembered.
+
+Rejected:
+
+- Only rules, no scripts: what they forbid had happened with similar rules in place.
+- Running the test scripts with a PATH without MSYS tools: the gate ran that way, and the tests passed because nothing
+  checked that the process lived.
+- Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
+- A full shell parser in the hook: more code than the mistake is worth.
