@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use ordo_model::Handoff;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::kill::Adopted;
+use crate::kill::{Adopted, Reserved};
 use crate::process::{Control, End, StepRun, StepSpec, write_handoff};
 use crate::stream::{StepStreams, Stream};
 
@@ -196,6 +196,8 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
         .try_clone_reader()
         .map_err(|e| format!("pty: {e}"))?;
     let writer = pair.master.take_writer().map_err(|e| format!("pty: {e}"))?;
+    // Taken before the spawn: without it nothing runs (D130).
+    let reserved = Reserved::new().map_err(|e| format!("process tree: {e}"))?;
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -203,9 +205,10 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
     drop(pair.slave);
     let Some(pid) = child.process_id() else {
         let _ = child.kill();
+        let _ = child.wait();
         return Err("pty: the child has no process id".into());
     };
-    let tree = match Adopted::adopt(pid) {
+    let tree = match reserved.adopt(pid) {
         Ok(t) => t,
         Err(e) => {
             let _ = child.kill();

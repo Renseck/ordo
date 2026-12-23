@@ -313,7 +313,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::kill::{alive, contain_self, gone};
+    use crate::kill::{Reserved, alive, contain_self, gone};
 
     fn p(pid: u32, parent: u32, created: u64) -> Seen {
         Seen {
@@ -392,8 +392,12 @@ mod tests {
         contain_self().unwrap_or_else(|e| panic!("{e}"));
         let (mut one, early) = with_grandchild();
         let (mut other, others) = with_grandchild();
-        let tree = Adopted::adopt(one.id()).unwrap_or_else(|e| panic!("{e}"));
-        let second = Adopted::adopt(other.id()).unwrap_or_else(|e| panic!("{e}"));
+        let adopt = |pid| {
+            Reserved::new()
+                .and_then(|r| r.adopt(pid))
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let (tree, second) = (adopt(one.id()), adopt(other.id()));
         assert!(!inside(&tree, early), "the test needs a grandchild outside");
         join(&tree, one.id()).unwrap_or_else(|e| panic!("{e}"));
         join(&second, other.id()).unwrap_or_else(|e| panic!("{e}"));
