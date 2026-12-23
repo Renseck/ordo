@@ -137,6 +137,12 @@ enum Turn<'a> {
 }
 
 impl Checks {
+    /// Whether a check runs now.
+    pub(crate) fn running(&self) -> bool {
+        let running = |e: &Entry| matches!(e, Entry::Running);
+        self.results().values().any(running)
+    }
+
     fn results(&self) -> MutexGuard<'_, BTreeMap<Key, Entry>> {
         // Every change is one insert or remove.
         self.results.lock().unwrap_or_else(PoisonError::into_inner)

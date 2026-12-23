@@ -109,7 +109,7 @@ means the `:` command palette (spec 17.4).
 | `<sub>: its run <run> was interrupted before the approval; resubmit it`; `<sub>: its run is <run>; ...` (D140) | start-up screen; 7 Health · start report |
 | the text a run's flow writes outside stored output: step headers, gate tables, `blocked: ...`, `TREE CHANGED` with the trees, spawn errors (D136) | 3 Runs · m (messages), per run, also after it ended |
 | cancel requests nobody took, swept at start (D107) | start-up screen; 7 Health · start report |
-| `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you |
+| `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you, where it can be opened to try again |
 | `recovery <run>: <error>` | 1 Needs you outcome line; 3 Runs · m (messages) |
 | `<run> is kept: <why>` (`ordo prune`, exit 13) | 7 Health · p outcome line |
 | the definitions cannot be read again (D129) | header; 2 Queue outcome line |

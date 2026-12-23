@@ -7,7 +7,7 @@
 
 use crate::admission::{Admission, Claim, Start};
 use crate::driver::{Attempt, Blocked};
-use crate::human::{self, Human, Subject, YesNo, operator, yes_no};
+use crate::human::{self, Human, Phase, Subject, YesNo, operator, yes_no};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -638,7 +638,9 @@ impl<'a> Driver<'a> {
         let records = self.done.records(&self.engine);
         let output = stored_output(self.store, &self.p.run_id);
         let doc = step_document(&self.p.run_id, a, &self.p.doc_sha256, &records, &output);
+        human.view(true);
         let sha = show_step_document(&doc, human);
+        human.view(false);
         let _ = self.journal("waiting", json!({ "next": format!("approve {}", s.id) }));
         // D29: a stored output that changed leaves no hash to type, only decline or cancel.
         let changed = output_changed(&doc);
@@ -663,7 +665,7 @@ impl<'a> Driver<'a> {
         let answer = match human::hash(human, human::Kind::StepHash, &subject, &prompt, wrong) {
             human::Approval::Approved => Input::StepApproved,
             human::Approval::Declined => Input::StepDeclined,
-            human::Approval::Interrupt => {
+            human::Approval::Interrupt | human::Approval::Left => {
                 human.cancelled(&self.p.run_id);
                 Input::Cancel
             }
@@ -904,6 +906,7 @@ pub fn execute(
     table: &Admission,
     human: &mut dyn Human,
 ) -> CmdResult {
+    human.phase(Phase::Run);
     let start = Instant::now();
     // Approved now: this is its place among the runs that wait for their locks (D103).
     let steps = p.steps.iter().map(|s| step_own_locks(p, s));

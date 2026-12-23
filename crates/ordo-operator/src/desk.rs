@@ -1,0 +1,488 @@
+//! What the flows of one console share (D102): every flow's place, text and open question, and
+//! which question the human answers now. A flow sees it as its [`Human`], [`Routed`]; the
+//! console sees it through [`crate::supervisor::Supervisor`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use ordo_exec::redact::Rules;
+use ordo_exec::stream::Stream;
+use ordo_model::ProjectConfig;
+use ordo_store::ProjectStore;
+use ordo_store::cancel::FinallyStep;
+
+use crate::driver::redact_rules;
+use crate::human::{Answer, Human, Interrupt, Kind, Line, Phase, Question, Sink};
+use crate::session::Session;
+use crate::supervisor::{About, Asked, Chore, Ended, FlowKind};
+
+/// How often a waiting question looks at its cancel requests.
+const POLL: Duration = Duration::from_millis(50);
+
+/// One flow: a thread that takes, starts, recovers, releases, dismisses or prunes.
+pub(crate) struct Flow {
+    pub(crate) kind: FlowKind,
+    /// Notes the runs the flow makes.
+    pub(crate) store: ProjectStore,
+    /// The run its approval view is about, before it exists.
+    pub(crate) prepared: Option<String>,
+    pub(crate) phase: Phase,
+    pub(crate) finally: Option<FinallyStep>,
+    /// What it wrote, redacted (D136).
+    pub(crate) text: String,
+    /// The document its question is about, exactly as it is to be read. It stays while the
+    /// question is asked again (a wrong hash); when the flow goes on or ends it goes into the
+    /// text, redacted.
+    pub(crate) view: Option<String>,
+    /// Where in the text it belongs.
+    view_at: usize,
+    /// A cancel the human confirmed, for the run or for this finally step of it.
+    pub(crate) cancel: Option<Option<FinallyStep>>,
+    pub(crate) pressed: bool,
+    pub(crate) ended: Option<Ended>,
+}
+
+impl Flow {
+    /// The run it made, or prepares.
+    pub(crate) fn run(&self) -> Option<String> {
+        self.store.noted().pop().or_else(|| self.prepared.clone())
+    }
+
+    /// Whether `id` is this flow's run or submission, and it still runs.
+    pub(crate) fn is(&self, id: &str) -> bool {
+        let sub = matches!(&self.kind, FlowKind::Take(sub) if sub == id);
+        self.ended.is_none() && (sub || self.store.noted().iter().any(|r| r == id))
+    }
+}
+
+/// An open question.
+pub(crate) struct Open {
+    pub(crate) flow: u64,
+    pub(crate) question: Question,
+    pub(crate) about: About,
+    pub(crate) hints: Vec<String>,
+    pub(crate) answer: Option<Line>,
+}
+
+impl Open {
+    /// Whether it holds its place. An answered question does while the flow may still ask it
+    /// again: after a wrong hash or value, or a cancel request that did not apply.
+    fn holds(&self) -> bool {
+        match &self.answer {
+            None | Some(Line::Requested) => true,
+            Some(Line::Text(_)) => {
+                let once = matches!(self.question.kind, Kind::YesNo | Kind::Finally);
+                self.about == About::Flow && !once
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// What the last look at the interrupted runs could not offer (D127), as shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotOffered {
+    /// What could not be read.
+    pub errors: Vec<String>,
+    /// A run and why its recovery cannot be offered now.
+    pub refused: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(crate) flows: BTreeMap<u64, Flow>,
+    /// Oldest first. An answered one stays until its flow goes on ([`Open::holds`]).
+    pub(crate) questions: Vec<Open>,
+    /// The question the human answers now, by its id.
+    pub(crate) active: Option<u64>,
+    /// The runs whose recovery is offered; `None` until they were looked for.
+    pub(crate) offers: Option<Vec<String>>,
+    pub(crate) not_offered: NotOffered,
+    /// The flows whose run is repaired, until its offer was looked for.
+    pub(crate) unsettled: BTreeSet<u64>,
+    /// The runs whose recovery was approved here and still runs: a look at the runs that began
+    /// before the approval does not offer them again.
+    pub(crate) recovering: BTreeSet<String>,
+    pub(crate) chores: Vec<Chore>,
+    pub(crate) closed: bool,
+    /// Text that belongs to no flow, redacted.
+    pub(crate) notes: String,
+    /// Counts every change, for a client that draws.
+    pub(crate) version: u64,
+    next: u64,
+}
+
+impl State {
+    pub(crate) fn add(&mut self, kind: FlowKind, store: ProjectStore) -> u64 {
+        self.next += 1;
+        let flow = Flow {
+            kind,
+            store,
+            prepared: None,
+            phase: Phase::Taken,
+            finally: None,
+            text: String::new(),
+            view: None,
+            view_at: 0,
+            cancel: None,
+            pressed: false,
+            ended: None,
+        };
+        self.flows.insert(self.next, flow);
+        self.next
+    }
+
+    /// Opens a question; it is the active one when no other is, or when the human just asked
+    /// for it.
+    pub(crate) fn open(&mut self, open: Open) {
+        if self.active.is_none() || open.about != About::Flow {
+            self.active = Some(open.question.id);
+        }
+        self.questions.push(open);
+    }
+
+    /// Opens a flow's own question. Asked again, it takes the place of the one before, and is
+    /// the active one if that was.
+    fn ask(&mut self, flow: u64, question: Question) {
+        let same = |o: &Open| {
+            let q = &o.question;
+            let own = o.flow == flow && o.about == About::Flow;
+            own && q.kind == question.kind && q.subject == question.subject
+        };
+        let Some(at) = self.questions.iter().position(same) else {
+            self.settle(flow);
+            self.open(Open {
+                flow,
+                question,
+                about: About::Flow,
+                hints: Vec::new(),
+                answer: None,
+            });
+            return;
+        };
+        let before = self.questions[at].question.id;
+        if self.active.is_none_or(|a| a == before) {
+            self.active = Some(question.id);
+        }
+        self.questions[at].question = question;
+        self.questions[at].answer = None;
+    }
+
+    /// `flow` goes on: the question it had an answer to is not asked again.
+    fn settle(&mut self, flow: u64) {
+        self.close(|o| o.flow == flow && o.about == About::Flow && o.answer.is_some());
+    }
+
+    /// Closes the questions that `gone` names. When the active one goes, the oldest is next.
+    pub(crate) fn close(&mut self, gone: impl Fn(&Open) -> bool) {
+        self.questions.retain(|o| !gone(o));
+        let open = |id: u64| {
+            let mut all = self.questions.iter();
+            all.any(|o| o.question.id == id && o.holds())
+        };
+        if !self.active.is_some_and(open) {
+            let mut waiting = self.questions.iter().filter(|o| o.answer.is_none());
+            self.active = waiting.next().map(|o| o.question.id);
+        }
+    }
+
+    /// Closes the client's own questions about `flow`: what they ask is no longer true.
+    fn withdraw_own(&mut self, flow: u64) {
+        self.close(|o| o.flow == flow && o.about != About::Flow);
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Asked> {
+        let waiting = self.questions.iter().filter(|o| o.answer.is_none());
+        waiting
+            .map(|o| Asked {
+                flow: o.flow,
+                question: o.question.clone(),
+                about: o.about.clone(),
+                hints: o.hints.clone(),
+                active: self.active == Some(o.question.id),
+            })
+            .collect()
+    }
+}
+
+/// The shared state and its change signal.
+#[derive(Default)]
+pub(crate) struct Desk {
+    state: Mutex<State>,
+    changed: Condvar,
+    looking: Mutex<()>,
+    /// Called by a look at the interrupted runs once it has read them.
+    #[cfg(test)]
+    pub(crate) read_runs: Mutex<Option<Box<dyn FnMut() + Send>>>,
+}
+
+impl Desk {
+    /// Reads or changes the state. Never called with another lock held that a flow waits for.
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = self.lock();
+        let out = f(&mut state);
+        state.version += 1;
+        drop(state);
+        self.changed.notify_all();
+        out
+    }
+
+    /// Reads the state without counting as a change.
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        f(&self.lock())
+    }
+
+    /// The right to look for the runs to offer: one look at a time, so none writes a list that
+    /// is older than the one that is there (D127).
+    pub(crate) fn look(&self) -> MutexGuard<'_, ()> {
+        self.looking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A flow that panics here leaves whole values behind.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until something changed since `version`, or `limit` is over; the version now.
+    pub(crate) fn wait(&self, version: u64, limit: Duration) -> u64 {
+        let same = |s: &mut State| s.version == version;
+        let waited = self.changed.wait_timeout_while(self.lock(), limit, same);
+        waited.unwrap_or_else(PoisonError::into_inner).0.version
+    }
+}
+
+/// The redaction rules of a flow's own copy of the definitions, and before it has one of the
+/// copy last read. `None` for rules that do not compile.
+pub(crate) struct Redactor {
+    session: Arc<Session>,
+    own: Option<Option<Rules>>,
+    read: Option<(Arc<crate::ctx::Project>, Option<Rules>)>,
+}
+
+impl Redactor {
+    pub(crate) fn new(session: Arc<Session>) -> Redactor {
+        Redactor {
+            session,
+            own: None,
+            read: None,
+        }
+    }
+
+    fn rules(&mut self) -> Option<&mut Rules> {
+        if let Some(own) = &mut self.own {
+            return own.as_mut();
+        }
+        let project = self.session.project();
+        let known = |(p, _): &(Arc<_>, _)| Arc::ptr_eq(p, &project);
+        if !self.read.as_ref().is_some_and(known) {
+            let rules = redact_rules(&project.config).ok();
+            self.read = Some((project, rules));
+        }
+        self.read.as_mut().and_then(|(_, r)| r.as_mut())
+    }
+
+    /// `text` as it may be kept.
+    pub(crate) fn text(&mut self, text: &str) -> String {
+        match self.rules() {
+            Some(rules) => rules.value(text),
+            None => "[withheld: the redaction rules do not compile]\n".to_owned(),
+        }
+    }
+}
+
+/// A flow's human in the console: its questions go to the desk, its text is kept there.
+pub(crate) struct Routed {
+    desk: Arc<Desk>,
+    flow: u64,
+    redactor: Redactor,
+    in_view: bool,
+}
+
+impl Routed {
+    pub(crate) fn new(desk: Arc<Desk>, flow: u64, session: Arc<Session>) -> Routed {
+        Routed {
+            desk,
+            flow,
+            redactor: Redactor::new(session),
+            in_view: false,
+        }
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Flow) -> T) -> Option<T> {
+        self.desk.with(|s| s.flows.get_mut(&self.flow).map(f))
+    }
+
+    /// The document goes into the text, where line mode leaves it on the screen: what was
+    /// refused or declined can still be read.
+    fn put_view_away(&mut self) {
+        let taken = self.change(|f| f.view.take());
+        let Some(view) = taken.flatten() else {
+            return;
+        };
+        let view = self.redactor.text(&view);
+        self.change(|f| f.text.insert_str(f.view_at, &view));
+    }
+
+    /// The flow ended with this message: what of it may be kept.
+    pub(crate) fn end(&mut self, message: Option<&str>) -> Option<String> {
+        self.put_view_away();
+        message.map(|m| self.redactor.text(&ordo_exec::visible::text(m)))
+    }
+
+    /// The confirmed cancel, when the run is still where the human saw it; one for another
+    /// place is dropped, and the flow's text says so (D107's rule for requests).
+    fn confirmed(&mut self) -> bool {
+        let taken = self.change(|f| {
+            let cancel = f.cancel.take()?;
+            Some((cancel == f.finally, f.finally.clone()))
+        });
+        let Some(Some((fits, now))) = taken else {
+            return false;
+        };
+        if !fits {
+            let at = now.map_or("past its finally step".into(), |s| {
+                format!("now at its finally step {}", s.id)
+            });
+            crate::out::note!(self, "ordo: the cancel is not applied: the run is {at}");
+        }
+        fits
+    }
+}
+
+impl Sink for Routed {
+    fn out(&mut self, text: &str) {
+        if self.in_view {
+            self.change(|f| f.view.get_or_insert_default().push_str(text));
+            return;
+        }
+        let text = self.redactor.text(text);
+        self.change(|f| f.text.push_str(&text));
+    }
+
+    fn err(&mut self, text: &str) {
+        self.out(text);
+    }
+}
+
+impl Human for Routed {
+    fn ask(&mut self, question: &Question, stop: &mut dyn FnMut() -> bool) -> Answer {
+        if self.confirmed() {
+            return question.answer(Line::Interrupt);
+        }
+        let (flow, id) = (self.flow, question.id);
+        self.desk.with(|s| {
+            if let Some(f) = s.flows.get_mut(&flow)
+                && question.kind == Kind::RunHash
+            {
+                f.prepared.clone_from(&question.subject.run);
+            }
+            s.ask(flow, question.clone());
+        });
+        let given = |s: &State| {
+            let open = s.questions.iter().find(|o| o.question.id == id);
+            open.and_then(|o| o.answer.clone())
+        };
+        let mut version = 0;
+        let line = loop {
+            if let Some(line) = self.desk.read(given) {
+                break line;
+            }
+            if stop() {
+                break Line::Requested;
+            }
+            version = self.desk.wait(version, POLL);
+        };
+        self.desk.with(|s| {
+            let mut all = s.questions.iter_mut();
+            if let Some(open) = all.find(|o| o.question.id == id) {
+                open.answer = Some(line.clone());
+            }
+            s.close(|o| o.question.id == id && !o.holds());
+            s.withdraw_own(flow);
+        });
+        question.answer(line)
+    }
+
+    fn interrupted(&mut self) -> Interrupt {
+        let flow = self.flow;
+        self.desk.with(|s| s.settle(flow));
+        if self.confirmed() {
+            return Interrupt::Confirmed;
+        }
+        match self.change(|f| std::mem::take(&mut f.pressed)) {
+            Some(true) => Interrupt::Pressed,
+            _ => Interrupt::No,
+        }
+    }
+
+    /// D114: a step's live bytes are neither shown nor kept; its stored output is.
+    fn live(&mut self, _: Stream, _text: &str) {
+        #[cfg(test)]
+        assert!(!_text.contains("PANIC-NOW"), "on purpose");
+    }
+
+    fn enter_passthrough(&mut self) {}
+
+    fn leave_passthrough(&mut self) {}
+
+    fn write_passthrough(&mut self, _: &[u8]) {}
+
+    fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn at_finally(&mut self, _: &str, step: Option<FinallyStep>) {
+        let flow = self.flow;
+        self.desk.with(|s| {
+            s.settle(flow);
+            let Some(f) = s.flows.get_mut(&flow) else {
+                return;
+            };
+            if f.finally != step {
+                f.finally = step;
+                s.withdraw_own(flow);
+            }
+        });
+    }
+
+    fn phase(&mut self, phase: Phase) {
+        self.put_view_away();
+        let flow = self.flow;
+        self.desk.with(|s| {
+            s.settle(flow);
+            if phase == Phase::Repair {
+                s.unsettled.insert(flow);
+            }
+            let Some(f) = s.flows.get_mut(&flow) else {
+                return;
+            };
+            f.pressed = false;
+            f.phase = phase;
+            // Approved: the offer is no longer open, its recovery run runs.
+            let recovers = match (&f.kind, &f.phase) {
+                (FlowKind::Offer(run), Phase::Run) => Some(run.clone()),
+                _ => None,
+            };
+            let Some(run) = recovers else {
+                return;
+            };
+            if let Some(offers) = &mut s.offers {
+                offers.retain(|r| *r != run);
+            }
+            s.recovering.insert(run);
+        });
+    }
+
+    fn definitions(&mut self, config: &ProjectConfig) {
+        self.redactor.own = Some(redact_rules(config).ok());
+    }
+
+    fn view(&mut self, on: bool) {
+        self.in_view = on;
+        if on {
+            self.put_view_away();
+            self.change(|f| f.view_at = f.text.len());
+        }
+    }
+}
