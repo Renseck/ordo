@@ -11,12 +11,13 @@ use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
 use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Supervisor};
+use ordo_operator::watched::Watch;
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::area::Area;
-use crate::board::{Act, Tabbed, outcome};
+use crate::board::{Act, LineFor, Tabbed, outcome};
 use crate::flow::{self, FlowPane};
 use crate::frame::{Chrome, Header, Tab};
 use crate::input::Input;
@@ -29,6 +30,7 @@ use crate::prompt::ends_line;
 use crate::queue::QueueTab;
 use crate::quiet::Quiet;
 use crate::read::Snapshot;
+use crate::runs::RunsTab;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::Token;
@@ -104,21 +106,6 @@ impl View {
     }
 }
 
-/// What a line of the console's own is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineFor {
-    /// The filter of the tab's list.
-    Filter,
-}
-
-impl LineFor {
-    fn label(self) -> &'static str {
-        match self {
-            LineFor::Filter => "filter",
-        }
-    }
-}
-
 /// The console.
 pub struct Console {
     supervisor: Arc<Supervisor>,
@@ -132,6 +119,7 @@ pub struct Console {
     line: Option<(LineFor, String)>,
     needs: NeedsTab,
     queue: QueueTab,
+    runs: RunsTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -159,6 +147,7 @@ impl Console {
             line: None,
             needs: NeedsTab::default(),
             queue: QueueTab::default(),
+            runs: RunsTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -169,6 +158,12 @@ impl Console {
             small: false,
             end: None,
         }
+    }
+
+    /// What is to be read for the next [`Snapshot`]: the run the human watches.
+    pub fn watching(&self) -> Option<Watch> {
+        let open = self.start.is_none() && self.tab == Tab::Runs;
+        open.then(|| self.runs.watch()).flatten()
     }
 
     /// How it ended, once it did.
@@ -212,6 +207,7 @@ impl Console {
             Err(why) => (&[][..], Some(why.as_str())),
         };
         self.queue.update(entries, error, &self.flows, &project);
+        self.runs.update(&self.seen, &self.flows, self.setup.theme);
         let needs = &mut self.needs;
         needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
     }
@@ -451,6 +447,13 @@ impl Console {
                     if let Some(id) = id {
                         self.select(&id);
                     }
+                    let given = self.tab().zip(args.as_ref()).map(|(tab, args)| {
+                        tab.show_pane(at.pane);
+                        tab.given(args)
+                    });
+                    if let Some(Err(why)) = given {
+                        self.say(&why);
+                    }
                 }
             }
         }
@@ -530,6 +533,14 @@ impl Console {
         match given {
             // The list narrows while it is typed.
             (LineFor::Filter, text) => self.filter(&text),
+            (what, text) if ended => {
+                self.says.clear();
+                let given = self.tab().map(|tab| tab.typed(what, &text));
+                if let Some(Err(why)) = given {
+                    self.say(&why);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -544,7 +555,16 @@ impl Console {
         match self.tab {
             Tab::NeedsYou => Some(&mut self.needs),
             Tab::Queue => Some(&mut self.queue),
+            Tab::Runs => Some(&mut self.runs),
             _ => None,
+        }
+    }
+
+    /// The pane of the open tab that has the focus.
+    fn tab_pane(&self) -> &'static str {
+        match self.tab {
+            Tab::Runs => self.runs.pane(),
+            _ => "",
         }
     }
 
@@ -557,15 +577,19 @@ impl Console {
             return false;
         };
         if let Some(to) = movement(key) {
-            tab.board().go(to);
+            tab.go(to);
             return true;
         }
         let act = match (key.code, typed_char(key)) {
             (KeyCode::Tab | KeyCode::BackTab, _) => {
-                tab.board().next_pane();
+                tab.next_pane(key.code == KeyCode::BackTab);
                 None
             }
             (KeyCode::Enter, _) => tab.enter(),
+            _ if is_ctrl_c(key) => match tab.cancel() {
+                Some(act) => Some(act),
+                None => return false,
+            },
             (_, Some('/')) => {
                 tab.board().filter("");
                 self.line = Some((LineFor::Filter, String::new()));
@@ -611,7 +635,13 @@ impl Console {
                 self.open(Tab::Runs);
                 self.select(&run);
             }
-            Act::Record(_) => self.not_yet(Area::Record),
+            Act::Entry(id) => {
+                self.open(Tab::Queue);
+                self.select(&id);
+            }
+            Act::Cancel(flow) => self.cancel(flow),
+            Act::Record(..) => self.not_yet(Area::Record),
+            Act::Ask(what) => self.line = Some((what, String::new())),
             Act::Say(text) => self.say(&text),
             Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
         }
@@ -727,7 +757,7 @@ impl Console {
             match self.views.last() {
                 Some(View::Reading(reading)) => reading.pane,
                 Some(View::Flow(_)) => (Area::Approval, "reading"),
-                None => (Area::Tab(self.tab), ""),
+                None => (Area::Tab(self.tab), self.tab_pane()),
             }
         };
         // What lies over a tab comes in with the first task that shows it.
@@ -853,5 +883,7 @@ mod answers;
 mod needs;
 #[cfg(test)]
 mod queue;
+#[cfg(test)]
+mod runs;
 #[cfg(test)]
 mod tests;

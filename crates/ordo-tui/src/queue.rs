@@ -165,7 +165,7 @@ impl Tabbed for QueueTab {
                 "{id} was taken; the runs cannot be read: {}",
                 field(why)
             )),
-            (_, Ok(Some(run))) => Act::Say(format!("{id} was taken; its run is {run}")),
+            (_, Ok(Some(run))) => Act::Run(run.clone()),
             _ => Act::Say(format!(
                 "{id} was taken by an operator client that died before creating its run; \
                  it is never queued again: submit it again"
@@ -204,7 +204,7 @@ impl Tabbed for QueueTab {
 }
 
 /// Its kind and title, as far as they can be read.
-fn heading(e: &QueueEntry) -> (&'static str, String) {
+pub(crate) fn heading(e: &QueueEntry) -> (&'static str, String) {
     let bytes = match &e.file {
         Ok(bytes) => bytes,
         Err(why) => return ("?", format!("cannot be read: {why}")),

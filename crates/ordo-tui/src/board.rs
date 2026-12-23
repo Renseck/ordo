@@ -1,5 +1,6 @@
 //! A tab that is a list above what its selected entry is about, and what its keys ask for.
 
+use clap::ArgMatches;
 use ordo_exec::visible::field;
 use ordo_operator::supervisor::{FlowKind, FlowView};
 use ratatui::Frame;
@@ -29,17 +30,81 @@ pub(crate) enum Act {
     Watch(u64, bool),
     /// Go to this run.
     Run(String),
-    /// Show this run's record.
-    Record(String),
+    /// Go to this entry of the queue.
+    Entry(String),
+    /// Ask whether to cancel this flow's run.
+    Cancel(u64),
+    /// Show this run's record; as the agent sees it, or all of it.
+    Record(String, bool),
+    /// Let the human type a line.
+    Ask(LineFor),
     /// Say this.
     Say(String),
     /// Show this text under this title.
     Read(String, String),
 }
 
+/// What a line of the console's own is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineFor {
+    /// The filter of the tab's list.
+    Filter,
+    /// The state of the runs that are listed.
+    State,
+    /// How many runs are listed.
+    Limit,
+    /// How many lines of an output are shown.
+    Tail,
+}
+
+impl LineFor {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            LineFor::Filter => "filter",
+            LineFor::State => "state (all, or a run state)",
+            LineFor::Limit => "how many runs",
+            LineFor::Tail => "how many lines (all, or a number)",
+        }
+    }
+}
+
 /// A tab of this form.
 pub(crate) trait Tabbed {
     fn board(&mut self) -> &mut Board;
+
+    /// The pane that has the focus, as `keys.rs` names it.
+    fn pane(&self) -> &'static str {
+        ""
+    }
+
+    /// Gives this pane the focus.
+    fn show_pane(&mut self, _name: &str) {}
+
+    fn go(&mut self, to: Move) {
+        self.board().go(to);
+    }
+
+    fn next_pane(&mut self, _back: bool) {
+        self.board().next_pane();
+    }
+
+    /// Cancels the selected run, when it is one that can be.
+    fn cancel(&self) -> Option<Act> {
+        None
+    }
+
+    /// What was typed in a line of the console's own, or why it cannot be.
+    fn typed(&mut self, what: LineFor, text: &str) -> Result<(), String> {
+        if what == LineFor::Filter {
+            self.board().filter(text);
+        }
+        Ok(())
+    }
+
+    /// The options of a typed command, or why they cannot be.
+    fn given(&mut self, _args: &ArgMatches) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Enter on the selected entry.
     fn enter(&self) -> Option<Act>;

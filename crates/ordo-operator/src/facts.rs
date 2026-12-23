@@ -154,12 +154,7 @@ pub fn runs(store: &ProjectStore, want: Option<&str>, limit: usize) -> Result<Ru
         if want.is_some_and(|w| w != state_name(s.state)) {
             continue;
         }
-        out.runs.push(RunRow {
-            run,
-            state: s.state,
-            title: s.title,
-            released: s.released,
-        });
+        out.runs.push(summary(run, s, None).row());
         if out.runs.len() >= limit {
             break;
         }
@@ -174,6 +169,8 @@ pub struct RunSummary {
     pub run: String,
     /// Its title.
     pub title: String,
+    /// The submission it was taken from.
+    pub submission: Option<String>,
     /// Its state.
     pub state: RunState,
     /// Why it ended, when it did.
@@ -194,6 +191,18 @@ pub struct RunSummary {
     pub blocked: Option<String>,
     /// Its record's time and length when it was read: an ended run changes only by a release.
     stamp: Option<(SystemTime, u64)>,
+}
+
+impl RunSummary {
+    /// Its row in `ordo runs`.
+    pub fn row(&self) -> RunRow {
+        RunRow {
+            run: self.run.clone(),
+            state: self.state,
+            title: self.title.clone(),
+            released: self.released,
+        }
+    }
 }
 
 /// Every run, newest first.
@@ -231,7 +240,8 @@ pub fn run_list(store: &ProjectStore, known: &RunList) -> RunList {
     out
 }
 
-fn stamp(store: &ProjectStore, run: &str) -> Option<(SystemTime, u64)> {
+/// The time and the length of a run's record; `None` before it is written.
+pub(crate) fn stamp(store: &ProjectStore, run: &str) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(store.run_dir(run).join("record.json")).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -243,6 +253,7 @@ fn summary(run: String, s: Seen, stamp: Option<(SystemTime, u64)>) -> RunSummary
         withheld: s.withheld(),
         run,
         title: s.title,
+        submission: s.submission,
         state: s.state,
         reason: s.reason,
         ended: s.ended,

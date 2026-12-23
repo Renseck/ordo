@@ -26,6 +26,14 @@ pub(crate) fn cut(text: &str, columns: usize, mark: &str) -> String {
     out
 }
 
+/// How many rows [`rows`] makes of it.
+pub(crate) fn count(line: &str, columns: usize) -> usize {
+    if line.is_ascii() {
+        return line.len().div_ceil(columns.max(1)).max(1);
+    }
+    rows(line, columns).len()
+}
+
 /// One line of text as rows of at most `columns`; at least one row. Nothing is left out.
 pub(crate) fn rows(line: &str, columns: usize) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -57,5 +65,8 @@ mod tests {
         assert_eq!(rows("a漢字b", 3), ["a漢", "字b"]);
         assert_eq!(rows("", 3), [""]);
         assert_eq!(rows("abcdef", 4).concat(), "abcdef");
+        for line in ["", "abcd", "abcde", "abcdefgh", "a漢字b", "漢字漢字"] {
+            assert_eq!(count(line, 4), rows(line, 4).len(), "{line}");
+        }
     }
 }

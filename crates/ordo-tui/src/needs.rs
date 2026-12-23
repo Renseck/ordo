@@ -151,7 +151,7 @@ impl Tabbed for NeedsTab {
                 flow: Some(flow), ..
             } => Act::Watch(flow, false),
             What::Blocked { .. } | What::Unrepaired => Act::Run(i.name.clone()),
-            What::Unreleased => Act::Record(i.name.clone()),
+            What::Unreleased => Act::Record(i.name.clone(), false),
             What::Offer | What::Refused | What::Unread => return self.answer(),
         })
     }
