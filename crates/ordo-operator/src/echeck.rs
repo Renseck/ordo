@@ -6,6 +6,8 @@
 use crate::out::say;
 use ordo_exec::visible::field;
 use std::collections::BTreeMap;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::fixed::{self, Fixed, FixedEnd};
@@ -70,16 +72,112 @@ impl CheckResult {
     }
 }
 
-/// The results of one operator-client session, keyed by executor snapshot sha256 (D87).
+/// What a check's result depends on (D133).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    snapshot_sha256: String,
+    /// From the working tree no check runs (D33).
+    from_ref: bool,
+    /// The redaction rules, as JSON: the output was redacted with them.
+    rules: String,
+}
+
+impl Key {
+    fn new(project: &Project, snapshot_sha256: &str) -> Key {
+        Key {
+            snapshot_sha256: snapshot_sha256.to_owned(),
+            from_ref: matches!(project.source, Source::Ref { .. }),
+            rules: json!(project.config.policy.redact).to_string(),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Entry {
+    /// A thread runs this check now.
+    Running,
+    Done(CheckResult),
+}
+
+/// The results of one operator-client session (D87, D133), shared by its runs. The table is
+/// never locked while a check runs; a second run that needs the same check waits for the first
+/// one's result instead of running it next to it, where the executor's own locks would fail it.
 #[derive(Debug, Default)]
 pub struct Checks {
-    results: BTreeMap<String, CheckResult>,
+    results: Mutex<BTreeMap<Key, Entry>>,
+    changed: Condvar,
+}
+
+/// The right to run one check. Dropped without a result (a check that panicked, or a result that
+/// is not kept), it lets the next one run it.
+struct Claim<'a> {
+    checks: &'a Checks,
+    key: Key,
+    result: Option<CheckResult>,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut results = self.checks.results();
+        match self.result.take() {
+            Some(r) => results.insert(self.key.clone(), Entry::Done(r)),
+            None => results.remove(&self.key),
+        };
+        self.checks.changed.notify_all();
+    }
+}
+
+/// What a run that needs a check's result gets.
+enum Turn<'a> {
+    /// The kept one.
+    Kept(CheckResult),
+    /// The right to run the check.
+    Mine(Claim<'a>),
 }
 
 impl Checks {
+    fn results(&self) -> MutexGuard<'_, BTreeMap<Key, Entry>> {
+        // Every change is one insert or remove.
+        self.results.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The kept result for `key`, or the right to run the check, waiting for a run under way.
+    fn claim(&self, key: &Key) -> Turn<'_> {
+        let mut results = self.results();
+        loop {
+            match results.get(key) {
+                Some(Entry::Done(r)) => return Turn::Kept(r.clone()),
+                Some(Entry::Running) => {
+                    results = self
+                        .changed
+                        .wait(results)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                None => break,
+            }
+        }
+        results.insert(key.clone(), Entry::Running);
+        Turn::Mine(Claim {
+            checks: self,
+            key: key.clone(),
+            result: None,
+        })
+    }
+
+    /// The kept result for `key`, or what `run` gives; `run` also says whether to keep it.
+    fn result_of(&self, key: &Key, run: impl FnOnce() -> (CheckResult, bool)) -> CheckResult {
+        let mut claim = match self.claim(key) {
+            Turn::Kept(r) => return r,
+            Turn::Mine(claim) => claim,
+        };
+        let (result, keep) = run();
+        claim.result = keep.then(|| result.clone());
+        result
+    }
+
     /// Runs the check of every executor of the project with one (operator-client start), and
     /// prints each result.
-    pub fn at_start(&mut self, project: &Project, store: &ProjectStore, human: &mut dyn Sink) {
+    pub fn at_start(&self, project: &Project, store: &ProjectStore, human: &mut dyn Sink) {
         for (name, e) in &project.config.executors {
             if e.check.is_none() {
                 continue;
@@ -96,47 +194,55 @@ impl Checks {
     /// The result for an executor snapshot: the one this session has, or the check runs now
     /// (the definitions moved since the client started, D87).
     pub fn result(
-        &mut self,
+        &self,
         project: &Project,
         store: &ProjectStore,
         executor: &Executor,
         snapshot_sha256: &str,
     ) -> CheckResult {
-        if let Some(r) = self.results.get(snapshot_sha256) {
-            return r.clone();
-        }
-        let r = run(project, store, executor);
-        self.results.insert(snapshot_sha256.to_owned(), r.clone());
-        r
+        let key = Key::new(project, snapshot_sha256);
+        self.result_of(&key, || run(project, store, executor))
     }
 }
 
 /// Runs one executor's check: only from definitions that passed the policy (D33), trying the
-/// executor's locks without waiting (D87).
-fn run(project: &Project, store: &ProjectStore, e: &Executor) -> CheckResult {
+/// executor's locks without waiting (D87). The result, and whether it is kept: one that failed on
+/// a busy lock says nothing about the executor (D133).
+fn run(project: &Project, store: &ProjectStore, e: &Executor) -> (CheckResult, bool) {
     let (Some(check), Some(timeout)) = (&e.check, &e.check_timeout) else {
-        return CheckResult::default();
+        return (CheckResult::default(), true);
     };
     if matches!(project.source, Source::Worktree) {
-        return CheckResult {
+        let result = CheckResult {
             detail: Some("definitions from the working tree: no check runs (D33)".into()),
             ..CheckResult::default()
         };
+        return (result, true);
     }
-    let failed = |detail: String| CheckResult {
+    let timeout = match ordo_config::check::parse_duration(timeout) {
+        Ok(t) => t,
+        Err(why) => return (failed(why), true),
+    };
+    let held = match acquire_all(store.dir(), &e.locks) {
+        Ok(h) => h,
+        Err(LockError::Busy(name)) => return (failed(format!("lock {name} is busy")), false),
+        Err(other) => return (failed(other.to_string()), true),
+    };
+    let result = run_locked(project, e, check, timeout);
+    drop(held);
+    (result, true)
+}
+
+fn failed(detail: String) -> CheckResult {
+    CheckResult {
         state: CheckState::Failed,
         detail: Some(detail),
         ..CheckResult::default()
-    };
-    let timeout = match ordo_config::check::parse_duration(timeout) {
-        Ok(t) => t,
-        Err(why) => return failed(why),
-    };
-    let _held = match acquire_all(store.dir(), &e.locks) {
-        Ok(h) => h,
-        Err(LockError::Busy(name)) => return failed(format!("lock {name} is busy")),
-        Err(other) => return failed(other.to_string()),
-    };
+    }
+}
+
+/// Runs the check's argv, with the executor's locks held.
+fn run_locked(project: &Project, e: &Executor, check: &[String], timeout: Duration) -> CheckResult {
     let argv = fixed::argv(e.argv_prefix.as_deref(), e.workdir.as_deref(), check);
     let Some((first, rest)) = argv.split_first() else {
         return failed("check is empty".into());
@@ -184,4 +290,95 @@ fn redacted(rules: &mut Rules, stdout: &[u8], stderr: &[u8]) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn key(snapshot: &str, from_ref: bool, rules: &str) -> Key {
+        Key {
+            snapshot_sha256: snapshot.into(),
+            from_ref,
+            rules: rules.into(),
+        }
+    }
+
+    fn passed() -> CheckResult {
+        CheckResult {
+            state: CheckState::Passed,
+            ..CheckResult::default()
+        }
+    }
+
+    #[test]
+    fn a_result_is_kept_per_snapshot_source_and_rules_d133() {
+        let checks = Checks::default();
+        let ran = AtomicUsize::new(0);
+        let ask = |k: &Key| {
+            checks.result_of(k, || {
+                ran.fetch_add(1, Ordering::SeqCst);
+                (passed(), true)
+            })
+        };
+        let keys = [
+            key("a", true, "[]"),
+            key("b", true, "[]"),
+            key("a", false, "[]"),
+            key("a", true, "[1]"),
+        ];
+        for k in keys.iter().chain(&keys) {
+            assert_eq!(ask(k), passed());
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), keys.len());
+    }
+
+    #[test]
+    fn a_result_that_is_not_kept_is_asked_for_again_d133() {
+        let checks = Checks::default();
+        let k = key("a", true, "[]");
+        let busy = failed("lock x is busy".into());
+        assert_eq!(checks.result_of(&k, || (busy.clone(), false)), busy);
+        assert_eq!(checks.result_of(&k, || (passed(), true)), passed());
+        assert_eq!(checks.result_of(&k, || panic!("kept")), passed());
+    }
+
+    #[test]
+    fn a_check_blocks_only_who_needs_its_result() {
+        let checks = Checks::default();
+        let (slow, other) = (key("a", true, "[]"), key("b", true, "[]"));
+        let (inside, ran) = (Barrier::new(2), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                checks.result_of(&slow, || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    inside.wait();
+                    // Another check runs to its end meanwhile: a lock held here would hang it.
+                    inside.wait();
+                    (passed(), true)
+                })
+            });
+            inside.wait();
+            assert_eq!(checks.result_of(&other, || (passed(), true)), passed());
+            let second = s.spawn(|| checks.result_of(&slow, || panic!("a second run")));
+            inside.wait();
+            for t in [first, second] {
+                assert_eq!(t.join().ok(), Some(passed()));
+            }
+        });
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_check_that_panics_lets_the_next_one_run() {
+        let checks = Checks::default();
+        let k = key("a", true, "[]");
+        std::thread::scope(|s| {
+            let died = s.spawn(|| checks.result_of(&k, || panic!("on purpose")));
+            assert!(died.join().is_err());
+        });
+        assert_eq!(checks.result_of(&k, || (passed(), true)), passed());
+    }
 }

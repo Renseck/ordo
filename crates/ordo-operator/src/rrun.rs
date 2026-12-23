@@ -7,6 +7,7 @@ use crate::admission::Admission;
 use crate::human::{Human, approve_run};
 use crate::out::{note, say};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ordo_exec::template::{Slot, Template};
@@ -78,25 +79,37 @@ fn offerable(events: &[Event]) -> bool {
 /// What became of a candidate.
 pub enum Offer {
     /// Its recovery run, to show and approve.
-    Ready(Box<PPrepared>),
+    Ready(Box<Ready>),
     /// Every finally step already ran: nothing to offer.
     Nothing,
     /// It cannot be offered; the line says why.
     Refused(String),
 }
 
+/// A prepared recovery run and the definitions it was prepared with (D129).
+pub struct Ready {
+    pub(crate) project: Arc<Project>,
+    /// The recovery run.
+    pub prepared: PPrepared,
+}
+
 /// Builds the recovery run of `of`.
 pub(crate) fn prepare_offer(
-    project: &Project,
+    project: Arc<Project>,
     store: &ProjectStore,
     of: &Candidate,
-    checks: &mut Checks,
+    checks: &Checks,
 ) -> Offer {
-    match prepare(project, store, &of.run, &of.events, checks) {
-        Ok(Some(p)) => Offer::Ready(Box::new(p)),
+    match prepare(&project, store, &of.run, &of.events, checks) {
+        Ok(Some(prepared)) => Offer::Ready(Box::new(Ready { project, prepared })),
         Ok(None) => Offer::Nothing,
-        Err(why) => Offer::Refused(format!("{}: no recovery offered: {why}", of.run)),
+        Err(why) => refused(&of.run, &why),
     }
+}
+
+/// The offer of `run` that cannot be made.
+pub(crate) fn refused(run: &str, why: &str) -> Offer {
+    Offer::Refused(format!("{run}: no recovery offered: {why}"))
 }
 
 /// The step ids of the interrupted run's `step-ended` events, with their outcome, and its
@@ -143,7 +156,7 @@ pub fn prepare(
     store: &ProjectStore,
     run: &str,
     events: &[Event],
-    checks: &mut Checks,
+    checks: &Checks,
 ) -> Result<Option<PPrepared>, String> {
     let doc = crate::recovery::stored_document(store, run, events)?;
     let approved_sha256 = events
@@ -397,7 +410,7 @@ fn step_id_at(doc: &Value, n: u64) -> Option<String> {
 /// Offers every interrupted run's recovery once (spec 11.6): shown, then approved by short hash
 /// and run, or declined (the run ends `rejected`, `declined`). Either way the interrupted run's
 /// journal names the recovery run and it is not offered again.
-pub(crate) fn offer_all(session: &mut Session, human: &mut dyn Human) {
+pub(crate) fn offer_all(session: &Session, human: &mut dyn Human) {
     let candidates = session.candidates();
     for line in &candidates.errors {
         note!(human, "ordo: {line}");
@@ -415,7 +428,7 @@ pub(crate) fn offer_all(session: &mut Session, human: &mut dyn Human) {
         // after its approval is stored, or on a decline. A client that dies during the offer
         // leaves the run to be offered again.
         if let Err(f) = session.answer_offer(&p, human) {
-            note!(human, "ordo: recovery {}: {}", p.run_id, f.message);
+            note!(human, "ordo: recovery {}: {}", p.prepared.run_id, f.message);
         }
     }
 }
