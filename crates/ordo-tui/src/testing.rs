@@ -159,6 +159,8 @@ impl Operated {
 pub(crate) fn setup() -> Setup {
     let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
     let root = Command::new("ordo")
+        .version("1.2.3")
+        .subcommand(Command::new("doctor").arg(flag("json")))
         .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))
         .subcommand(Command::new("executors").arg(flag("json")))

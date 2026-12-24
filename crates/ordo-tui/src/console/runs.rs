@@ -211,7 +211,8 @@ fn the_runs_at_their_design_size() {
     let run = running(&mut o);
     o.until_all(&["► running", "live"]);
     stop(&o);
-    let seen = o.until_all(&["exits 0 now", &format!("({run}): exit 0")]);
+    // The list and what the agent sees are read one after the other.
+    let seen = o.until_all(&["✓ succeeded", "exits 0 now", &format!("({run}): exit 0")]);
     let below: Vec<_> = seen.lines().skip(1).collect();
     insta::assert_snapshot!(
         "runs_140x40",

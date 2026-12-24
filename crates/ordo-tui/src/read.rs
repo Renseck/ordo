@@ -7,11 +7,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ordo_model::ProjectConfig;
-use ordo_model::facts::{ExecutorReadiness, Executors, Obligations, Pipelines, Status, Unreadable};
+use ordo_model::facts::{
+    Doctor, ExecutorReadiness, Executors, Obligations, Pipelines, Status, Unreadable,
+};
 use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
 use ordo_operator::ctx::{Source, load_project};
-use ordo_operator::facts::{self, QueueEntry, Reminders, RunList, WindowFacts};
+use ordo_operator::facts::{self, Integrity, QueueEntry, Reminders, RunList, WindowFacts};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
@@ -19,7 +21,9 @@ use ordo_operator::{Exit, Fail};
 
 /// How long a reading may be old before the next one starts.
 const EVERY: Duration = Duration::from_millis(500);
-/// The same of the definitions, which can take several calls of git.
+/// How long the output of released runs is hashed in one reading, before the next run.
+const HASHING: Duration = Duration::from_millis(200);
+/// The same of the definitions and of what doctor says, which can take several calls of git.
 const DEFINITIONS_EVERY: Duration = Duration::from_secs(5);
 
 /// What the human looks at, and has to be read for it.
@@ -35,6 +39,24 @@ pub struct Watching {
     pub obligations: bool,
     /// What the console itself knows of the project: its checks and locks.
     pub in_use: bool,
+    /// What `ordo doctor` says, and the hashes of the released output.
+    pub health: bool,
+}
+
+/// What `ordo doctor` said at one moment.
+#[derive(Debug)]
+pub struct Diagnosis {
+    at: Instant,
+    /// It, or why there is none.
+    pub read: Result<Doctor, Fail>,
+}
+
+impl Diagnosis {
+    fn now(supervisor: &Supervisor) -> Diagnosis {
+        let read = facts::diagnose(supervisor.session());
+        let at = Instant::now();
+        Diagnosis { at, read }
+    }
 }
 
 /// What this console knows of the project it runs.
@@ -123,6 +145,10 @@ pub struct Snapshot {
     pub reminders: Option<Reminders>,
     /// The console's checks and locks, while the tab that tells of them is open.
     pub in_use: Option<InUse>,
+    /// What doctor says, while 7 Health is open.
+    pub diagnosis: Option<Arc<Diagnosis>>,
+    /// The hashes of the released output, while it is open.
+    pub integrity: Option<Integrity>,
 }
 
 impl Default for Snapshot {
@@ -136,6 +162,8 @@ impl Default for Snapshot {
             defined: None,
             reminders: None,
             in_use: None,
+            diagnosis: None,
+            integrity: None,
         }
     }
 }
@@ -160,11 +188,27 @@ impl Snapshot {
                 locks: supervisor.locks(),
             }
         };
+        let diagnosis = || {
+            let known = before.diagnosis.as_ref();
+            let kept = known.filter(|d| d.at.elapsed() < DEFINITIONS_EVERY);
+            let now = || Arc::new(Diagnosis::now(supervisor));
+            kept.cloned().unwrap_or_else(now)
+        };
+        let status = Some(facts::overview(supervisor.session()));
+        let queue = facts::queue(store, known);
+        // Last, right before what is watched of one of them: they are shown side by side.
+        let runs = facts::run_list(store, &before.runs);
+        let integrity = || {
+            let known = before.integrity.clone().unwrap_or_default();
+            facts::integrity(store, &runs, &known, HASHING)
+        };
         Snapshot {
+            diagnosis: watching.health.then(diagnosis),
+            integrity: watching.health.then(integrity),
             in_use: watching.in_use.then(in_use),
-            status: Some(facts::overview(supervisor.session())),
-            queue: facts::queue(store, known),
-            runs: facts::run_list(store, &before.runs),
+            status,
+            queue,
+            runs,
             watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
             record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
             defined,

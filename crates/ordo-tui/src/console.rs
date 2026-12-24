@@ -19,6 +19,7 @@ use crate::area::Area;
 use crate::board::{Act, LineFor, Tabbed, outcome};
 use crate::flow::{self, FlowPane};
 use crate::frame::{Chrome, Header, Tab};
+use crate::health::HealthTab;
 use crate::input::Input;
 use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
@@ -129,6 +130,7 @@ pub struct Console {
     pipelines: PipelinesTab,
     obligations: ObligationsTab,
     project: ProjectTab,
+    health: HealthTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -164,6 +166,7 @@ impl Console {
             pipelines: PipelinesTab::default(),
             obligations: ObligationsTab::default(),
             project: ProjectTab::default(),
+            health: HealthTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -191,7 +194,8 @@ impl Console {
         Watching {
             output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
-            definitions: open(Tab::Pipelines) || open(Tab::Project),
+            definitions: open(Tab::Pipelines) || open(Tab::Project) || open(Tab::Health),
+            health: open(Tab::Health),
             in_use: open(Tab::Project),
             obligations: open(Tab::Obligations),
         }
@@ -254,6 +258,8 @@ impl Console {
         }
         let (defined, in_use) = (self.seen.defined.as_ref(), self.seen.in_use.as_ref());
         self.project.update(defined, in_use, &self.seen.runs);
+        let version = self.setup.root.render_version();
+        self.health.update(&self.supervisor, &self.seen, &version);
         let reminders = self.seen.reminders.as_ref();
         self.obligations.update(reminders, &self.seen.runs);
         if let Some(id) = self.obligations.missing() {
@@ -692,6 +698,7 @@ impl Console {
             Tab::Pipelines => Some(&mut self.pipelines),
             Tab::Obligations => Some(&mut self.obligations),
             Tab::Project => Some(&mut self.project),
+            Tab::Health => Some(&mut self.health),
             _ => None,
         }
     }
@@ -768,6 +775,14 @@ impl Console {
             Act::Checks => {
                 let flow = self.supervisor.check_again();
                 self.launched(&FlowKind::Check, flow);
+            }
+            Act::Leftovers => {
+                let flow = self.supervisor.retry_leftovers();
+                self.launched(&FlowKind::Leftovers, flow);
+            }
+            Act::Prune => {
+                let flow = self.supervisor.prune();
+                self.launched(&FlowKind::Prune, flow);
             }
             Act::Look => match self.supervisor.look_again() {
                 Ok(()) => self.say("the interrupted runs are looked for again"),
@@ -1054,6 +1069,8 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
 
 #[cfg(test)]
 mod answers;
+#[cfg(test)]
+mod health;
 #[cfg(test)]
 mod needs;
 #[cfg(test)]

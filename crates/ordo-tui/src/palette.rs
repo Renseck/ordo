@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(enter("log r-1 --step 2"), "to log <id>");
         assert_eq!(enter("approve"), "to approve");
         assert_eq!(enter("approve s-1"), "to approve <sub-id>");
-        assert!(enter("prune").contains("7 Health is not built yet; use ordo prune"));
+        assert_eq!(enter("prune"), "to prune");
         assert!(enter("log r-1 --nope").contains("unexpected argument '--nope'"));
         assert!(enter("log --step 2").contains("required arguments"));
         assert!(enter("prune --help").contains("Offers old runs"));

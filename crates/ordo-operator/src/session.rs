@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ordo_store::ProjectStore;
 use ordo_store::locks::ConsoleLock;
+use ordo_store::statedir::Facts;
 
 use crate::admission::Admission;
-use crate::ctx::{self, Project};
+use crate::ctx::{self, Project, State};
 use crate::driver::internal;
 use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
@@ -26,6 +27,8 @@ pub struct Session {
     /// Why they could not be read again the last time.
     stale: Mutex<Option<String>>,
     pub(crate) store: ProjectStore,
+    /// What a test has instead of the environment.
+    pub(crate) told: Option<Facts>,
     _console: ConsoleLock,
     /// Whether this process is in its own job (D27): without it tty steps are refused when
     /// taken; pipe steps are safe through the suspended spawn.
@@ -54,15 +57,16 @@ impl Session {
                 "locks do not cross WSL and Windows (D15): run the operator client where the state dir is local",
             ));
         }
-        Session::start(project, state.store, on_failure)
+        Session::start(project, state, on_failure)
     }
 
     /// As [`Session::open`], for a project and a state dir found already.
     pub(crate) fn start(
         project: Project,
-        store: ProjectStore,
+        state: State,
         on_failure: OnFailure,
     ) -> Result<Session, Fail> {
+        let store = state.store;
         let console = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))?;
         let Some(console) = console else {
             return Err(Fail::new(
@@ -76,6 +80,7 @@ impl Session {
             current: Mutex::new(Arc::new(project)),
             stale: Mutex::default(),
             store,
+            told: None,
             _console: console,
             outer,
             table: Admission::default(),
@@ -84,6 +89,16 @@ impl Session {
             unrepaired: Mutex::default(),
             flows: AtomicBool::new(false),
         })
+    }
+
+    /// Whether this process is in a job of its own (D27), or why not.
+    pub fn outer_job(&self) -> Result<(), &str> {
+        self.outer.as_ref().copied().map_err(String::as_str)
+    }
+
+    /// What the state dir is resolved from now (spec 4.1).
+    pub(crate) fn facts(&self) -> Result<Facts, Fail> {
+        self.told.clone().map_or_else(ctx::facts, Ok)
     }
 
     /// The project's store.

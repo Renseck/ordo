@@ -8,6 +8,7 @@ pub mod area;
 mod board;
 pub mod console;
 pub mod frame;
+mod health;
 pub mod input;
 mod items;
 pub mod keys;

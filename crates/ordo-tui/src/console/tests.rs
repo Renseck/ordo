@@ -100,10 +100,7 @@ fn the_keys_of_the_frame_work_and_a_part_to_come_names_its_commands_d126() {
     assert!(o.see().contains("ordo validate <file>"));
     o.typed(":pru");
     assert!(o.see().contains(":prune"));
-    o.key(KeyCode::Enter);
-    o.key(KeyCode::Enter);
-    let seen = o.see();
-    assert!(seen.contains("7 Health is not built yet; use ordo prune"));
+    o.key(KeyCode::Esc);
     o.typed(":q5");
     assert!(o.see().contains(":q5"), "keys are letters there");
     o.key(KeyCode::Esc);

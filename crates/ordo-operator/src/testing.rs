@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use ordo_exec::stream::Stream;
 use ordo_store::ProjectStore;
 use ordo_store::locks::acquire_all;
+use ordo_store::statedir::Facts;
 
+use crate::ctx::State;
 use crate::failure::OnFailure;
 use crate::human::{Answer, Human, Interrupt, Kind, Line, Question, Sink};
 use crate::session::Session;
@@ -147,24 +149,38 @@ impl Fixture {
 
     /// The store of [`Fixture::session`].
     pub fn store(&self) -> ProjectStore {
-        ProjectStore::new(self.root.join("state"))
+        self.state("state").store
     }
 
     /// A session of a client that lives on after a failure.
     pub fn session(&self) -> Session {
-        self.session_in(self.store())
+        self.session_on("state")
     }
 
     /// Another one, with a state dir of its own.
     pub fn session_on(&self, state: &str) -> Session {
-        self.session_in(ProjectStore::new(self.root.join(state)))
-    }
-
-    fn session_in(&self, store: ProjectStore) -> Session {
         let project = crate::ctx::load_project(Some(&self.root.join("repo")))
             .unwrap_or_else(|f| panic!("{}", f.message));
-        Session::start(project, store, OnFailure::Repair)
-            .unwrap_or_else(|f| panic!("{}", f.message))
+        let state = self.state(state);
+        let facts = state.facts.clone();
+        let started = Session::start(project, state, OnFailure::Repair);
+        let mut session = started.unwrap_or_else(|f| panic!("{}", f.message));
+        session.told = Some(facts);
+        session
+    }
+
+    /// The state dir `name` of this fixture. The environment and the user's own are not looked at.
+    fn state(&self, name: &str) -> State {
+        let facts = Facts {
+            override_dir: Some(self.root.join(name)),
+            ..Facts::default()
+        };
+        let resolved = ordo_store::statedir::resolve(&facts).unwrap_or_else(|e| panic!("{e}"));
+        State {
+            store: ProjectStore::new(resolved.project_dir("example")),
+            resolved,
+            facts,
+        }
     }
 
     /// A run whose client died in its only step, before crash recovery: its finally step did not

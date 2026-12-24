@@ -22,6 +22,10 @@ pub(crate) enum Act {
     Offer(String),
     /// Ask whether to run the executor checks again.
     Checks,
+    /// Ask whether to try again to delete the sensitive files that are left.
+    Leftovers,
+    /// List the runs past the retention, and ask whether to delete them.
+    Prune,
     /// Look for the interrupted runs again.
     Look,
     /// Ask whether to release this run's record.
