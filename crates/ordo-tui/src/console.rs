@@ -25,6 +25,7 @@ use crate::list::Move;
 use crate::needs::NeedsTab;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
+use crate::pipelines::PipelinesTab;
 use crate::prompt::ends_line;
 use crate::queue::QueueTab;
 use crate::quiet::Quiet;
@@ -123,6 +124,7 @@ pub struct Console {
     needs: NeedsTab,
     queue: QueueTab,
     runs: RunsTab,
+    pipelines: PipelinesTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -155,6 +157,7 @@ impl Console {
             needs: NeedsTab::default(),
             queue: QueueTab::default(),
             runs: RunsTab::default(),
+            pipelines: PipelinesTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -175,12 +178,14 @@ impl Console {
             return Watching {
                 output: record.watch(),
                 record: Some(record.run.clone()),
+                ..Watching::default()
             };
         }
-        let open = self.start.is_none() && self.tab == Tab::Runs;
+        let open = |tab| self.start.is_none() && self.tab == tab;
         Watching {
-            output: open.then(|| self.runs.watch()).flatten(),
+            output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
+            definitions: open(Tab::Pipelines),
         }
     }
 
@@ -235,6 +240,10 @@ impl Console {
         };
         self.queue.update(entries, error, &self.flows, &project);
         self.runs.update(&self.seen, &self.flows, self.setup.theme);
+        self.pipelines.update(self.seen.defined.as_ref());
+        if let Some(id) = self.pipelines.missing() {
+            self.not_there(Tab::Pipelines, &id);
+        }
         let needs = &mut self.needs;
         needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
         if let Some(View::Record(record)) = self.views.last_mut() {
@@ -665,6 +674,7 @@ impl Console {
             Tab::NeedsYou => Some(&mut self.needs),
             Tab::Queue => Some(&mut self.queue),
             Tab::Runs => Some(&mut self.runs),
+            Tab::Pipelines => Some(&mut self.pipelines),
             _ => None,
         }
     }
@@ -722,6 +732,10 @@ impl Console {
                 let flow = self.supervisor.take(&sub);
                 self.launched(&FlowKind::Take(sub), flow);
             }
+            Act::Start(id) => {
+                let flow = self.supervisor.start(&id, &[]);
+                self.launched(&FlowKind::Start(id), flow);
+            }
             Act::Offer(run) => {
                 let flow = self.supervisor.open_offer(&run);
                 self.launched(&FlowKind::Offer(run), flow);
@@ -768,12 +782,15 @@ impl Console {
     /// Selects what `id` names in the open tab; whether it is there.
     fn select(&mut self, id: &str) -> bool {
         self.filter("");
-        let title = self.tab.title();
         let found = self.tab().is_none_or(|tab| tab.select(id));
         if !found {
-            self.say(&format!("{id} is not in {title} (exit 12)"));
+            self.not_there(self.tab, id);
         }
         found
+    }
+
+    fn not_there(&mut self, tab: Tab, id: &str) {
+        self.say(&format!("{id} is not in {} (exit 12)", tab.title()));
     }
 
     /// Shows a flow that was started, or says why it was not.
@@ -968,10 +985,10 @@ impl Console {
     }
 }
 
-/// What the arguments of a typed command name: a run, or an entry of the queue.
+/// What the arguments of a typed command name: a run, an entry of the queue, a pipeline.
 fn named(args: &ArgMatches) -> Option<String> {
-    let of = |name: &str| args.try_get_one::<String>(name).ok().flatten().cloned();
-    of("id").or_else(|| of("run"))
+    let of = |name: &&str| args.try_get_one::<String>(name).ok().flatten().cloned();
+    ["id", "run", "pipeline"].iter().find_map(of)
 }
 
 /// What refuses a close.
@@ -1013,6 +1030,8 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
 mod answers;
 #[cfg(test)]
 mod needs;
+#[cfg(test)]
+mod pipelines;
 #[cfg(test)]
 mod queue;
 #[cfg(test)]

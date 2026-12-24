@@ -33,8 +33,7 @@ pub enum Area {
 }
 
 /// What is not built yet, with the task that builds it and takes it off this list.
-pub const NOT_BUILT: [(Area, &str); 7] = [
-    (Area::Tab(Tab::Pipelines), "P2-T34"),
+pub const NOT_BUILT: [(Area, &str); 6] = [
     (Area::Tab(Tab::Obligations), "P2-T35"),
     (Area::Tab(Tab::Project), "P2-T36"),
     (Area::Tab(Tab::Health), "P2-T37"),
@@ -119,7 +118,6 @@ mod tests {
     #[test]
     fn the_not_built_list_is_exactly_what_p2c_builds_d126() {
         let tabs = [
-            (Tab::Pipelines, "P2-T34"),
             (Tab::Obligations, "P2-T35"),
             (Tab::Project, "P2-T36"),
             (Tab::Health, "P2-T37"),

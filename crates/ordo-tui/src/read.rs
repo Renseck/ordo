@@ -6,15 +6,21 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ordo_model::facts::{Obligations, Status, Unreadable};
+use ordo_model::ProjectConfig;
+use ordo_model::facts::{Executors, Obligations, Pipelines, Status, Unreadable};
+use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
+use ordo_operator::ctx::{Source, load_project};
 use ordo_operator::facts::{self, QueueEntry, RunList};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
+use ordo_operator::{Exit, Fail};
 
 /// How long a reading may be old before the next one starts.
 const EVERY: Duration = Duration::from_millis(500);
+/// The same of the definitions, which can take several calls of git.
+const DEFINITIONS_EVERY: Duration = Duration::from_secs(5);
 
 /// What the human looks at, and has to be read for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,6 +29,54 @@ pub struct Watching {
     pub output: Option<Watch>,
     /// The run whose record is open.
     pub record: Option<String>,
+    /// The definitions, for a tab that tells of them.
+    pub definitions: bool,
+}
+
+/// The definitions as their tree had them at one moment. They are only shown: what a take or a
+/// start runs is read again by the session (D129).
+#[derive(Debug)]
+pub struct Defined {
+    at: Instant,
+    /// They, or why they cannot be read.
+    pub read: Result<Definitions, Fail>,
+}
+
+/// What a definitions tree holds.
+#[derive(Debug)]
+pub struct Definitions {
+    /// The project config.
+    pub config: ProjectConfig,
+    /// Where it all came from.
+    pub source: Source,
+    /// `ordo executors`.
+    pub executors: Executors,
+    /// `ordo pipelines`.
+    pub pipelines: Result<Pipelines, Fail>,
+    /// The pipelines as written.
+    pub whole: Vec<Pipeline>,
+}
+
+impl Defined {
+    fn now(supervisor: &Supervisor) -> Defined {
+        let known = supervisor.session().project();
+        let read = load_project(Some(&known.root)).and_then(|p| {
+            if p.config.id != known.config.id {
+                let (now, before) = (&p.config.id, &known.config.id);
+                let why = format!("the project id changed from {before} to {now}");
+                return Err(Fail::new(Exit::State, why));
+            }
+            Ok(Definitions {
+                executors: facts::executors(&p),
+                pipelines: facts::pipelines(&p),
+                whole: p.defs.pipelines.into_values().map(|l| l.pipeline).collect(),
+                config: p.config,
+                source: p.source,
+            })
+        });
+        let at = Instant::now();
+        Defined { at, read }
+    }
 }
 
 /// One reading.
@@ -38,6 +92,8 @@ pub struct Snapshot {
     pub watched: Option<Arc<Watched>>,
     /// The record that is open.
     pub record: Option<Arc<RecordRead>>,
+    /// The definitions, while a tab tells of them.
+    pub defined: Option<Arc<Defined>>,
 }
 
 impl Default for Snapshot {
@@ -48,6 +104,7 @@ impl Default for Snapshot {
             runs: RunList::default(),
             watched: None,
             record: None,
+            defined: None,
         }
     }
 }
@@ -58,12 +115,18 @@ impl Snapshot {
     pub fn read(supervisor: &Supervisor, watching: &Watching, before: &Snapshot) -> Snapshot {
         let store = supervisor.session().store();
         let known = before.queue.as_deref().unwrap_or_default();
+        let fresh = |d: &&Arc<Defined>| d.at.elapsed() < DEFINITIONS_EVERY;
+        let defined = || {
+            let kept = before.defined.as_ref().filter(fresh).cloned();
+            kept.unwrap_or_else(|| Arc::new(Defined::now(supervisor)))
+        };
         Snapshot {
             status: Some(facts::overview(supervisor.session())),
             queue: facts::queue(store, known),
             runs: facts::run_list(store, &before.runs),
             watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
             record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
+            defined: watching.definitions.then(defined),
         }
     }
 

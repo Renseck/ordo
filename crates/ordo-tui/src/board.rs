@@ -16,6 +16,8 @@ use crate::theme::Theme;
 pub(crate) enum Act {
     /// Take this entry.
     Take(String),
+    /// Start this pipeline.
+    Start(String),
     /// Open this run's recovery offer, or try again to prepare it.
     Offer(String),
     /// Look for the interrupted runs again.
