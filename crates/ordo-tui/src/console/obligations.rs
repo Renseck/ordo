@@ -47,8 +47,8 @@ fn an_open_one_names_its_openers_and_a_note_dismisses_it() {
     for text in [
         "open 2 · warnings of runs 0 · dismissed 0",
         "◆ open",
-        "opened by     run r-2 step main at 2026-01-01T00:00:00Z",
-        "before that   run r-1 step main at 2026-01-01T00:00:00Z",
+        "opened by     run r-2 step main at 2026-01-01 00:00:00 UTC",
+        "before that   run r-1 step main at 2026-01-01 00:00:00 UTC",
         "◆ 2 obligations",
     ] {
         assert!(seen.contains(text), "{text}:\n{seen}");

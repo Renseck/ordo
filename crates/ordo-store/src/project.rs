@@ -355,6 +355,12 @@ impl ProjectStore {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("record.json: {e}")))
     }
 
+    /// The roots `project.json` has (spec 4.3).
+    pub fn roots(&self) -> io::Result<ProjectFile> {
+        let text = std::fs::read_to_string(self.dir.join("project.json"))?;
+        serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
     /// The collision check: accepts `root` when it is the first, already listed, or in
     /// `clones`; records it; otherwise refuses naming the known roots.
     pub fn check_root(

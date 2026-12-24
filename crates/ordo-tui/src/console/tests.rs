@@ -38,7 +38,7 @@ fn a_start_that_fails_ends_the_console_with_its_error() {
     let sub = o.f.queue(1, "true");
     assert!(o.s.take(&sub).is_ok());
     o.until("! 1 needs you");
-    let mut c = crate::console::Console::new(o.s.clone(), crate::testing::setup());
+    let mut c = crate::console::Console::new(o.s.clone(), crate::testing::setup(&o.f));
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while c.ended().is_none() && std::time::Instant::now() < end {
         c.update(Default::default());
@@ -83,21 +83,20 @@ fn a_close_is_refused_by_name_and_then_done_d135() {
 }
 
 #[test]
-fn the_keys_of_the_frame_work_and_a_part_to_come_names_its_commands_d126() {
+fn the_keys_of_the_frame_work_in_a_tab_and_not_where_text_is_typed() {
     let Some(mut o) = Operated::new("keys") else {
         return;
     };
     o.typed("9");
     let seen = o.see();
-    assert!(seen.contains("[9 Settings]") && seen.contains("ordo --project <dir>"));
-    assert!(!seen.contains("show the defaults"), "no key of its own yet");
+    assert!(seen.contains("[9 Settings]") && seen.contains("view defaults"));
     o.typed("?");
     let seen = o.see();
     assert!(seen.contains("in every pane where nothing is typed"));
     o.key(KeyCode::End);
     assert!(!o.see().contains("in every pane where nothing is typed"));
     o.key(KeyCode::Esc);
-    assert!(o.see().contains("ordo --project <dir>"));
+    assert!(o.see().contains("view defaults"));
     o.typed(":pru");
     assert!(o.see().contains(":prune"));
     o.key(KeyCode::Esc);

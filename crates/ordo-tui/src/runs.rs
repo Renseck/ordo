@@ -11,6 +11,7 @@ use ordo_operator::QueueState;
 use ordo_operator::facts::{QueueEntry, RunSummary, Stream};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::FlowView;
+use ordo_operator::view::{Clock, View};
 use ordo_operator::watched::{AgentSees, StepLine, Watch, Watched};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -23,25 +24,6 @@ use crate::record;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::{Mark, Token};
-
-/// The defaults of `console.toml` (spec 17.6).
-const LIMIT: usize = 50;
-const TAIL: usize = 200;
-
-/// Every state's name, for the filter.
-const STATES: [RunState; 11] = [
-    RunState::Queued,
-    RunState::AwaitingStart,
-    RunState::Blocked,
-    RunState::Running,
-    RunState::WaitingHuman,
-    RunState::Succeeded,
-    RunState::Failed,
-    RunState::Cancelled,
-    RunState::Interrupted,
-    RunState::Rejected,
-    RunState::Withdrawn,
-];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Focus {
@@ -68,11 +50,14 @@ pub(crate) struct RunsTab {
     flows: Vec<(String, Flow)>,
     /// How many runs the state filter lets through.
     fit: usize,
+    clock: Clock,
     /// What is read of the selected run.
     step: Option<u32>,
     stream: Stream,
     raw: bool,
     tail: Option<usize>,
+    /// Whether the first output that is shown stays at its end.
+    follow: bool,
     log: Text,
     /// What `log` is of: another run, step, stream or form begins at its own place.
     log_of: Option<(Watch, Option<u32>)>,
@@ -80,24 +65,50 @@ pub(crate) struct RunsTab {
     sees_of: Option<String>,
 }
 
-impl Default for RunsTab {
-    fn default() -> RunsTab {
+impl RunsTab {
+    pub(crate) fn new(view: &View) -> RunsTab {
         RunsTab {
             board: Board::default(),
             focus: Focus::List,
-            want: None,
-            limit: LIMIT,
+            want: view.runs_state,
+            limit: view.runs_limit,
             seen: Arc::default(),
             flows: Vec::new(),
             fit: 0,
+            clock: Clock::default(),
             step: None,
-            stream: Stream::Merged,
-            raw: false,
-            tail: Some(TAIL),
+            stream: record::opens(view),
+            raw: view.log_raw,
+            tail: Some(view.log_tail),
+            follow: view.log_follow,
             log: Text::default(),
             log_of: None,
             sees: Text::default(),
             sees_of: None,
+        }
+    }
+
+    /// Takes over what the human changed in the settings, and nothing else: the keys of the tab
+    /// may have changed the rest.
+    pub(crate) fn changed(&mut self, was: &View, now: &View) {
+        if was.runs_state != now.runs_state {
+            self.want = now.runs_state;
+        }
+        if was.runs_limit != now.runs_limit {
+            self.limit = now.runs_limit;
+        }
+        if was.log_stream != now.log_stream {
+            self.stream = record::opens(now);
+        }
+        if was.log_raw != now.log_raw {
+            self.raw = now.log_raw;
+        }
+        if was.log_tail != now.log_tail {
+            self.tail = Some(now.log_tail);
+        }
+        if was.log_follow != now.log_follow {
+            self.follow = now.log_follow;
+            self.log.follow(now.log_follow);
         }
     }
 }
@@ -135,7 +146,14 @@ fn made(id: &str) -> &str {
 }
 
 impl RunsTab {
-    pub(crate) fn update(&mut self, seen: &Arc<Snapshot>, flows: &[FlowView], theme: Theme) {
+    pub(crate) fn update(
+        &mut self,
+        seen: &Arc<Snapshot>,
+        flows: &[FlowView],
+        clock: &Clock,
+        theme: Theme,
+    ) {
+        self.clock = clock.clone();
         self.seen = Arc::clone(seen);
         let flow = |f: &FlowView| {
             let flow = Flow {
@@ -189,7 +207,8 @@ impl RunsTab {
             Phase::Repair => Some("is repaired".to_owned()),
             _ => None,
         });
-        let at = r.blocked.clone().or_else(|| r.next.clone()).or(step);
+        let blocked = r.blocked.as_ref().map(|b| self.clock.text(b));
+        let at = blocked.or_else(|| r.next.clone()).or(step);
         let at = at.or_else(|| r.reason.clone()).unwrap_or_default();
         let exit = r.exit.map(|e| e.code().to_string()).unwrap_or_default();
         let sees = match (r.release_mismatch, r.withheld, r.released) {
@@ -244,8 +263,10 @@ impl RunsTab {
 
     fn show_log(&mut self) {
         let Some(w) = self.watched() else {
-            self.log = Text::default();
-            self.log_of = None;
+            if self.log_of.take().is_some() {
+                self.follow = self.log.follows();
+                self.log = Text::default();
+            }
             return;
         };
         let of = Some((w.watch.clone(), w.step));
@@ -258,7 +279,10 @@ impl RunsTab {
         }
         text.push_str(&w.output);
         if self.log_of != of {
-            let follow = self.log_of.is_none() || self.log.follows();
+            let follow = match self.log_of {
+                Some(_) => self.log.follows(),
+                None => self.follow,
+            };
             self.log = Text::default();
             self.log.follow(follow);
             self.log_of = of;
@@ -364,7 +388,7 @@ impl Tabbed for RunsTab {
         let id = self.selected()?;
         Some(match id.starts_with("s-") {
             true => Act::Entry(id),
-            false => Act::Record(id, false),
+            false => Act::Record(id, None),
         })
     }
 
@@ -411,7 +435,7 @@ impl Tabbed for RunsTab {
             'l' => Some(Act::Ask(LineFor::Limit)),
             'A' => self.selected().map(|id| match id.starts_with("s-") {
                 true => Act::Entry(id),
-                false => Act::Record(id, true),
+                false => Act::Record(id, Some(true)),
             }),
             'f' => Some(match self.live()? {
                 Ok(f) if matches!(f.phase, Phase::Terminal { .. }) => Act::Terminal(f.id),
@@ -455,15 +479,15 @@ impl Tabbed for RunsTab {
             LineFor::Filter => self.board.filter(text),
             LineFor::State if all => self.want = None,
             LineFor::State => {
-                let state = STATES.into_iter().find(|s| s.as_str() == text);
-                let names = || STATES.map(RunState::as_str).join(", ");
+                let state = RunState::ALL.into_iter().find(|s| s.as_str() == text);
+                let names = || RunState::ALL.map(RunState::as_str).join(", ");
                 let state = state.ok_or_else(|| format!("{text:?}: all, {}", names()))?;
                 self.want = Some(state);
             }
             LineFor::Limit => self.limit = number()?,
             LineFor::Tail if all => self.tail = None,
             LineFor::Tail => self.tail = Some(number()?),
-            LineFor::Path => {}
+            LineFor::Path | LineFor::Number | LineFor::Project => {}
         }
         Ok(())
     }

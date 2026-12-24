@@ -37,6 +37,7 @@ use crate::out::say;
 use crate::requests::{Attended, cancel_question};
 use crate::rrun::{Offer, refused};
 use crate::session::Session;
+use crate::view::ViewFile;
 
 /// What a flow is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub enum FlowKind {
     Check,
     /// The deletion of leftover sensitive files once more (D112).
     Leftovers,
+    /// Writing `console.toml` (D108).
+    Save,
 }
 
 impl std::fmt::Display for FlowKind {
@@ -71,6 +74,7 @@ impl std::fmt::Display for FlowKind {
             FlowKind::Prune => write!(f, "prune"),
             FlowKind::Check => write!(f, "executor checks"),
             FlowKind::Leftovers => write!(f, "leftover deletion"),
+            FlowKind::Save => write!(f, "save console.toml"),
         }
     }
 }
@@ -434,6 +438,34 @@ impl Supervisor {
             for line in report.map_err(internal("the leftover files"))? {
                 say!(human, "{line}");
             }
+            Ok(Exit::Ok)
+        })
+    }
+
+    /// Writes the view defaults to `console.toml` once the human said so after the diff (D108).
+    /// The file as it is then goes into `saved`.
+    pub fn save_view(
+        &self,
+        file: ViewFile,
+        saved: Arc<Mutex<Option<ViewFile>>>,
+    ) -> Result<u64, Fail> {
+        self.launch(FlowKind::Save, move |_, _, human| {
+            let Some(path) = &file.path else {
+                let why = "the environment names no place for console.toml";
+                return Err(Fail::new(Exit::State, why));
+            };
+            let path = path.display();
+            say!(human, "{path}, as it would be (- goes, + comes):");
+            for line in file.diff().lines() {
+                say!(human, "{line}");
+            }
+            if !yes(human, &Subject::none(), &format!("write {path}? [y/N] ")) {
+                say!(human, "nothing was written");
+                return Ok(Exit::Ok);
+            }
+            let now = file.save()?;
+            *saved.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+            say!(human, "wrote {path}");
             Ok(Exit::Ok)
         })
     }
@@ -871,6 +903,7 @@ fn target_of(kind: &FlowKind, run: Option<&str>) -> String {
         FlowKind::Prune => "prune",
         FlowKind::Check => "the executor checks",
         FlowKind::Leftovers => "the leftover deletion",
+        FlowKind::Save => "the save of console.toml",
     };
     run.unwrap_or(name).to_owned()
 }
@@ -948,7 +981,11 @@ fn leave(s: &mut State, id: u64) {
     let line = match s.flows.get(&id).map(|f| &f.kind) {
         Some(FlowKind::Offer(_)) => Line::Left,
         Some(
-            FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check | FlowKind::Leftovers,
+            FlowKind::Release(_)
+            | FlowKind::Dismiss(_)
+            | FlowKind::Check
+            | FlowKind::Leftovers
+            | FlowKind::Save,
         ) => Line::Interrupt,
         _ => return,
     };
@@ -984,7 +1021,11 @@ fn cause(f: &Flow) -> Option<Cause> {
         FlowKind::Offer(_) if matches!(f.phase, Phase::Taken | Phase::Approval) => None,
         FlowKind::Offer(run) => Some(Cause::Run(f.run().unwrap_or_else(|| run.clone()))),
         // Once their question is answered they are a chore, which refuses by itself.
-        FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check | FlowKind::Leftovers => None,
+        FlowKind::Release(_)
+        | FlowKind::Dismiss(_)
+        | FlowKind::Check
+        | FlowKind::Leftovers
+        | FlowKind::Save => None,
         FlowKind::Prune => Some(Cause::Prune),
     }
 }

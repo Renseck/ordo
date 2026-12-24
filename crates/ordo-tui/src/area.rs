@@ -33,10 +33,7 @@ pub enum Area {
 }
 
 /// What is not built yet, with the task that builds it and takes it off this list.
-pub const NOT_BUILT: [(Area, &str); 2] = [
-    (Area::Tab(Tab::Settings), "P2-T39"),
-    (Area::ProjectSwitch, "P2-T40"),
-];
+pub const NOT_BUILT: [(Area, &str); 1] = [(Area::ProjectSwitch, "P2-T40")];
 
 impl Area {
     /// Every part that is not a tab.
@@ -113,9 +110,6 @@ mod tests {
 
     #[test]
     fn the_not_built_list_is_exactly_what_p2c_builds_d126() {
-        let tabs = [(Tab::Settings, "P2-T39")];
-        let mut to_come: Vec<_> = tabs.map(|(tab, task)| (Area::Tab(tab), task)).into();
-        to_come.push((Area::ProjectSwitch, "P2-T40"));
-        assert_eq!(NOT_BUILT.to_vec(), to_come);
+        assert_eq!(NOT_BUILT, [(Area::ProjectSwitch, "P2-T40")]);
     }
 }

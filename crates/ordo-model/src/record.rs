@@ -50,6 +50,21 @@ pub enum RunState {
 }
 
 impl RunState {
+    /// Every state, in the order of a run.
+    pub const ALL: [RunState; 11] = [
+        RunState::Queued,
+        RunState::AwaitingStart,
+        RunState::Blocked,
+        RunState::Running,
+        RunState::WaitingHuman,
+        RunState::Succeeded,
+        RunState::Failed,
+        RunState::Cancelled,
+        RunState::Interrupted,
+        RunState::Rejected,
+        RunState::Withdrawn,
+    ];
+
     /// Whether the state is terminal.
     pub fn is_terminal(self) -> bool {
         matches!(
