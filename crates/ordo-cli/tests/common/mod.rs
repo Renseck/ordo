@@ -365,15 +365,22 @@ impl Pty {
 
     /// Waits until all of `needles` are on the screen at once (30 s at most).
     pub fn shows(&self, needles: &[&str]) -> String {
+        self.shows_that(&format!("{needles:?}"), |text| {
+            needles.iter().all(|n| text.contains(n))
+        })
+    }
+
+    /// Waits until the screen is as `is` wants it (30 s at most); `what` names that.
+    pub fn shows_that(&self, what: &str, is: impl Fn(&str) -> bool) -> String {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
             let text = self.screen().text();
-            if needles.iter().all(|n| text.contains(n)) {
+            if is(&text) {
                 return text;
             }
             assert!(
                 std::time::Instant::now() < until,
-                "never saw {needles:?} in:\n{text}"
+                "never saw {what} in:\n{text}"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }

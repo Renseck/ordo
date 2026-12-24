@@ -1,5 +1,6 @@
 //! Tests of 3 Runs: the list, what the agent sees, a step's output, and cancelling.
 
+use ordo_operator::facts::{Stream, output};
 use ordo_operator::human::Phase;
 use ratatui::crossterm::event::KeyCode;
 
@@ -79,10 +80,11 @@ fn a_running_step_is_read_while_it_writes_and_every_step_can_be_chosen() {
     o.key(KeyCode::BackTab);
     o.typed("p");
     let seen = o.until("line 299");
-    assert!(
-        seen.contains("to-stderr") && !seen.contains("line 250 "),
-        "{seen}"
-    );
+    assert!(!seen.contains("line 250 "), "{seen}");
+    // Where the line of the other stream stands among these is not certain (spec 9.2).
+    let both = output(&o.f.store(), &run, 1, Stream::Merged).bytes;
+    let both = String::from_utf8_lossy(&both).into_owned();
+    assert!(both.contains("to-stderr\n") && both.lines().count() == 301);
     o.key(KeyCode::Home);
     o.until("-- 101 earlier lines omitted --");
     o.typed("o");

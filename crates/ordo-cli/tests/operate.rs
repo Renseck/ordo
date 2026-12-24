@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::console::{answer, approve, console, hash, pause, quit, take};
+use common::console::{answer, approve, console, enter, hash, pause, quit, take};
 use common::{Fixture, code, err, out, submit};
 use serde_json::Value;
 
@@ -143,9 +143,7 @@ fn every_gate_of_a_run_is_as_strong_as_in_line_mode() {
     let f = project("gates");
     queue(&f, "gates");
     let mut pty = console(&f);
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "gates"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "gates");
     answer(&mut pty, "input count (", "many");
     pty.shows(&["count:"]);
     answer(&mut pty, "input count (", "3");
@@ -252,9 +250,7 @@ fn a_closed_window_kills_the_step_and_the_next_start_offers_the_recovery() {
         (&was["state"], &was["reason"]),
         (&"interrupted".into(), &"operator-client-died".into())
     );
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "later"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "later");
     pty.shows(&["answer the recovery offer first"]);
     recover(&f, &mut pty, &long);
     take(&mut pty, "later");
@@ -307,9 +303,7 @@ fn a_run_that_fails_in_a_living_console_is_offered_and_refuses_takes_d128() {
     pause();
     pty.type_bytes(b"\x1b");
     pause();
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "next"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "next");
     pty.shows(&["answer the recovery offer first"]);
     assert_eq!(status(&f, &sub)["state"], "queued");
     recover(&f, &mut pty, &long);

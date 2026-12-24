@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::console::{console, hash, pause};
+use common::console::{console, enter, hash, pause};
 use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
 const BLOCK: &str = r#"{"schema": 1, "kind": "block", "title": "TITLE", "executor": "sh", "script": "SCRIPT", "no_gates": "demo"}"#;
@@ -54,9 +54,7 @@ fn a_block_is_taken_and_run_and_the_terminal_comes_back() {
     submit(&f, &block("say it", "echo from-the-step"));
     let mut pty = console(&f);
     assert!(pty.screen().alternate && !pty.screen().cursor);
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "say it"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "say it");
     let digits = hash(&mut pty);
     pty.type_line(&digits);
     pty.shows(&["ended, exit 0"]);
@@ -80,9 +78,7 @@ fn a_paste_answers_one_question_only() {
     let f = Fixture::new("console-paste");
     submit(&f, &block("paste into it", "echo it-ran"));
     let mut pty = console(&f);
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "paste into it"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "paste into it");
     let digits = hash(&mut pty);
     // A wrong hash, a line break, y and a line break at once: the question that is asked again
     // gets none of it.
@@ -117,9 +113,7 @@ fn waiting(f: &Fixture) -> Pty {
     box_on_bash(f);
     submit(f, TTY);
     let mut pty = console(f);
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "keys"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "keys");
     let digits = hash(&mut pty);
     pty.type_line(&digits);
     pty.shows(&["step block waits for the terminal"]);
@@ -204,9 +198,7 @@ fn a_signal_kills_the_trees_and_gives_the_terminal_back_d143() {
     let script = format!("echo $$ > '{}'; while :; do :; done", mark.display());
     submit(&f, &block("spins", &script));
     let mut pty = console(&f);
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", "spins"]);
-    pty.type_bytes(b"\r");
+    enter(&mut pty, "spins");
     let digits = hash(&mut pty);
     pty.type_line(&digits);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);

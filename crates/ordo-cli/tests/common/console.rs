@@ -27,12 +27,22 @@ pub fn hash(pty: &mut Pty) -> String {
     text[at..].chars().take(8).collect()
 }
 
+/// Goes to 2 Queue and presses Enter on the entry that `named` names, once it is the selected
+/// one: the list is read from disk every half second, and Enter is for what it shows. That
+/// `named` is on the screen says nothing, for the header has the path of the test's folder.
+pub fn enter(pty: &mut Pty, named: &str) {
+    pty.type_bytes(b"2");
+    let row = |l: &str| l.starts_with("> ") && l.contains(named);
+    pty.shows_that(&format!("{named:?} selected in 2 Queue"), |text| {
+        text.contains("[2 Queue]") && text.lines().any(row)
+    });
+    pty.type_bytes(b"\r");
+}
+
 /// Opens the queued entry that `named` names and approves its document.
 pub fn take(pty: &mut Pty, named: &str) {
     pause();
-    pty.type_bytes(b"2");
-    pty.shows(&["[2 Queue]", named]);
-    pty.type_bytes(b"\r");
+    enter(pty, named);
     approve(pty);
 }
 
