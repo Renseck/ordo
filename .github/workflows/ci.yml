@@ -28,3 +28,31 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # --no-fail-fast: a failing test binary must not hide the results of the others.
       - run: cargo test --locked --no-fail-fast
+      # Throwaway: never on main.
+      - name: stress
+        shell: bash
+        timeout-minutes: 40
+        run: |
+          declare -A failures
+          broken=0
+          done=0
+          for round in $(seq 1 15); do
+            for set in "-p ordo-tui --lib console" "-p ordo-cli --test console --test operate"; do
+              if cargo test --locked --no-fail-fast $set > stress.log 2>&1; then rc=0; else rc=$?; fi
+              ran=$(awk '/^test result:/ { n += $4 + $6 } END { print n + 0 }' stress.log)
+              echo "round $round: $set: exit $rc, $ran tests"
+              if [ "$rc" -ne 0 ] || [ "$ran" -eq 0 ]; then
+                broken=1
+                cat stress.log
+                while read -r name; do
+                  failures[$name]=$(( ${failures[$name]:-0} + 1 ))
+                done < <(awk '/^test .* \.\.\. FAILED/ { print $2 }' stress.log)
+              fi
+            done
+            done=$round
+            echo "round $round complete"
+          done
+          echo "== stress on ${{ matrix.os }}: $done of 15 rounds complete =="
+          for name in "${!failures[@]}"; do echo "failed ${failures[$name]} times: $name"; done
+          echo "tests that failed: ${#failures[@]}"
+          exit $broken
