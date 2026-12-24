@@ -516,11 +516,9 @@ pub fn prepare(
     }
     let run_id = match &pre {
         Some(r) => r.run_id.clone(),
-        None => {
-            let suffix = ordo_store::files::random_hex(2)
-                .map_err(|e| Refused::from(internal("random")(e)))?;
-            ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix)
-        }
+        None => store
+            .new_run_id()
+            .map_err(|e| Refused::from(internal("run id")(e)))?,
     };
     let produced: BTreeMap<String, ordo_model::pipeline::Produce> =
         ordo_config::pipeline::main_steps(&pipeline)

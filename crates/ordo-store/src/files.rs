@@ -17,6 +17,22 @@ pub fn new_id(prefix: char, now: Timestamp, suffix: &str) -> String {
     format!("{prefix}-{}-{suffix}", now.strftime("%Y%m%dT%H%M%SZ"))
 }
 
+/// The first id that `free` accepts, each with another suffix. An id has 16 random bits, so two of
+/// one second can be the same.
+pub fn free_id(
+    prefix: char,
+    suffix: &mut dyn FnMut() -> io::Result<String>,
+    free: &mut dyn FnMut(&str) -> io::Result<bool>,
+) -> io::Result<String> {
+    for _ in 0..1000 {
+        let id = new_id(prefix, Timestamp::now(), &suffix()?);
+        if free(&id)? {
+            return Ok(id);
+        }
+    }
+    Err(io::Error::other("no free id in 1000 tries"))
+}
+
 /// A timestamp for journals and records: UTC, RFC 3339, milliseconds.
 pub fn rfc3339(t: Timestamp) -> String {
     t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
@@ -66,6 +82,18 @@ pub fn write_atomic(tmp_dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_id_is_replaced_by_a_new_one() {
+        let mut given = ["0001", "0001", "0002"].iter();
+        let mut next = || Ok((*given.next().unwrap_or(&"ffff")).to_owned());
+        let mut free = |id: &str| Ok(!id.ends_with("0001"));
+        let id = free_id('r', &mut next, &mut free).unwrap_or_else(|e| panic!("{e}"));
+        assert!(is_id('r', &id) && id.ends_with("-0002"), "{id}");
+        assert!(free_id('r', &mut next, &mut |_| Ok(false)).is_err());
+        let failed = free_id('r', &mut next, &mut |_| Err(io::Error::other("x")));
+        assert!(failed.is_err_and(|e| e.to_string() == "x"));
+    }
 
     #[test]
     fn ids_sort_by_time_and_have_the_documented_shape() {

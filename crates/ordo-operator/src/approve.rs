@@ -610,8 +610,7 @@ fn refuse_new(
     reason: &str,
     cancel: Option<Cancelled>,
 ) -> Result<String, Fail> {
-    let suffix = ordo_store::files::random_hex(2).map_err(internal("random"))?;
-    let run = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let run = store.new_run_id().map_err(internal("run id"))?;
     refuse_as(store, config, &run, sub, created, state, reason, cancel)?;
     Ok(run)
 }

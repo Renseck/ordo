@@ -87,8 +87,9 @@ impl From<crate::pipeline::Refused> for FormEnd {
 impl PreRun {
     /// Creates the run and journals its `created` event.
     pub fn create(store: &ProjectStore, created: Value) -> Result<PreRun, Fail> {
-        let suffix = ordo_store::files::random_hex(2).map_err(crate::driver::internal("random"))?;
-        let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+        let run_id = store
+            .new_run_id()
+            .map_err(crate::driver::internal("run id"))?;
         store
             .create_run(&run_id)
             .map_err(crate::driver::internal("run"))?;

@@ -328,7 +328,9 @@ pub fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     }
     let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
     // D93: a choices command's output is withheld; its values stay.
-    for c in v["choices"].as_array_mut().into_iter().flatten() {
+    // Indexing would add the field that a record without any leaves out.
+    let choices = v.get_mut("choices").and_then(Value::as_array_mut);
+    for c in choices.into_iter().flatten() {
         if let Some(o) = c.as_object_mut() {
             o.remove("output");
             o.remove("stderr");
