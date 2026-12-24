@@ -9,7 +9,7 @@ the commands themselves.
 Places are written `<tab> · <pane or tab of the record view>` with the key that acts, e.g. `3 Runs · c`. "Palette"
 means the `:` command palette (spec 17.4).
 
-What is not built yet is one list, `NOT_BUILT` in `crates/ordo-tui/src/area.rs`, with the task that builds each part.
+Every place below is built since P2-T43 (D126).
 
 ## Commands and arguments
 
