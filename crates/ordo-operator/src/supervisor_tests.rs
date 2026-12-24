@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use ordo_store::cancel::{Request, SCHEMA};
 
+use crate::desk::Point;
 use crate::exit::Exit;
 use crate::human::{Human, Interrupt, Kind, Line, Phase, Sink};
 use crate::supervisor::{About, Asked, Cause, Chore, Ended, Supervisor};
@@ -791,4 +792,115 @@ fn the_thread_that_spawns_a_step_lives_until_the_step_is_reaped() {
     });
     assert_eq!(c.end(flow).exit, Exit::Ok);
     assert_eq!(c.record(flow).steps[0].rc, Some(0));
+}
+
+/// A console whose executor has a check that tells how often it ran, from a ref, so that it runs.
+fn with_a_check(tag: &str) -> Option<Console> {
+    let c = Console::new(tag)?;
+    let sh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Sh)?;
+    let (sh, ran) = (c.f.slashes(&sh), c.f.slashes(&c.f.root.join("ran")));
+    let check =
+        format!("check = ['{sh}', \"-c\", \"echo x >> '{ran}'\"]\ncheck_timeout = \"20s\"\n");
+    c.f.edit("routed = false\n", &format!("routed = false\n{check}"));
+    c.f.edit(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    c.f.commit();
+    ok(c.s.session().read_definitions());
+    ok(c.s.start_up());
+    Some(c)
+}
+
+fn checks_ran(c: &Console) -> usize {
+    let ran = std::fs::read_to_string(c.f.root.join("ran"));
+    ran.unwrap_or_default().lines().count()
+}
+
+/// Lets a flow go on from a [`Point`] only when the test says so.
+struct Stops {
+    at: std::sync::mpsc::Receiver<Point>,
+    on: std::sync::mpsc::Sender<()>,
+}
+
+impl Stops {
+    fn new(c: &Console) -> Stops {
+        let (tell, at) = std::sync::mpsc::channel();
+        let (on, go) = std::sync::mpsc::channel();
+        c.s.when_reached(move |point| {
+            let _ = tell.send(point);
+            let _ = go.recv_timeout(Duration::from_secs(20));
+        });
+        Stops { at, on }
+    }
+
+    fn wait(&self, point: Point) {
+        let at = self.at.recv_timeout(Duration::from_secs(20));
+        assert_eq!(at, Ok(point));
+    }
+
+    fn go_on(&self) {
+        self.on.send(()).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test]
+fn what_starts_before_the_checks_are_reserved_refuses_them_d111() {
+    let Some(c) = with_a_check("check-late") else {
+        return;
+    };
+    assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
+    let stops = Stops::new(&c);
+    let check = ok(c.s.check_again());
+    c.say(check, true, "y");
+    stops.wait(Point::Answered);
+    let sub = c.queue(1, "true");
+    let taken = ok(c.s.take(&sub));
+    stops.go_on();
+    stops.wait(Point::Reserved);
+    stops.go_on();
+    let end = c.end(check);
+    assert_eq!(end.exit, Exit::State);
+    let why = end.message.unwrap_or_default();
+    assert!(
+        why.contains("under way and may use one of these executors: sh"),
+        "{why}"
+    );
+    assert_eq!(checks_ran(&c), 1);
+    // The refusal gave the reservation back.
+    let next = c.queue(2, "true");
+    let next = ok(c.s.take(&next));
+    for flow in [taken, next] {
+        c.approve(flow);
+        assert_eq!(c.end(flow).exit, Exit::Ok);
+    }
+}
+
+#[test]
+fn nothing_with_an_approval_starts_while_the_checks_are_reserved_d111() {
+    let Some(c) = with_a_check("check-first") else {
+        return;
+    };
+    assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
+    let stops = Stops::new(&c);
+    let check = ok(c.s.check_again());
+    c.say(check, true, "y");
+    stops.wait(Point::Answered);
+    stops.go_on();
+    stops.wait(Point::Reserved);
+    let sub = c.queue(1, "true");
+    for refused in [
+        c.s.take(&sub),
+        c.s.start("form", &[]),
+        c.s.open_offer("r-x"),
+    ] {
+        let why = why(refused);
+        assert!(why.contains("the executor checks run; try again"), "{why}");
+    }
+    stops.go_on();
+    assert_eq!(c.end(check).exit, Exit::Ok);
+    assert_eq!(checks_ran(&c), 2);
+    let taken = ok(c.s.take(&sub));
+    c.approve(taken);
+    assert_eq!(c.end(taken).exit, Exit::Ok);
 }

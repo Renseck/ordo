@@ -210,6 +210,7 @@ fn name(flow: &FlowView) -> String {
         | FlowKind::Release(x)
         | FlowKind::Dismiss(x) => x.as_str(),
         FlowKind::Prune => "prune",
+        FlowKind::Check => "check",
     };
     flow.run.clone().unwrap_or_else(|| own.to_owned())
 }

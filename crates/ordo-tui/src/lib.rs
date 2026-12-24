@@ -17,6 +17,7 @@ mod obligations;
 pub mod palette;
 pub mod pane;
 mod pipelines;
+mod project;
 pub mod prompt;
 mod queue;
 pub mod quiet;

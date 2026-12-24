@@ -13,16 +13,25 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use ordo_model::ProjectConfig;
+use ordo_model::project::Executor;
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
 
 use crate::approve;
+use crate::ctx::Source;
+#[cfg(test)]
+use crate::desk::Point;
 use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
 
+pub use crate::admission::HeldLock;
 pub use crate::desk::{NotOffered, Tty};
+use crate::echeck::snapshot;
+pub use crate::echeck::{CheckResult, Checked};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
-use crate::human::{Kind, Line, Phase, Question, Sink, Subject, question};
+use crate::human::{Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
+use crate::out::say;
 use crate::requests::{Attended, cancel_question};
 use crate::rrun::{Offer, refused};
 use crate::session::Session;
@@ -42,10 +51,12 @@ pub enum FlowKind {
     Dismiss(String),
     /// `ordo prune`.
     Prune,
+    /// The executor checks once more (D111).
+    Check,
 }
 
 impl std::fmt::Display for FlowKind {
-    /// The command line that does the same.
+    /// The command line that does the same, where there is one.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FlowKind::Take(sub) => write!(f, "approve {sub}"),
@@ -54,6 +65,7 @@ impl std::fmt::Display for FlowKind {
             FlowKind::Release(run) => write!(f, "release {run}"),
             FlowKind::Dismiss(name) => write!(f, "dismiss {name}"),
             FlowKind::Prune => write!(f, "prune"),
+            FlowKind::Check => write!(f, "executor checks"),
         }
     }
 }
@@ -275,6 +287,13 @@ impl Supervisor {
         *hook.as_deref_mut().unwrap_or_else(|_| panic!("the hook")) = Some(Box::new(f));
     }
 
+    /// `f` is called at every [`Point`] that a flow reaches, on that flow's thread.
+    #[cfg(test)]
+    pub(crate) fn when_reached(&self, f: impl FnMut(Point) + Send + 'static) {
+        let mut hook = self.desk.at_point.lock();
+        *hook.as_deref_mut().unwrap_or_else(|_| panic!("the hook")) = Some(Box::new(f));
+    }
+
     /// The runs whose recovery is offered, oldest first.
     pub fn offers(&self) -> Vec<String> {
         self.desk.read(|s| s.offers.clone().unwrap_or_default())
@@ -341,6 +360,74 @@ impl Supervisor {
     /// Offers the runs past `[retention]` for deletion.
     pub fn prune(&self) -> Result<u64, Fail> {
         self.launch(FlowKind::Prune, |s, _, human| s.prune(human))
+    }
+
+    /// Runs the executor checks again once the human says so (D111). Refused while a run that is
+    /// under way uses one of the executors, and while that is not known; from the answer until the
+    /// checks ended nothing that has an approval can start.
+    pub fn check_again(&self) -> Result<u64, Fail> {
+        let desk = Arc::clone(&self.desk);
+        self.launch(FlowKind::Check, move |s, _, human| {
+            let project = s.read_definitions()?;
+            human.definitions(&project.config);
+            let executors = project.config.executors.iter();
+            let names = executors.filter(|(_, e)| e.check.is_some());
+            let names: Vec<&str> = names.map(|(name, _)| name.as_str()).collect();
+            if names.is_empty() {
+                say!(human, "no executor declares a check");
+                return Ok(Exit::Ok);
+            }
+            if matches!(project.source, Source::Worktree) {
+                say!(
+                    human,
+                    "definitions from the working tree: no check runs (D33)"
+                );
+                return Ok(Exit::Ok);
+            }
+            free(&desk, s.store(), &names)?;
+            let prompt = format!("run the check of {} again? [y/N] ", names.join(", "));
+            if !yes(human, &Subject::none(), &prompt) {
+                say!(human, "no check was run");
+                return Ok(Exit::Ok);
+            }
+            #[cfg(test)]
+            desk.reached(Point::Answered);
+            // First nothing that uses a check can start any more, then what started since the
+            // question was asked is looked for.
+            let _busy = busy(&desk, Chore::Check)?;
+            #[cfg(test)]
+            desk.reached(Point::Reserved);
+            free(&desk, s.store(), &names)?;
+            s.checks.again(&project, s.store(), human);
+            Ok(Exit::Ok)
+        })
+    }
+
+    /// What this console knows of each executor's check, with these definitions.
+    pub fn checked(&self, config: &ProjectConfig, source: &Source) -> Vec<(String, Checked)> {
+        let known = |e| self.session.checks.known(config, source, e);
+        let all = config.executors.iter();
+        all.map(|(name, e)| (name.clone(), known(e))).collect()
+    }
+
+    /// The locks that the runs of this console hold (O13).
+    pub fn locks(&self) -> Vec<HeldLock> {
+        self.session.table.held()
+    }
+
+    /// Each executor as an approval document has it.
+    pub fn snapshots(&self, config: &ProjectConfig) -> Vec<Snapshot> {
+        let mut redactor = Redactor::new(Arc::clone(&self.session));
+        let mut one = |(name, e): (&String, &Executor)| {
+            let (table, sha256) = snapshot(e)?;
+            let table = serde_json::to_string_pretty(&table).unwrap_or_default();
+            Some(Snapshot {
+                executor: name.clone(),
+                sha256,
+                table: redactor.text(&table),
+            })
+        };
+        config.executors.iter().filter_map(&mut one).collect()
     }
 
     fn launch(
@@ -546,17 +633,7 @@ impl Supervisor {
 
     /// Marks `chore` as under way until the guard is dropped; refused once the console closed.
     pub fn busy(&self, chore: Chore) -> Result<Busy, Fail> {
-        self.desk.with(|s| {
-            if s.closed {
-                return Err(closing());
-            }
-            s.chores.push(chore);
-            Ok(())
-        })?;
-        Ok(Busy {
-            desk: Arc::clone(&self.desk),
-            chore,
-        })
+        busy(&self.desk, chore)
     }
 
     /// Closes: refused with every cause while something is open (D135). Else nothing starts any
@@ -608,6 +685,63 @@ impl Supervisor {
     }
 }
 
+/// An executor as an approval document has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Its name.
+    pub executor: String,
+    /// The sha256 of its table.
+    pub sha256: String,
+    /// The table as JSON, redacted.
+    pub table: String,
+}
+
+fn busy(desk: &Arc<Desk>, chore: Chore) -> Result<Busy, Fail> {
+    desk.with(|s| {
+        if s.closed {
+            return Err(closing());
+        }
+        s.chores.push(chore);
+        Ok(())
+    })?;
+    Ok(Busy {
+        desk: Arc::clone(desk),
+        chore,
+    })
+}
+
+/// Refuses while a take, a start or a recovery is open that uses one of `executors`, or may: before
+/// its approval nothing says which it uses.
+fn free(desk: &Desk, store: &ProjectStore, executors: &[&str]) -> Result<(), Fail> {
+    let open = |f: &&Flow| {
+        let runs = matches!(
+            f.kind,
+            FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_)
+        );
+        f.ended.is_none() && runs
+    };
+    let of = |f: &Flow| (f.run(), target_of(&f.kind, f.run().as_deref()));
+    let flows: Vec<_> = desk.read(|s| s.flows.values().filter(open).map(of).collect());
+    let uses = |run: Option<&String>| {
+        let events = run.and_then(|r| store.events(r).ok()).unwrap_or_default();
+        let targets = run.map(|r| crate::recovery::targets(store, r, &events));
+        let Some(Ok(targets)) = targets else {
+            return true;
+        };
+        executors.iter().any(|e| targets.executors.contains_key(*e))
+    };
+    match flows.iter().find(|(run, _)| uses(run.as_ref())) {
+        None => Ok(()),
+        Some((_, name)) => Err(Fail::new(
+            Exit::State,
+            format!(
+                "{name} is under way and may use one of these executors: {}",
+                executors.join(", ")
+            ),
+        )),
+    }
+}
+
 fn closing() -> Fail {
     Fail::new(Exit::State, "the console is closing")
 }
@@ -622,7 +756,18 @@ fn refusal(s: &State, kind: &FlowKind) -> Option<Fail> {
     if same.is_some() && !matches!(kind, FlowKind::Start(_)) {
         return Some(Fail::new(Exit::State, "it is open already"));
     }
-    if !matches!(kind, FlowKind::Take(_) | FlowKind::Start(_)) {
+    let approved = matches!(
+        kind,
+        FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_)
+    );
+    // It would be prepared with a result that is about to be replaced (D111).
+    if approved && s.chores.contains(&Chore::Check) {
+        return Some(Fail::new(
+            Exit::State,
+            "the executor checks run; try again when they ended",
+        ));
+    }
+    if !approved || matches!(kind, FlowKind::Offer(_)) {
         return None;
     }
     let Some(offers) = &s.offers else {
@@ -655,6 +800,7 @@ fn target_of(kind: &FlowKind, run: Option<&str>) -> String {
         | FlowKind::Release(x)
         | FlowKind::Dismiss(x) => x,
         FlowKind::Prune => "prune",
+        FlowKind::Check => "the executor checks",
     };
     run.unwrap_or(name).to_owned()
 }
@@ -731,7 +877,7 @@ fn answer(s: &mut State, at: usize, line: Line) -> Result<(), Fail> {
 fn leave(s: &mut State, id: u64) {
     let line = match s.flows.get(&id).map(|f| &f.kind) {
         Some(FlowKind::Offer(_)) => Line::Left,
-        Some(FlowKind::Release(_) | FlowKind::Dismiss(_)) => Line::Interrupt,
+        Some(FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check) => Line::Interrupt,
         _ => return,
     };
     let mut open = s.questions.iter();
@@ -765,7 +911,8 @@ fn cause(f: &Flow) -> Option<Cause> {
         FlowKind::Start(id) => before(id, Cause::Start(id.clone())),
         FlowKind::Offer(_) if matches!(f.phase, Phase::Taken | Phase::Approval) => None,
         FlowKind::Offer(run) => Some(Cause::Run(f.run().unwrap_or_else(|| run.clone()))),
-        FlowKind::Release(_) | FlowKind::Dismiss(_) => None,
+        // While a check runs it is a chore, which refuses by itself.
+        FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check => None,
         FlowKind::Prune => Some(Cause::Prune),
     }
 }
