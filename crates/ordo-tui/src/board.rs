@@ -46,6 +46,10 @@ pub(crate) enum Act {
     Cancel(u64),
     /// Show this run's record; as the agent sees it, or all of it.
     Record(String, bool),
+    /// Validate this file, or this text.
+    Validate(Option<String>, String),
+    /// Let the human type a text to validate.
+    Type,
     /// Let the human type a line.
     Ask(LineFor),
     /// Say this.
@@ -65,6 +69,8 @@ pub(crate) enum LineFor {
     Limit,
     /// How many lines of an output are shown.
     Tail,
+    /// The file to validate.
+    Path,
 }
 
 impl LineFor {
@@ -74,6 +80,7 @@ impl LineFor {
             LineFor::State => "state (all, or a run state)",
             LineFor::Limit => "how many runs",
             LineFor::Tail => "how many lines (all, or a number)",
+            LineFor::Path => "file to validate (from the project root)",
         }
     }
 }
@@ -111,9 +118,9 @@ pub(crate) trait Tabbed {
         Ok(())
     }
 
-    /// The options of a typed command, or why they cannot be.
-    fn given(&mut self, _args: &ArgMatches) -> Result<(), String> {
-        Ok(())
+    /// The options of a typed command and what they ask for, or why they cannot be.
+    fn given(&mut self, _args: &ArgMatches) -> Result<Option<Act>, String> {
+        Ok(None)
     }
 
     /// Enter on the selected entry.

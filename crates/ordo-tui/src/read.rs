@@ -13,7 +13,7 @@ use ordo_model::facts::{
 use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
 use ordo_operator::ctx::{Source, load_project};
-use ordo_operator::facts::{self, Integrity, QueueEntry, Reminders, RunList, WindowFacts};
+use ordo_operator::facts::{self, Integrity, Kind, QueueEntry, Reminders, RunList, WindowFacts};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
@@ -41,6 +41,85 @@ pub struct Watching {
     pub in_use: bool,
     /// What `ordo doctor` says, and the hashes of the released output.
     pub health: bool,
+    /// What the human wants validated.
+    pub validate: Option<Arc<Validate>>,
+}
+
+/// Something to validate.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Validate {
+    /// Each time has another number.
+    pub n: u64,
+    /// The file, from the project root; `None` for a typed text.
+    pub file: Option<String>,
+    /// The typed text.
+    pub text: String,
+    /// What it is read as; `None`: found from the text (D53).
+    pub kind: Option<Kind>,
+}
+
+/// What `ordo validate` says of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Validated {
+    /// Of which.
+    pub n: u64,
+    /// The file, or that it was typed.
+    pub name: String,
+    /// What it was read as; `None` when it could not be read.
+    pub kind: Option<Kind>,
+    /// The exit code.
+    pub exit: Exit,
+    /// The lines.
+    pub lines: Vec<String>,
+}
+
+impl Validate {
+    pub(crate) fn name(&self) -> &str {
+        self.file.as_deref().unwrap_or("typed text")
+    }
+
+    fn now(&self, supervisor: &Supervisor) -> Validated {
+        let root = supervisor.session().project().root.clone();
+        let read = || match &self.file {
+            None => Ok(self.text.clone()),
+            Some(file) => read_file(&root.join(file)),
+        };
+        let (kind, result) = match read() {
+            Err(why) => {
+                let why = format!("{}: {why}", self.name());
+                (None, Err(Fail::new(Exit::NotFound, why)))
+            }
+            Ok(text) => {
+                let kind = self.kind.unwrap_or_else(|| Kind::detect(&text));
+                let project = &mut || load_project(Some(&root));
+                let name = self.file.as_deref().unwrap_or("-");
+                (Some(kind), facts::validate(project, name, &text, kind))
+            }
+        };
+        let (exit, lines) = match result {
+            Err(f) => (f.exit, vec![f.message]),
+            Ok(lints) => {
+                let valid = kind.map_or("valid", Kind::valid).to_owned();
+                let lints = lints.iter().map(facts::lint_line);
+                (Exit::Ok, lints.chain([valid]).collect())
+            }
+        };
+        Validated {
+            n: self.n,
+            name: self.name().to_owned(),
+            kind,
+            exit,
+            lines,
+        }
+    }
+}
+
+/// A pipe or a device could keep the reading waiting for ever.
+fn read_file(path: &std::path::Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    std::fs::read_to_string(path)
 }
 
 /// What `ordo doctor` said at one moment.
@@ -149,6 +228,8 @@ pub struct Snapshot {
     pub diagnosis: Option<Arc<Diagnosis>>,
     /// The hashes of the released output, while it is open.
     pub integrity: Option<Integrity>,
+    /// What came of the last thing to validate.
+    pub validated: Option<Arc<Validated>>,
 }
 
 impl Default for Snapshot {
@@ -164,6 +245,7 @@ impl Default for Snapshot {
             in_use: None,
             diagnosis: None,
             integrity: None,
+            validated: None,
         }
     }
 }
@@ -202,7 +284,13 @@ impl Snapshot {
             let known = before.integrity.clone().unwrap_or_default();
             facts::integrity(store, &runs, &known, HASHING)
         };
+        let validated = |v: &Arc<Validate>| {
+            let done = before.validated.as_ref().filter(|b| b.n == v.n);
+            let now = || Arc::new(v.now(supervisor));
+            done.cloned().unwrap_or_else(now)
+        };
         Snapshot {
+            validated: watching.validate.as_ref().map(validated),
             diagnosis: watching.health.then(diagnosis),
             integrity: watching.health.then(integrity),
             in_use: watching.in_use.then(in_use),

@@ -304,7 +304,7 @@ fn help(topic: Option<&str>) -> CmdResult {
             for (exit, meaning) in Exit::TABLE {
                 say!("{:>3}  {meaning}", exit.code());
             }
-            say!("Gaps (7, 9, 15-69, 71 and up) are reserved; codes are never reused.");
+            say!("{}", Exit::GAPS);
             Ok(Exit::Ok)
         }
         Some(other) => Err(Fail::new(

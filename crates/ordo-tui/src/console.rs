@@ -38,6 +38,7 @@ use crate::runs::RunsTab;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::Token;
+use crate::tools::ToolsTab;
 
 /// What the program around the console knows.
 pub struct Setup {
@@ -101,6 +102,8 @@ enum View {
     Reading(Reading),
     /// A run's record.
     Record(Box<RecordView>),
+    /// A text to validate, as it is typed.
+    Typed(Text, String),
 }
 
 impl View {
@@ -109,6 +112,7 @@ impl View {
             View::Flow(pane) => pane.go(to),
             View::Reading(reading) => reading.text.go(to),
             View::Record(record) => record.go(to),
+            View::Typed(text, _) => text.go(to),
         }
     }
 }
@@ -131,6 +135,7 @@ pub struct Console {
     obligations: ObligationsTab,
     project: ProjectTab,
     health: HealthTab,
+    tools: ToolsTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -167,6 +172,7 @@ impl Console {
             obligations: ObligationsTab::default(),
             project: ProjectTab::default(),
             health: HealthTab::default(),
+            tools: ToolsTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -191,10 +197,12 @@ impl Console {
             };
         }
         let open = |tab| self.start.is_none() && self.tab == tab;
+        let defined = [Tab::Pipelines, Tab::Project, Tab::Health, Tab::Tools];
         Watching {
             output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
-            definitions: open(Tab::Pipelines) || open(Tab::Project) || open(Tab::Health),
+            definitions: defined.into_iter().any(open),
+            validate: open(Tab::Tools).then(|| self.tools.wants()).flatten(),
             health: open(Tab::Health),
             in_use: open(Tab::Project),
             obligations: open(Tab::Obligations),
@@ -260,6 +268,8 @@ impl Console {
         self.project.update(defined, in_use, &self.seen.runs);
         let version = self.setup.root.render_version();
         self.health.update(&self.supervisor, &self.seen, &version);
+        let validated = self.seen.validated.as_ref();
+        self.tools.update(defined, validated, &self.setup.root);
         let reminders = self.seen.reminders.as_ref();
         self.obligations.update(reminders, &self.seen.runs);
         if let Some(id) = self.obligations.missing() {
@@ -371,6 +381,8 @@ impl Console {
             self.line_key(key, paste);
         } else if let Some(asked) = self.asking().cloned() {
             self.answer_key(&asked, key, paste);
+        } else if matches!(self.views.last(), Some(View::Typed(..))) {
+            self.text_key(key, paste);
         } else if !self.view_key(key) && !self.tab_key(key) {
             self.global_key(key);
         }
@@ -536,8 +548,10 @@ impl Console {
                         tab.show_pane(at.pane);
                         tab.given(args)
                     });
-                    if let Some(Err(why)) = given {
-                        self.say(&why);
+                    match given {
+                        Some(Ok(Some(act))) => self.act(act),
+                        Some(Err(why)) => self.say(&why),
+                        _ => {}
                     }
                 }
             }
@@ -647,6 +661,32 @@ impl Console {
         true
     }
 
+    /// A key for the text to validate.
+    fn text_key(&mut self, key: KeyEvent, paste: Option<String>) {
+        let Some(View::Typed(shown, text)) = self.views.last_mut() else {
+            return;
+        };
+        if let (Some(to), None) = (movement(key), &paste) {
+            shown.go(to);
+            return;
+        }
+        shown.follow(true);
+        match (key.code, paste) {
+            (_, Some(paste)) => text.push_str(&paste.replace("\r\n", "\n").replace('\r', "\n")),
+            (KeyCode::F(2), _) => {
+                let text = std::mem::take(text);
+                self.views.pop();
+                self.act(Act::Validate(None, text));
+            }
+            (KeyCode::Esc, _) => _ = self.views.pop(),
+            _ if is_ctrl_c(key) => _ = self.views.pop(),
+            (KeyCode::Enter, _) => text.push('\n'),
+            (KeyCode::Tab, _) => text.push('\t'),
+            (KeyCode::Backspace, _) => _ = text.pop(),
+            _ => text.extend(typed_char(key)),
+        }
+    }
+
     /// A key for the line of the console's own.
     fn line_key(&mut self, key: KeyEvent, paste: Option<String>) {
         let Some((what, text)) = &mut self.line else {
@@ -699,6 +739,7 @@ impl Console {
             Tab::Obligations => Some(&mut self.obligations),
             Tab::Project => Some(&mut self.project),
             Tab::Health => Some(&mut self.health),
+            Tab::Tools => Some(&mut self.tools),
             _ => None,
         }
     }
@@ -812,6 +853,12 @@ impl Console {
             Act::Record(run, agent) => {
                 let record = RecordView::new(run, agent);
                 self.views.push(View::Record(Box::new(record)));
+            }
+            Act::Validate(file, text) => self.tools.validate(file, text),
+            Act::Type => {
+                let mut text = Text::default();
+                text.follow(true);
+                self.views.push(View::Typed(text, String::new()));
             }
             Act::Ask(what) => self.line = Some((what, String::new())),
             Act::Say(text) => self.say(&text),
@@ -929,6 +976,7 @@ impl Console {
                 Some(View::Reading(reading)) => reading.pane,
                 Some(View::Flow(_)) => (Area::Approval, "reading"),
                 Some(View::Record(_)) => (Area::Record, ""),
+                Some(View::Typed(..)) => (Area::Tab(Tab::Tools), "text to validate"),
                 None => (Area::Tab(self.tab), self.tab_pane()),
             }
         };
@@ -1012,6 +1060,13 @@ impl Console {
                 record.draw(f, body, theme);
                 return;
             }
+            Some(View::Typed(shown, text)) => {
+                let title = format!("text to validate: {} characters", text.chars().count());
+                let area = pane(f, body, &title, true, theme);
+                shown.set(&format!("{text}_"));
+                shown.draw(f, area, theme);
+                return;
+            }
             None => {}
         }
         if let Some(tab) = self.tab() {
@@ -1087,3 +1142,5 @@ mod record;
 mod runs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools;

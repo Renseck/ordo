@@ -160,6 +160,14 @@ pub(crate) fn setup() -> Setup {
     let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
     let root = Command::new("ordo")
         .version("1.2.3")
+        .subcommand(Command::new("schema").arg(Arg::new("name")))
+        .subcommand(
+            Command::new("validate")
+                .about("Check a file")
+                .long_about("Check a file\n\nAgent: safe")
+                .arg(Arg::new("file").required(true))
+                .arg(Arg::new("kind").long("kind")),
+        )
         .subcommand(Command::new("doctor").arg(flag("json")))
         .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))

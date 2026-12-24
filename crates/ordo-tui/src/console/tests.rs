@@ -87,24 +87,24 @@ fn the_keys_of_the_frame_work_and_a_part_to_come_names_its_commands_d126() {
     let Some(mut o) = Operated::new("keys") else {
         return;
     };
-    o.typed("8");
+    o.typed("9");
     let seen = o.see();
-    assert!(seen.contains("[8 Tools]") && seen.contains("ordo validate <file>"));
-    assert!(!seen.contains("validate a path"), "no key of its own yet");
+    assert!(seen.contains("[9 Settings]") && seen.contains("ordo --project <dir>"));
+    assert!(!seen.contains("show the defaults"), "no key of its own yet");
     o.typed("?");
     let seen = o.see();
     assert!(seen.contains("in every pane where nothing is typed"));
     o.key(KeyCode::End);
     assert!(!o.see().contains("in every pane where nothing is typed"));
     o.key(KeyCode::Esc);
-    assert!(o.see().contains("ordo validate <file>"));
+    assert!(o.see().contains("ordo --project <dir>"));
     o.typed(":pru");
     assert!(o.see().contains(":prune"));
     o.key(KeyCode::Esc);
     o.typed(":q5");
     assert!(o.see().contains(":q5"), "keys are letters there");
     o.key(KeyCode::Esc);
-    assert!(o.see().contains("[8 Tools]"));
+    assert!(o.see().contains("[9 Settings]"));
 }
 
 #[test]
