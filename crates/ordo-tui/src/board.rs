@@ -20,6 +20,8 @@ pub(crate) enum Act {
     Start(String),
     /// Open this run's recovery offer, or try again to prepare it.
     Offer(String),
+    /// Ask whether to run the executor checks again.
+    Checks,
     /// Look for the interrupted runs again.
     Look,
     /// Ask whether to release this run's record.
@@ -82,7 +84,7 @@ pub(crate) trait Tabbed {
     }
 
     /// Gives this pane the focus.
-    fn show_pane(&mut self, _name: &str) {}
+    fn show_pane(&mut self, _name: &'static str) {}
 
     fn go(&mut self, to: Move) {
         self.board().go(to);
@@ -192,7 +194,7 @@ impl Board {
         self.list.draw(f, above, look.columns, look.empty, theme);
         let title = self.of.as_ref().map(|id| format!("{} {id}", look.entry));
         let title = title.unwrap_or_else(|| look.entry.to_owned());
-        let under = pane(f, under, &title, self.reading, theme);
+        let under = pane(f, under, title.trim(), self.reading, theme);
         self.detail.draw(f, under, theme);
     }
 }

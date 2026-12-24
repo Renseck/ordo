@@ -1684,6 +1684,13 @@ Decision: `c` in 6 Project runs the checks again after `run the check of <execut
 while an active run uses the executor. A record keeps the check result its run was approved under; a new result
 applies only to takes after the re-run. (S17)
 
+Amended in P2-T36: it is also refused while a take, a start or a recovery offer is open that uses the executor, or that
+cannot say yet which ones it uses, and that is looked at again after the yes: such a flow would be approved with one
+result and recorded with another. After the yes the checks are reserved first, and only then looks ordo for such a
+flow; when it finds one the reservation goes and no check runs. From the reservation until the checks ended, a take, a
+start and a recovery offer are refused (exit 13): one that began in between would be prepared with the result that is
+about to be thrown away.
+
 Rationale: a check executes on the executor (D34), so it needs a human action; a result must not change under a run
 that was approved with another.
 

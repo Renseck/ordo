@@ -12,6 +12,7 @@ use std::time::Duration;
 use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::fixed::{self, Fixed, FixedEnd};
 use ordo_exec::redact::Rules;
+use ordo_model::ProjectConfig;
 use ordo_model::project::Executor;
 use ordo_model::record::{CheckState, ExecutorRecord};
 use ordo_store::ProjectStore;
@@ -85,12 +86,34 @@ struct Key {
 
 impl Key {
     fn new(project: &Project, snapshot_sha256: &str) -> Key {
+        Key::of(&project.config, &project.source, snapshot_sha256)
+    }
+
+    fn of(config: &ProjectConfig, source: &Source, snapshot_sha256: &str) -> Key {
         Key {
             snapshot_sha256: snapshot_sha256.to_owned(),
-            from_ref: matches!(project.source, Source::Ref { .. }),
-            rules: json!(project.config.policy.redact).to_string(),
+            from_ref: matches!(source, Source::Ref { .. }),
+            rules: json!(config.policy.redact).to_string(),
         }
     }
+}
+
+/// An executor's table and its sha256, as an approval document has them.
+pub(crate) fn snapshot(e: &Executor) -> Option<(Value, String)> {
+    let table = serde_json::to_value(e).ok()?;
+    let sha = ordo_exec::process::sha256_hex(table.to_string().as_bytes());
+    Some((table, sha))
+}
+
+/// What this session knows of an executor's check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    /// It has no result for this definition.
+    Not,
+    /// The check runs now.
+    Running,
+    /// The last result.
+    Done(CheckResult),
 }
 
 #[derive(Debug)]
@@ -189,12 +212,33 @@ impl Checks {
             if e.check.is_none() {
                 continue;
             }
-            let Ok(table) = serde_json::to_value(e) else {
+            let Some((_, sha)) = snapshot(e) else {
                 continue;
             };
-            let sha = ordo_exec::process::sha256_hex(table.to_string().as_bytes());
             let r = self.result(project, store, e, &sha);
             say!(human, "{}", r.line(name));
+        }
+    }
+
+    /// The same once more (D111): the results so far are forgotten. A record keeps the one its
+    /// run was approved under.
+    pub fn again(&self, project: &Project, store: &ProjectStore, human: &mut dyn Sink) {
+        let snapshots = project.config.executors.values().filter_map(snapshot);
+        let keys: Vec<Key> = snapshots.map(|(_, sha)| Key::new(project, &sha)).collect();
+        self.results()
+            .retain(|key, e| matches!(e, Entry::Running) || !keys.contains(key));
+        self.at_start(project, store, human);
+    }
+
+    /// What is known of `e`'s check with these definitions.
+    pub fn known(&self, config: &ProjectConfig, source: &Source, e: &Executor) -> Checked {
+        let Some((_, sha)) = snapshot(e) else {
+            return Checked::Not;
+        };
+        match self.results().get(&Key::of(config, source, &sha)) {
+            None => Checked::Not,
+            Some(Entry::Running) => Checked::Running,
+            Some(Entry::Done(r)) => Checked::Done(r.clone()),
         }
     }
 

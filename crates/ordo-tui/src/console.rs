@@ -27,6 +27,7 @@ use crate::obligations::ObligationsTab;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
 use crate::pipelines::PipelinesTab;
+use crate::project::ProjectTab;
 use crate::prompt::ends_line;
 use crate::queue::QueueTab;
 use crate::quiet::Quiet;
@@ -127,6 +128,7 @@ pub struct Console {
     runs: RunsTab,
     pipelines: PipelinesTab,
     obligations: ObligationsTab,
+    project: ProjectTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -161,6 +163,7 @@ impl Console {
             runs: RunsTab::default(),
             pipelines: PipelinesTab::default(),
             obligations: ObligationsTab::default(),
+            project: ProjectTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -188,7 +191,8 @@ impl Console {
         Watching {
             output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
-            definitions: open(Tab::Pipelines),
+            definitions: open(Tab::Pipelines) || open(Tab::Project),
+            in_use: open(Tab::Project),
             obligations: open(Tab::Obligations),
         }
     }
@@ -248,6 +252,8 @@ impl Console {
         if let Some(id) = self.pipelines.missing() {
             self.not_there(Tab::Pipelines, &id);
         }
+        let (defined, in_use) = (self.seen.defined.as_ref(), self.seen.in_use.as_ref());
+        self.project.update(defined, in_use, &self.seen.runs);
         let reminders = self.seen.reminders.as_ref();
         self.obligations.update(reminders, &self.seen.runs);
         if let Some(id) = self.obligations.missing() {
@@ -685,6 +691,7 @@ impl Console {
             Tab::Runs => Some(&mut self.runs),
             Tab::Pipelines => Some(&mut self.pipelines),
             Tab::Obligations => Some(&mut self.obligations),
+            Tab::Project => Some(&mut self.project),
             _ => None,
         }
     }
@@ -757,6 +764,10 @@ impl Console {
             Act::Dismiss(name) => {
                 let flow = self.supervisor.dismiss(&name);
                 self.launched(&FlowKind::Dismiss(name), flow);
+            }
+            Act::Checks => {
+                let flow = self.supervisor.check_again();
+                self.launched(&FlowKind::Check, flow);
             }
             Act::Look => match self.supervisor.look_again() {
                 Ok(()) => self.say("the interrupted runs are looked for again"),
@@ -1049,6 +1060,8 @@ mod needs;
 mod obligations;
 #[cfg(test)]
 mod pipelines;
+#[cfg(test)]
+mod project;
 #[cfg(test)]
 mod queue;
 #[cfg(test)]

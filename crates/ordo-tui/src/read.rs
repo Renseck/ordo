@@ -7,13 +7,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ordo_model::ProjectConfig;
-use ordo_model::facts::{Executors, Obligations, Pipelines, Status, Unreadable};
+use ordo_model::facts::{ExecutorReadiness, Executors, Obligations, Pipelines, Status, Unreadable};
 use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
 use ordo_operator::ctx::{Source, load_project};
-use ordo_operator::facts::{self, QueueEntry, Reminders, RunList};
+use ordo_operator::facts::{self, QueueEntry, Reminders, RunList, WindowFacts};
 use ordo_operator::human::Phase;
-use ordo_operator::supervisor::{About, FlowKind, Supervisor};
+use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
 use ordo_operator::{Exit, Fail};
 
@@ -33,6 +33,17 @@ pub struct Watching {
     pub definitions: bool,
     /// The obligations, the dismissed ones too.
     pub obligations: bool,
+    /// What the console itself knows of the project: its checks and locks.
+    pub in_use: bool,
+}
+
+/// What this console knows of the project it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InUse {
+    /// Each executor's check.
+    pub checks: Vec<(String, Checked)>,
+    /// The locks its runs hold.
+    pub locks: Vec<HeldLock>,
 }
 
 /// The definitions as their tree had them at one moment. They are only shown: what a take or a
@@ -53,6 +64,14 @@ pub struct Definitions {
     pub source: Source,
     /// `ordo executors`.
     pub executors: Executors,
+    /// Whether each executor can be verified (D121).
+    pub readiness: Vec<ExecutorReadiness>,
+    /// Each executor as an approval document has it.
+    pub snapshots: Vec<supervisor::Snapshot>,
+    /// The blackout windows.
+    pub windows: Vec<WindowFacts>,
+    /// The tz database they are computed with.
+    pub tzdb: String,
     /// `ordo pipelines`.
     pub pipelines: Result<Pipelines, Fail>,
     /// The pipelines as written.
@@ -70,6 +89,10 @@ impl Defined {
             }
             Ok(Definitions {
                 executors: facts::executors(&p),
+                readiness: facts::readiness(&p),
+                snapshots: supervisor.snapshots(&p.config),
+                windows: facts::windows(&p.config),
+                tzdb: facts::tzdb(),
                 pipelines: facts::pipelines(&p),
                 whole: p.defs.pipelines.into_values().map(|l| l.pipeline).collect(),
                 config: p.config,
@@ -98,6 +121,8 @@ pub struct Snapshot {
     pub defined: Option<Arc<Defined>>,
     /// The obligations, while their tab is open.
     pub reminders: Option<Reminders>,
+    /// The console's checks and locks, while the tab that tells of them is open.
+    pub in_use: Option<InUse>,
 }
 
 impl Default for Snapshot {
@@ -110,6 +135,7 @@ impl Default for Snapshot {
             record: None,
             defined: None,
             reminders: None,
+            in_use: None,
         }
     }
 }
@@ -125,13 +151,23 @@ impl Snapshot {
             let kept = before.defined.as_ref().filter(fresh).cloned();
             kept.unwrap_or_else(|| Arc::new(Defined::now(supervisor)))
         };
+        let defined = watching.definitions.then(defined);
+        let in_use = || {
+            let read = defined.as_ref().and_then(|d| d.read.as_ref().ok());
+            let checks = read.map(|d| supervisor.checked(&d.config, &d.source));
+            InUse {
+                checks: checks.unwrap_or_default(),
+                locks: supervisor.locks(),
+            }
+        };
         Snapshot {
+            in_use: watching.in_use.then(in_use),
             status: Some(facts::overview(supervisor.session())),
             queue: facts::queue(store, known),
             runs: facts::run_list(store, &before.runs),
             watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
             record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
-            defined: watching.definitions.then(defined),
+            defined,
             reminders: watching.obligations.then(|| facts::reminders(store)),
         }
     }

@@ -129,6 +129,24 @@ fn window(b: &Blackout, tz: &TimeZone, date: Date) -> Option<(Timestamp, Timesta
     Some((at(date, from)?, at(end_date, to)?))
 }
 
+/// How far ahead [`next`] looks: a leap day that has to be one weekday comes every 28 years.
+const AHEAD_DAYS: i32 = 366 * 28;
+
+/// When `b` is in force now, or else is the next time: its start and its end. The margin before it
+/// is not in it. `None`: its days never come.
+pub fn next(b: &Blackout, now: Timestamp) -> Option<(Timestamp, Timestamp)> {
+    let tz = TimeZone::get(&b.tz).ok()?;
+    let mut date = now.to_zoned(tz.clone()).date().yesterday().ok()?;
+    for _ in 0..AHEAD_DAYS {
+        let found = on(b, date).then(|| window(b, &tz, date)).flatten();
+        if let Some((from, until)) = found.filter(|(_, until)| now < *until) {
+            return Some((from, until));
+        }
+        date = date.tomorrow().ok()?;
+    }
+    None
+}
+
 /// The first window (declared order, then by start) that intersects
 /// `[now, now + margin + expected]` for one of `locks` (spec 11.2). `None`: the step may start.
 pub fn blocked(
@@ -209,6 +227,24 @@ mod tests {
             "Saturday"
         );
         assert!(blocked(&w, &["db:a".into()], at("2026-12-20T12:30:00Z"), zero).is_none());
+    }
+
+    #[test]
+    fn the_next_time_is_the_one_in_force_or_the_first_that_comes() {
+        let w = sunday_lunch();
+        let from = |now: &str| next(&w, at(now)).map(|(from, _)| from);
+        let sunday = at("2026-12-20T12:00:00Z");
+        assert_eq!(from("2026-12-17T00:00:00Z"), Some(sunday));
+        assert_eq!(from("2026-12-20T12:30:00Z"), Some(sunday));
+        assert_eq!(
+            from("2026-12-20T13:00:00Z"),
+            Some(at("2026-12-27T12:00:00Z"))
+        );
+        // The 31st on a Sunday: not every month, nor every year.
+        let mut rare = sunday_lunch();
+        rare.days = Some("31-31".into());
+        let found = next(&rare, at("2026-12-20T00:00:00Z")).map(|(from, _)| from);
+        assert_eq!(found, Some(at("2027-01-31T12:00:00Z")));
     }
 
     #[test]

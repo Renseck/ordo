@@ -12,6 +12,7 @@ use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
 use ordo_exec::env::resolve_program;
 use ordo_exec::shells::{self, Shell};
+use ordo_model::ProjectConfig;
 use ordo_model::Submission;
 use ordo_model::facts::{
     ActiveRun, DefinitionsFacts, Doctor, ExecutorFacts, ExecutorReadiness, Executors, InputFacts,
@@ -19,7 +20,7 @@ use ordo_model::facts::{
     ShellFacts, Status, StoreFacts, TreeKind, Unreadable,
 };
 use ordo_model::pipeline::{InputValue, Pipeline, StartRequest};
-use ordo_model::project::{Executor, Handoff};
+use ordo_model::project::{Blackout, Executor, Handoff};
 use ordo_model::record::{ApprovalLint, RunState, Warning};
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{Seen, exit_for, seen, state_name};
@@ -757,7 +758,7 @@ fn definitions(project: &Result<Project, Fail>) -> Option<DefinitionsFacts> {
 
 /// Per executor whether its program resolves and whether the operator client can verify it
 /// (D121): a check is declared and the definitions passed the policy (D33). No check runs here.
-fn readiness(project: &Project) -> Vec<ExecutorReadiness> {
+pub fn readiness(project: &Project) -> Vec<ExecutorReadiness> {
     let from_ref = matches!(project.source, Source::Ref { .. });
     let one = |(name, e): (&String, &Executor)| {
         let why = match (e.check.is_some(), from_ref) {
@@ -774,6 +775,42 @@ fn readiness(project: &Project) -> Vec<ExecutorReadiness> {
         }
     };
     project.config.executors.iter().map(one).collect()
+}
+
+/// A blackout window and its next time, in UTC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowFacts {
+    /// As declared.
+    pub window: Blackout,
+    /// Whether it is in force now; its margin is not in it.
+    pub now: bool,
+    /// When it starts and ends, now or next; `None` when its days never come.
+    pub next: Option<(String, String)>,
+}
+
+/// The project's blackout windows.
+pub fn windows(config: &ProjectConfig) -> Vec<WindowFacts> {
+    let now = jiff::Timestamp::now();
+    let one = |b: &Blackout| {
+        let next = ordo_config::blackout::next(b, now);
+        WindowFacts {
+            window: b.clone(),
+            now: next.is_some_and(|(from, _)| from <= now),
+            next: next.map(|(from, until)| (from.to_string(), until.to_string())),
+        }
+    };
+    let all = config.resources.iter().flat_map(|r| &r.blackout);
+    all.map(one).collect()
+}
+
+/// The version of the tz database that the windows are computed with (D94).
+pub fn tzdb() -> String {
+    let of = crate::blackout::tzdb();
+    let iana = of.iana.as_deref().unwrap_or("unknown");
+    format!(
+        "bundled tz database {iana} (jiff-tzdb {})",
+        of.crate_version
+    )
 }
 
 /// `ordo doctor`; `agent_context` is the client's own finding. It changes nothing outside this

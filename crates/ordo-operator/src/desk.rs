@@ -250,6 +250,23 @@ pub(crate) struct Desk {
     /// Called by a look at the interrupted runs once it has read them.
     #[cfg(test)]
     pub(crate) read_runs: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Called at every [`Point`].
+    #[cfg(test)]
+    pub(crate) at_point: Mutex<Option<AtPoint>>,
+}
+
+/// What a test does at a [`Point`].
+#[cfg(test)]
+pub(crate) type AtPoint = Box<dyn FnMut(Point) + Send>;
+
+/// A place between two steps whose order matters, where a test can do something.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    /// The checks again: the human said yes.
+    Answered,
+    /// The checks again: nothing that uses them can start any more.
+    Reserved,
 }
 
 impl Desk {
@@ -272,6 +289,15 @@ impl Desk {
     /// is older than the one that is there (D127).
     pub(crate) fn look(&self) -> MutexGuard<'_, ()> {
         self.looking.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A flow is at `point`.
+    #[cfg(test)]
+    pub(crate) fn reached(&self, point: Point) {
+        let mut hook = self.at_point.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(f) = &mut *hook {
+            f(point);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

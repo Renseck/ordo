@@ -81,6 +81,17 @@ pub(crate) enum Start<T> {
     LockOrder(Vec<String>),
 }
 
+/// A lock and who has it (O13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLock {
+    /// The lock.
+    pub name: String,
+    /// The run that holds it.
+    pub run: String,
+    /// The approved runs that need it before they start, oldest approval first.
+    pub waiting: Vec<String>,
+}
+
 #[derive(Debug)]
 struct State<T> {
     /// The runs that hold their pipeline locks.
@@ -191,6 +202,20 @@ impl<T> Admission<T> {
         }
     }
 
+    /// Every lock that a run holds, by name, with the runs that wait for it to start.
+    pub fn held(&self) -> Vec<HeldLock> {
+        let state = self.state();
+        let one = |(name, run): (&String, &String)| HeldLock {
+            name: name.clone(),
+            run: run.clone(),
+            waiting: (state.waiting.iter())
+                .filter(|c| c.pipeline.contains(name))
+                .map(|c| c.run.clone())
+                .collect(),
+        };
+        state.held.iter().map(one).collect()
+    }
+
     /// The run that holds `lock`.
     pub fn holder(&self, lock: &str) -> Option<String> {
         self.state().held.get(lock).cloned()
@@ -258,6 +283,13 @@ mod tests {
         let _two = t.enter(claim("r-2", &["b"], &["a"]));
         assert_eq!(start(&t, "r-1"), Start::Started(()));
         assert_eq!(start(&t, "r-2"), Start::LockOrder(names(&["r-1"])));
+        let _three = t.enter(claim("r-3", &["a"], &[]));
+        let held = HeldLock {
+            name: "a".into(),
+            run: "r-1".into(),
+            waiting: names(&["r-3"]),
+        };
+        assert_eq!(t.held(), [held]);
         drop(one);
         assert_eq!(start(&t, "r-2"), Start::Started(()));
     }
