@@ -1576,6 +1576,16 @@ changed `state_dir` applies at the next start. The known-projects list comes fro
 read with `console_lock_free`, once when 9 Settings opens and on an explicit refresh, never in a loop (D122). (S11.5,
 S17)
 
+As built in P2-T40: the switch goes to a known project, or to a directory that the human types, read as
+`--project <dir>` is. The new project gets a session, a supervisor and a console of its own; it takes over the command
+line, the state dir as resolved at the start, and the view defaults with what is not saved of them, and nothing else.
+What was typed for the old project answers nothing in the new one (D141). A project that cannot be opened leaves the
+console where it was, with the exit code its own start would have had.
+
+Unlike a close, the switch is also refused while a run of this console is unrepaired (D128): it names the runs, and says
+that closing the console ends what is left and that the next start repairs them. It looks before anything is closed and
+once more after that; refused then, the console goes on.
+
 Rationale: releasing first can leave the console without a project; a state dir switched at run time would be a fourth
 resolution source next to D5's three, and moves the console between lock domains.
 
@@ -2064,6 +2074,11 @@ here. (S11.5, S17.4)
 
 Rationale: a run whose choices command runs has no state that says so: its journal has `choices-approved` and it reads
 as `awaiting_start`. Leaving then would kill a process on an executor or orphan a take.
+
+A run that could not be repaired (D128) refuses a switch and not a close (P2-T40). A close ends the process, which kills
+what is left of the run. After a switch the process lives on, while the old project's `console.lock` is free, or its
+start sequence runs again for a clone: crash recovery would mark the run interrupted and delete its sensitive files
+under a process of it that may still run.
 
 Rejected:
 

@@ -3,6 +3,7 @@
 //! it input, what was read from disk, and a screen.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use clap::{ArgMatches, Command};
 use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
-use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Supervisor};
+use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Refused, Supervisor};
 use ordo_operator::view::{Clock, Colour, View as Defaults, ViewFile};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
@@ -185,6 +186,8 @@ pub struct Console {
     /// The flow that was given the terminal, until its step took it and gave it back.
     gives: Option<u64>,
     end: Option<CmdResult>,
+    /// The project to go on with.
+    next: Option<Supervisor>,
 }
 
 impl Console {
@@ -230,6 +233,51 @@ impl Console {
             fresh: false,
             gives: None,
             end: None,
+            next: None,
+        }
+    }
+
+    /// Whether the human went to another project: then [`Console::successor`] is the one to go on with.
+    pub fn left(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// The console of the project the human went to. Its start sequence begins now, so nothing may
+    /// read this one's state dir any more: a clone has the same. It has the command line, the view
+    /// defaults and nothing else of this one (D106).
+    pub fn successor(&mut self) -> Option<Console> {
+        let setup = Setup {
+            root: self.setup.root.clone(),
+            view: self.settings.file().clone(),
+            no_color: self.setup.no_color,
+            dumb: self.setup.dumb,
+            found: "chosen in the console".to_owned(),
+            state_override: self.setup.state_override.clone(),
+        };
+        let mut next = Console::new(Arc::new(self.next.take()?), setup);
+        // What was typed for this one is not for that one.
+        next.quiet.start();
+        Some(next)
+    }
+
+    /// What it is about.
+    pub fn supervisor(&self) -> &Arc<Supervisor> {
+        &self.supervisor
+    }
+
+    fn switch(&mut self, root: &Path) {
+        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
+        if root == self.supervisor.session().project().root {
+            self.say("the console shows this project already");
+            return;
+        }
+        match self.supervisor.switch(&root) {
+            Ok(next) => self.next = Some(next),
+            Err(Refused::Busy(causes)) => self.say(&refused(&causes)),
+            Err(Refused::NotOpened(f)) => {
+                let (code, why) = (f.exit.code(), &f.message);
+                self.say(&format!("the console stays here: exit {code}: {why}"));
+            }
         }
     }
 
@@ -438,7 +486,7 @@ impl Console {
             Input::Paste(text) => (KeyEvent::from(KeyCode::Null), Some(text)),
             Input::Resize => return,
         };
-        if self.quiet.drops() || self.small || self.end.is_some() {
+        if self.quiet.drops() || self.small || self.end.is_some() || self.next.is_some() {
             return;
         }
         if self.start.is_some() {
@@ -944,10 +992,7 @@ impl Console {
                 let flow = self.supervisor.save_view(file, Arc::clone(&self.saved));
                 self.launched(&FlowKind::Save, flow);
             }
-            Act::Switch(root) => self.say(&format!(
-                "going to {} is not built yet (P2-T40)",
-                root.display()
-            )),
+            Act::Switch(root) => self.switch(&root),
             Act::Validate(file, text) => self.tools.validate(file, text),
             Act::Type => {
                 let mut text = Text::default();
@@ -1236,6 +1281,8 @@ mod record;
 mod runs;
 #[cfg(test)]
 mod settings;
+#[cfg(test)]
+mod switch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

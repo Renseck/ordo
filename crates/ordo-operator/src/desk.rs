@@ -267,6 +267,8 @@ pub(crate) enum Point {
     Answered,
     /// The checks again: nothing that uses them can start any more.
     Reserved,
+    /// The project switch: no run is unrepaired, and nothing is closed yet.
+    Repaired,
 }
 
 impl Desk {

@@ -133,17 +133,20 @@ fn repair(store: &ProjectStore, project: &str, run: &str) -> Result<Vec<String>,
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Instant;
 
     use ordo_store::locks::acquire_all;
     use serde_json::json;
 
     use super::*;
+    use crate::desk::Point;
     use crate::driver::internal;
     use crate::locks::tests::LEFT;
     use crate::requests::Attended;
     use crate::rrun::Offer;
-    use crate::testing::{Agrees, Fixture};
+    use crate::supervisor::{Cause, Chore, Refused, Supervisor};
+    use crate::testing::{Agrees, Fixture, lock_is_free};
 
     const PIPELINE: &str = r#"schema = 1
 id = "fails"
@@ -378,6 +381,78 @@ no_gates = "cleanup"
         let left = s.unrepaired();
         assert!(matches!(left.as_slice(), [u] if u.run == run), "{left:?}");
         assert!(s.candidates().found.is_empty());
+    }
+
+    /// A project, another one, and a declared clone of the first.
+    fn with_places_to_go(tag: &str) -> Option<Fixture> {
+        let f = Fixture::new(tag)?;
+        f.put("pipelines/fails.toml", PIPELINE);
+        let clone = std::path::absolute(f.root.join("repo-example"));
+        let clone = clone.unwrap_or_else(|e| panic!("{e}"));
+        let clones = format!("[[clones]]\npath = '{}'\n[resources]\n", clone.display());
+        f.edit("[resources]\n", &clones);
+        f.other("example", &[]);
+        f.other("second", &[]);
+        Some(f)
+    }
+
+    fn causes(switched: Result<Supervisor, Refused>) -> Vec<Cause> {
+        match switched {
+            Ok(_) => panic!("it switched"),
+            Err(Refused::NotOpened(f)) => panic!("{}", f.message),
+            Err(Refused::Busy(causes)) => causes,
+        }
+    }
+
+    #[test]
+    fn a_tree_left_behind_refuses_a_switch_and_not_a_close_d128() {
+        let Some(f) = with_places_to_go("left-switch") else {
+            return;
+        };
+        let session = Arc::new(f.session());
+        let (_, run) = fail(&f, &session, || LEFT.set(true));
+        LEFT.set(false);
+        let s = Supervisor::new(session);
+        let before = f.events(&run);
+        for to in ["repo-second", "repo-example"] {
+            let refused = causes(s.switch(&f.root.join(to)));
+            assert_eq!(refused, [Cause::Unrepaired(run.clone())], "{to}");
+            let why = refused[0].to_string();
+            assert!(
+                why.contains(&run) && why.contains("closing the console ends"),
+                "{why}"
+            );
+            assert!(f.root.join("art").join(&run).join("key.txt").exists());
+            assert_eq!(f.events(&run), before);
+            assert!(
+                !lock_is_free(f.store().dir()),
+                "{to}: the old lock is given up"
+            );
+            assert!(lock_is_free(f.store_of("second").dir()));
+        }
+        assert!(s.busy(Chore::Check).is_ok(), "nothing was closed");
+        assert_eq!(s.close(), Ok(()));
+    }
+
+    #[test]
+    fn a_run_that_fails_while_the_switch_begins_refuses_it_and_the_console_goes_on_d128() {
+        let Some(f) = with_places_to_go("late-switch") else {
+            return;
+        };
+        let session = Arc::new(f.session());
+        let s = Supervisor::new(Arc::clone(&session));
+        s.when_reached(move |point| {
+            assert_eq!(point, Point::Repaired);
+            let mut list = session.unrepaired.lock().unwrap_or_else(|e| panic!("{e}"));
+            list.push(Unrepaired {
+                run: "r-late".into(),
+                why: "a process of it may still run".into(),
+            });
+        });
+        let refused = causes(s.switch(&f.root.join("repo-second")));
+        assert_eq!(refused, [Cause::Unrepaired("r-late".into())]);
+        assert!(!lock_is_free(f.store().dir()) && lock_is_free(f.store_of("second").dir()));
+        assert!(s.busy(Chore::Check).is_ok(), "it was not opened again");
     }
 
     #[test]

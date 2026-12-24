@@ -226,8 +226,8 @@ enum Command {
     Prune,
     /// The operator client as a full-screen console: the queue, approvals, runs and records.
     ///
-    /// It is not complete yet (P2b): a tab that is still to come names the commands that do its
-    /// job. It needs a terminal of 100x30 or more.
+    /// Everything the other commands do has a place in it; `:` takes them as they are typed here. It
+    /// needs a terminal of 100x30 or more.
     #[command(after_help = "Agent: interactive")]
     Console,
     /// Dismiss an open obligation with a note.

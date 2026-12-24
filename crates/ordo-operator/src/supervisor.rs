@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -157,6 +158,9 @@ pub enum Cause {
     LeftoverRetry,
     /// A prune is open.
     Prune,
+    /// This run failed and could not be repaired: a process of it may still run. It refuses a
+    /// switch only (D128): a close ends the console, and with it what is left.
+    Unrepaired(String),
 }
 
 impl std::fmt::Display for Cause {
@@ -170,6 +174,10 @@ impl std::fmt::Display for Cause {
             Cause::Check => write!(f, "an executor check runs"),
             Cause::LeftoverRetry => write!(f, "leftover sensitive files are being deleted"),
             Cause::Prune => write!(f, "a prune is open"),
+            Cause::Unrepaired(run) => write!(
+                f,
+                "run {run} is not repaired: closing the console ends what is left of it, and the next start repairs it"
+            ),
         }
     }
 }
@@ -740,6 +748,50 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Goes to the project at `root` (D106): refused as a close is, and while a run of this session
+    /// is unrepaired; when the new project cannot be opened this one goes on. What this supervisor
+    /// has does not reach the new one, which runs a start sequence of its own; this one gives up
+    /// its `console.lock` when it is dropped.
+    pub fn switch(&self, root: &Path) -> Result<Supervisor, Refused> {
+        // Before anything is closed: most of what can be wrong is seen here.
+        let project = crate::ctx::load_project(Some(root)).map_err(Refused::NotOpened)?;
+        self.repaired()?;
+        #[cfg(test)]
+        self.desk.reached(Point::Repaired);
+        self.close().map_err(Refused::Busy)?;
+        let mut said = Said::default();
+        // Once more: a run may have failed between that look and the close.
+        let next = self.repaired().and_then(|()| {
+            let next = self.session.switched(project, &mut said);
+            next.map_err(Refused::NotOpened)
+        });
+        match next {
+            Ok(session) => {
+                let next = Supervisor::new(Arc::new(session));
+                for line in said.0.lines() {
+                    next.note(line);
+                }
+                Ok(next)
+            }
+            Err(refused) => {
+                self.reopen();
+                Err(refused)
+            }
+        }
+    }
+
+    /// Refuses while a run of this session is unrepaired. After a switch this process lives on, but
+    /// the old `console.lock` is free or starts anew: crash recovery would mark the run and delete
+    /// its files under a process of it that may still run (D128).
+    fn repaired(&self) -> Result<(), Refused> {
+        let left = self.session.unrepaired();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let causes = left.into_iter().map(|u| Cause::Unrepaired(u.run));
+        Err(Refused::Busy(causes.collect()))
+    }
+
     /// The close was for a project switch that did not happen: flows may start again.
     pub fn reopen(&self) {
         self.desk.with(|s| s.closed = false);
@@ -800,6 +852,28 @@ fn left(desk: &Desk, store: &ProjectStore, out: &mut dyn Sink) -> Result<Vec<Lef
                 l.run
             ),
         )),
+    }
+}
+
+/// Why a project switch did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// What refuses a close too, or a run that is not repaired.
+    Busy(Vec<Cause>),
+    /// The other project cannot be opened.
+    NotOpened(Fail),
+}
+
+/// Keeps what an opening says.
+#[derive(Default)]
+struct Said(String);
+
+impl Sink for Said {
+    fn out(&mut self, text: &str) {
+        self.0.push_str(text);
+    }
+    fn err(&mut self, text: &str) {
+        self.0.push_str(text);
     }
 }
 

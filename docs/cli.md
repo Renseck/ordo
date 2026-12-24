@@ -64,8 +64,12 @@ stays: several runs at once, each approved by the same short hash. Only one oper
 `approve` and `start` refuse while it is open (exit 13); the agent commands go on, and so do `release`, `dismiss` and
 `cancel` from another terminal.
 
-- It is not complete yet: 1 Needs you, 2 Queue, 3 Runs and the record view work. The tabs 4 to 9 name the commands that
-  do their job until they are built (D126).
+- It has nine tabs: 1 Needs you, 2 Queue, 3 Runs, 4 Pipelines, 5 Obligations, 6 Project, 7 Health, 8 Tools and
+  9 Settings.
+- 9 Settings goes to another project of the state dir without closing (D106). That is refused while a close would be,
+  and the new project begins with a start of its own.
+- Its view defaults are in `console.toml` next to the user config; 9 Settings writes it, after a diff and a `y` (D108).
+  One that cannot be read refuses the console with exit 13, one that is not valid with exit 10.
 - The keys of the pane that has the focus are in the footer; `?` lists every key; `:` takes the commands of this page
   (`:show <run>`, `:log <run> --step 2`). `docs/console.md` has the place of every command, field and state.
 - It needs a terminal of at least 100x30. Below that it shows only the counts and takes no key; runs go on.

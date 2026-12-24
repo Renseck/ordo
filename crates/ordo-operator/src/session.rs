@@ -17,6 +17,7 @@ use crate::echeck::Checks;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::{OnFailure, Unrepaired};
 use crate::human::{Human, Sink};
+use crate::out::say;
 use crate::rrun::{self, Candidate, Candidates, Offer, Ready};
 use crate::{approve, prune, runs};
 
@@ -31,7 +32,8 @@ pub struct Session {
     pub(crate) resolved: Resolved,
     /// What a test has instead of the environment.
     pub(crate) told: Option<Facts>,
-    _console: ConsoleLock,
+    /// Two sessions of one client on clones of one project share it (D106).
+    console: Arc<ConsoleLock>,
     /// Whether this process is in its own job (D27): without it tty steps are refused when
     /// taken; pipe steps are safe through the suspended spawn.
     pub(crate) outer: Result<(), String>,
@@ -68,32 +70,72 @@ impl Session {
         state: State,
         on_failure: OnFailure,
     ) -> Result<Session, Fail> {
-        let State {
-            store, resolved, ..
-        } = state;
-        let console = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))?;
+        let console = ConsoleLock::acquire(state.store.dir()).map_err(internal("console.lock"))?;
         let Some(console) = console else {
             return Err(Fail::new(
                 Exit::State,
                 "another operator client holds console.lock for this project",
             ));
         };
+        Ok(Session::holding(
+            Arc::new(console),
+            project,
+            state,
+            on_failure,
+        ))
+    }
+
+    /// The same for one that has `console.lock`.
+    fn holding(
+        console: Arc<ConsoleLock>,
+        project: Project,
+        state: State,
+        on_failure: OnFailure,
+    ) -> Session {
+        let State {
+            store, resolved, ..
+        } = state;
         ordo_exec::install_interrupts();
         let outer = ordo_exec::contain_self().map_err(|e| e.to_string());
-        Ok(Session {
+        Session {
             current: Mutex::new(Arc::new(project)),
             stale: Mutex::default(),
             store,
             resolved,
             told: None,
-            _console: console,
+            console,
             outer,
             table: Admission::default(),
             checks: Checks::default(),
             on_failure,
             unrepaired: Mutex::default(),
             flows: AtomicBool::new(false),
-        })
+        }
+    }
+
+    /// A session of this client on another project, or on another clone of this one, in the same
+    /// state dir (D106). It has its `console.lock` before this one gives up its own; clones have
+    /// the same one. It has nothing else of this session.
+    pub(crate) fn switched(&self, project: Project, out: &mut dyn Sink) -> Result<Session, Fail> {
+        let state = State {
+            store: ProjectStore::new(self.resolved.project_dir(&project.config.id)),
+            resolved: self.resolved.clone(),
+            facts: Facts::default(),
+        };
+        ctx::writable(&project, &state)?;
+        let same = state.store.dir() == self.store.dir();
+        let mut session = match same {
+            true => Session::holding(Arc::clone(&self.console), project, state, self.on_failure),
+            false => Session::start(project, state, self.on_failure)?,
+        };
+        session.told = self.told.clone();
+        if same {
+            say!(
+                out,
+                "another clone of the same project: its console.lock is kept"
+            );
+        }
+        Ok(session)
     }
 
     /// Whether this process is in a job of its own (D27), or why not.
