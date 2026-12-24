@@ -1395,9 +1395,11 @@ In the console (P2):
   refused: they are the crash path above. On a close the console kills its process trees first and ignores errors while
   it restores the terminal: the terminal may be gone (V39: EIO on Linux), and in conhost the handler ends at its first
   terminal write, so nothing may depend on code after that.
-- Project switch (D106): refused as a close is. A switch to another root of the same project id (a declared clone, section
-  4.3) uses the same `console.lock`: the console keeps it and runs the rest of the switch. Otherwise the console takes the new project's `console.lock` first
-  and releases the old one only then (a held new lock leaves the console where it was), drops every per-project cache
+- Project switch (D106): refused as a close is, and also while a run of this console could not be repaired (D128),
+  naming the runs: closing the console ends what is left of them, and the next start repairs them. A switch to another
+  root of the same project id (a declared clone, section 4.3) uses the same `console.lock`: the console keeps it and
+  runs the rest of the switch. Otherwise the console takes the new project's `console.lock` first and releases the old
+  one only then (a held new lock leaves the console where it was), drops every per-project cache
   (executor check results, D87; documents in memory), and runs the start sequence of the new project: crash recovery
   with sensitive deletion first, the leftover retries (D85), the executor checks, the recovery offers found (D127). The
   state dir never changes in a running console; a changed `state_dir` applies at the next start.

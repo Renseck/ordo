@@ -40,7 +40,6 @@ pub fn run(supervisor: Arc<Supervisor>, setup: Setup) -> CmdResult {
     // Ctrl-C is a key here; one that comes as a signal is read as that key.
     let _held = ordo_operator::interrupts::hold();
     let foreground = Arc::<Foreground>::default();
-    supervisor.lend(Arc::clone(&foreground) as Arc<dyn Tty>);
     let panics = Panics::keep();
     let shown = catch_unwind(AssertUnwindSafe(|| {
         show(supervisor, setup, &panics, &foreground)
@@ -73,11 +72,12 @@ enum Broken {
 }
 
 fn show(
-    supervisor: Arc<Supervisor>,
+    mut supervisor: Arc<Supervisor>,
     setup: Setup,
     panics: &Panics,
     foreground: &Arc<Foreground>,
 ) -> Result<CmdResult, Broken> {
+    supervisor.lend(Arc::clone(foreground) as Arc<dyn Tty>);
     let mut screen = Screen::enter().map_err(Broken::Before)?;
     let mut console = Console::new(Arc::clone(&supervisor), setup);
     let lost = Broken::During;
@@ -123,6 +123,17 @@ fn show(
         };
         if let Some(input) = next(&mut Typed, &mut console, &changed).map_err(lost)? {
             console.input(input);
+        }
+        if console.left() {
+            // The new project may be a clone in the same state dir, and its start repairs that.
+            reader = None;
+            seen = Arc::default();
+        }
+        if let Some(next) = console.successor() {
+            // The old project's lock goes with the last of its console and its supervisor.
+            console = next;
+            supervisor = Arc::clone(console.supervisor());
+            supervisor.lend(Arc::clone(foreground) as Arc<dyn Tty>);
         }
     }
 }

@@ -348,19 +348,25 @@ pub fn state(project: &Project, write: bool, human: &mut dyn Sink) -> Result<Sta
             dir.display()
         );
     }
-    let dir = resolved.project_dir(&project.config.id);
-    let store = ProjectStore::new(dir.clone());
+    let store = ProjectStore::new(resolved.project_dir(&project.config.id));
     let state = State {
         store,
         resolved,
         facts,
     };
-    if !write {
-        return Ok(state);
+    if write {
+        writable(project, &state)?;
     }
+    Ok(state)
+}
+
+/// Whether a command that writes may use `state` for `project`: probed, and checked for a
+/// collision (exit 13).
+pub(crate) fn writable(project: &Project, state: &State) -> Result<(), Fail> {
+    let dir = state.store.dir();
     let random = ordo_store::files::random_hex(4)
         .map_err(|e| Fail::new(Exit::Internal, format!("random: {e}")))?;
-    let mode = statedir::probe_mode(&dir, &random)
+    let mode = statedir::probe_mode(dir, &random)
         .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", dir.display())))?;
     if mode == Mode::ReadOnly {
         return Err(Fail::new(
@@ -368,8 +374,7 @@ pub fn state(project: &Project, write: bool, human: &mut dyn Sink) -> Result<Sta
             format!("the state dir {} is read-only", dir.display()),
         ));
     }
-    check_root(project, &state.store)?;
-    Ok(state)
+    check_root(project, &state.store)
 }
 
 /// The collision check (spec 4.3): the state dir belongs to this project's root, or to a clone

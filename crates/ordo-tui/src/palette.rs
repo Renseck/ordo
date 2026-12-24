@@ -686,13 +686,6 @@ mod tests {
     }
 
     #[test]
-    fn a_part_that_is_not_built_names_its_commands_d126() {
-        let text = meanwhile(Area::ProjectSwitch).unwrap_or_default();
-        assert!(text.contains("\n  ordo --project <dir>\n"), "{text}");
-        assert_eq!(meanwhile(Area::Palette), None);
-    }
-
-    #[test]
     fn it_lists_what_the_typed_command_can_be() {
         let mut p = Palette::new(root());
         p.insert("lo");

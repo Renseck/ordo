@@ -68,6 +68,13 @@ impl Operated {
         Some(Operated { s, c, f })
     }
 
+    /// Goes on with the console of the project that was switched to, as the loop does.
+    pub(crate) fn go_on(&mut self) {
+        let next = self.c.successor().unwrap_or_else(|| panic!("no switch"));
+        self.c = next;
+        self.s = Arc::clone(self.c.supervisor());
+    }
+
     /// The screen as it is now, after a fresh reading.
     pub(crate) fn see(&mut self) -> String {
         self.see_in(140, 40)

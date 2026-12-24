@@ -111,6 +111,29 @@ impl Fixture {
         self.put("project.toml", &text.replacen(from, to, 1));
     }
 
+    /// Another project of this fixture, `id`, whose config is this one's with `to` for each `from`.
+    pub fn other(&self, id: &str, edits: &[(&str, &str)]) -> PathBuf {
+        let of = |root: &std::path::Path| root.join(".ordo").join("project.toml");
+        let text = std::fs::read_to_string(of(&self.root.join("repo")));
+        let mut text = text.unwrap_or_else(|e| panic!("{e}"));
+        for (from, to) in [("id = \"example\"", &*format!("id = \"{id}\""))]
+            .iter()
+            .chain(edits)
+        {
+            assert!(text.contains(from), "{from}");
+            text = text.replacen(from, to, 1);
+        }
+        let root = self.root.join(format!("repo-{id}"));
+        std::fs::create_dir_all(root.join(".ordo")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(of(&root), text).unwrap_or_else(|e| panic!("{e}"));
+        root
+    }
+
+    /// The store of project `id` in the state dir of [`Fixture::session`].
+    pub fn store_of(&self, id: &str) -> ProjectStore {
+        ProjectStore::new(self.root.join("state").join("projects").join(id))
+    }
+
     /// Makes the repo a git repository with everything in one commit on `main`.
     pub fn commit(&self) {
         for args in [
