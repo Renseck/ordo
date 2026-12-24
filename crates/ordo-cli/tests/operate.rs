@@ -270,6 +270,13 @@ fn a_closed_window_kills_the_step_and_the_next_start_offers_the_recovery() {
 /// Approves the open offer of `run`; its finally step runs in a run of its own.
 fn recover(f: &Fixture, pty: &mut common::Pty, run: &str) {
     pause();
+    // The offer comes after the run's row "not released", which may be the selected one by then.
+    pty.type_bytes(b"1");
+    pty.shows_that("the offer in its list", |text| {
+        let row = |l: &str| l.contains("recovery offered") && l.contains(run);
+        text.contains("[1 Needs you]") && text.lines().any(row)
+    });
+    pty.type_bytes(b"\x1b[A");
     enter_in(pty, "1 Needs you", "recovery offered");
     approve(pty);
     pty.shows(&["ended, exit 0"]);
