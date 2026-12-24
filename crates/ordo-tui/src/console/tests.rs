@@ -87,20 +87,17 @@ fn the_keys_of_the_frame_work_and_a_part_to_come_names_its_commands_d126() {
     let Some(mut o) = Operated::new("keys") else {
         return;
     };
-    o.typed("5");
+    o.typed("8");
     let seen = o.see();
-    assert!(seen.contains("[5 Obligations]") && seen.contains("ordo dismiss <name>"));
-    assert!(
-        !seen.contains("dismiss with a note"),
-        "no key of its own yet"
-    );
+    assert!(seen.contains("[8 Tools]") && seen.contains("ordo validate <file>"));
+    assert!(!seen.contains("validate a path"), "no key of its own yet");
     o.typed("?");
     let seen = o.see();
     assert!(seen.contains("in every pane where nothing is typed"));
     o.key(KeyCode::End);
     assert!(!o.see().contains("in every pane where nothing is typed"));
     o.key(KeyCode::Esc);
-    assert!(o.see().contains("ordo dismiss <name>"));
+    assert!(o.see().contains("ordo validate <file>"));
     o.typed(":pru");
     assert!(o.see().contains(":prune"));
     o.key(KeyCode::Enter);
@@ -110,7 +107,7 @@ fn the_keys_of_the_frame_work_and_a_part_to_come_names_its_commands_d126() {
     o.typed(":q5");
     assert!(o.see().contains(":q5"), "keys are letters there");
     o.key(KeyCode::Esc);
-    assert!(o.see().contains("[5 Obligations]"));
+    assert!(o.see().contains("[8 Tools]"));
 }
 
 #[test]

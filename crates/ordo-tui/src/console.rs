@@ -23,6 +23,7 @@ use crate::input::Input;
 use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
 use crate::needs::NeedsTab;
+use crate::obligations::ObligationsTab;
 use crate::palette::{Palette, Went, meanwhile};
 use crate::pane::pane;
 use crate::pipelines::PipelinesTab;
@@ -125,6 +126,7 @@ pub struct Console {
     queue: QueueTab,
     runs: RunsTab,
     pipelines: PipelinesTab,
+    obligations: ObligationsTab,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -158,6 +160,7 @@ impl Console {
             queue: QueueTab::default(),
             runs: RunsTab::default(),
             pipelines: PipelinesTab::default(),
+            obligations: ObligationsTab::default(),
             typed: Prompt::default(),
             to: None,
             quiet: Quiet::default(),
@@ -186,6 +189,7 @@ impl Console {
             output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
             definitions: open(Tab::Pipelines),
+            obligations: open(Tab::Obligations),
         }
     }
 
@@ -243,6 +247,11 @@ impl Console {
         self.pipelines.update(self.seen.defined.as_ref());
         if let Some(id) = self.pipelines.missing() {
             self.not_there(Tab::Pipelines, &id);
+        }
+        let reminders = self.seen.reminders.as_ref();
+        self.obligations.update(reminders, &self.seen.runs);
+        if let Some(id) = self.obligations.missing() {
+            self.not_there(Tab::Obligations, &id);
         }
         let needs = &mut self.needs;
         needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
@@ -675,6 +684,7 @@ impl Console {
             Tab::Queue => Some(&mut self.queue),
             Tab::Runs => Some(&mut self.runs),
             Tab::Pipelines => Some(&mut self.pipelines),
+            Tab::Obligations => Some(&mut self.obligations),
             _ => None,
         }
     }
@@ -743,6 +753,10 @@ impl Console {
             Act::Release(run) => {
                 let flow = self.supervisor.release(&run);
                 self.launched(&FlowKind::Release(run), flow);
+            }
+            Act::Dismiss(name) => {
+                let flow = self.supervisor.dismiss(&name);
+                self.launched(&FlowKind::Dismiss(name), flow);
             }
             Act::Look => match self.supervisor.look_again() {
                 Ok(()) => self.say("the interrupted runs are looked for again"),
@@ -985,10 +999,11 @@ impl Console {
     }
 }
 
-/// What the arguments of a typed command name: a run, an entry of the queue, a pipeline.
+/// What the arguments of a typed command name: a run, an entry of the queue, a pipeline, an
+/// obligation.
 fn named(args: &ArgMatches) -> Option<String> {
     let of = |name: &&str| args.try_get_one::<String>(name).ok().flatten().cloned();
-    ["id", "run", "pipeline"].iter().find_map(of)
+    ["id", "run", "pipeline", "name"].iter().find_map(of)
 }
 
 /// What refuses a close.
@@ -1030,6 +1045,8 @@ pub(crate) fn is_ctrl_c(key: KeyEvent) -> bool {
 mod answers;
 #[cfg(test)]
 mod needs;
+#[cfg(test)]
+mod obligations;
 #[cfg(test)]
 mod pipelines;
 #[cfg(test)]

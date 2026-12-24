@@ -11,7 +11,7 @@ use ordo_model::facts::{Executors, Obligations, Pipelines, Status, Unreadable};
 use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
 use ordo_operator::ctx::{Source, load_project};
-use ordo_operator::facts::{self, QueueEntry, RunList};
+use ordo_operator::facts::{self, QueueEntry, Reminders, RunList};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, FlowKind, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
@@ -31,6 +31,8 @@ pub struct Watching {
     pub record: Option<String>,
     /// The definitions, for a tab that tells of them.
     pub definitions: bool,
+    /// The obligations, the dismissed ones too.
+    pub obligations: bool,
 }
 
 /// The definitions as their tree had them at one moment. They are only shown: what a take or a
@@ -94,6 +96,8 @@ pub struct Snapshot {
     pub record: Option<Arc<RecordRead>>,
     /// The definitions, while a tab tells of them.
     pub defined: Option<Arc<Defined>>,
+    /// The obligations, while their tab is open.
+    pub reminders: Option<Reminders>,
 }
 
 impl Default for Snapshot {
@@ -105,6 +109,7 @@ impl Default for Snapshot {
             watched: None,
             record: None,
             defined: None,
+            reminders: None,
         }
     }
 }
@@ -127,6 +132,7 @@ impl Snapshot {
             watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
             record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
             defined: watching.definitions.then(defined),
+            reminders: watching.obligations.then(|| facts::reminders(store)),
         }
     }
 

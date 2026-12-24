@@ -687,8 +687,8 @@ mod tests {
 
     #[test]
     fn a_part_that_is_not_built_names_its_commands_d126() {
-        let text = meanwhile(Area::Tab(Tab::Obligations)).unwrap_or_default();
-        assert!(text.contains("\n  ordo dismiss <name>\n"), "{text}");
+        let text = meanwhile(Area::Tab(Tab::Tools)).unwrap_or_default();
+        assert!(text.contains("\n  ordo validate <file>\n"), "{text}");
         assert_eq!(meanwhile(Area::Palette), None);
     }
 
