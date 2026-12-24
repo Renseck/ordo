@@ -1700,7 +1700,10 @@ main phase ended), written when the run arrives at a finally step, before that s
   `output withheld until release`;
   `show --json` exits 0 with the withheld fields absent and `"released": false`; `show --output` exits 8.
 - `ordo log <run> [--step N] [--stream out|err|merged] [--text|--raw] [--tail N]`: `--tail` prints a header line
-  `-- <M> earlier lines omitted --`. Before release: exit 8.
+  `-- <M> earlier lines omitted --`. With `--raw` the line goes to stderr: stdout has stored bytes only. Before
+  release: exit 8.
+- What `show`, `log`, `runs` and `status` cannot read they tell on stderr, one line each, also with `--json`; the exit
+  code and the JSON stay as they are (D126).
 
 ### 12.5 Retention
 

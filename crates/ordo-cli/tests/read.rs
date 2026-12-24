@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Instant;
 
-use common::{Fixture, approve, code, err, out, submit};
+use common::{Fixture, approve, code, err, out, record, submit};
 
 const BLOCK: &str = r#"{"schema":1,"kind":"block","title":"read","executor":"sh",
   "script":"echo hello-$((40+2))\nordo_info secretish \"shown-$((1+1))\"\nordo_gate n $((3+4))","gates":[{"name":"n","eq":"7"}]}"#;
@@ -336,4 +336,66 @@ fn show_json_and_the_agent_view_are_the_same_bytes_in_every_release_state_d101()
     )
     .unwrap_or_else(|e| panic!("{e}"));
     same("record changed", false, true);
+}
+
+#[test]
+fn what_cannot_be_read_is_told_on_stderr_and_a_raw_tail_is_a_tail_d126() {
+    let f = Fixture::new("unread");
+    let id = submit(&f, BLOCK);
+    assert_eq!(approve(&f, &id), 0);
+    let shown = f.run(&["show", &id, "--json"], "");
+    assert!(json(&shown).get("choices").is_none(), "{}", out(&shown));
+    let run = record(&f)["run"].as_str().unwrap_or_default().to_owned();
+    let mut pty = f.pty(&["release", &run]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    let log = |args: &[&str]| f.run(&[&["log", id.as_str()][..], args].concat(), "");
+    let all = log(&["--raw", "--stream", "out"]).stdout;
+    let tail = log(&["--raw", "--stream", "out", "--tail", "1"]);
+    let lines: Vec<&[u8]> = all.split_inclusive(|b| *b == b'\n').collect();
+    assert_eq!(Some(&&tail.stdout[..]), lines.last(), "{}", err(&tail));
+    let told = format!("-- {} earlier lines omitted --", lines.len() - 1);
+    assert!(
+        lines.len() > 1 && err(&tail).contains(&told),
+        "{}",
+        err(&tail)
+    );
+
+    // A stream that is no file, a run without a journal that parses, and a queue that is none.
+    let runs = f.project_state().join("runs");
+    let bad = runs.join("r-20260101T000000Z-0bad");
+    std::fs::create_dir_all(bad.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
+    let index = runs.join(&run).join("steps").join("1").join("index.jsonl");
+    std::fs::remove_file(&index).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir(&index).unwrap_or_else(|e| panic!("{e}"));
+    let o = log(&["--stream", "merged"]);
+    assert!(
+        err(&o).contains("the output of step 1 is incomplete: index.jsonl"),
+        "{}",
+        err(&o)
+    );
+    let queue = f.project_state().join("queue");
+    let _ = std::fs::remove_dir_all(&queue);
+    std::fs::write(&queue, "").unwrap_or_else(|e| panic!("{e}"));
+    for args in [&["status"][..], &["status", "--json"]] {
+        let o = f.run(args, "");
+        assert_eq!(code(&o), 0);
+        assert!(
+            err(&o).contains("the queue cannot be read: "),
+            "{}",
+            err(&o)
+        );
+        assert!((out(&o) + &err(&o)).contains("0bad"), "{}", err(&o));
+    }
+    assert!(out(&f.run(&["status"], "")).contains("queued: unreadable"));
+    for args in [&["runs"][..], &["runs", "--json"]] {
+        let o = f.run(args, "");
+        assert!(
+            err(&o).contains("run unreadable: r-20260101T000000Z-0bad"),
+            "{}",
+            err(&o)
+        );
+        assert!(out(&o).contains(&run) && !out(&o).contains("0bad"));
+    }
 }

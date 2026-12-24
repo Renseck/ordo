@@ -7,7 +7,7 @@ use ordo_exec::visible::field;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ordo_model::facts::{Obligations, Observation, Status};
+use ordo_model::facts::{Obligations, Observation, Status, Unreadable};
 use ordo_operator::facts::{self, Stream};
 use ordo_store::QueueState;
 use ordo_store::view::{Seen, Target, declined_note, observe, seen, show_json, state_name, target};
@@ -28,6 +28,24 @@ fn warn(seen: &Seen, run: &str) {
     for w in seen.warnings(run) {
         note!("ordo: {w}");
     }
+}
+
+/// Tells on stderr what could not be read, so stdout stays what it was.
+fn unread(what: &str, errors: &[String]) {
+    for e in errors {
+        note!("ordo: {what} is incomplete: {}", field(e));
+    }
+}
+
+/// The last `n` lines of `bytes`, and how many come before them. A last line without its end is a
+/// line too.
+fn last_lines(bytes: &[u8], n: usize) -> (usize, &[u8]) {
+    let mut starts = vec![0];
+    let ends = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n');
+    starts.extend(ends.map(|(at, _)| at + 1).filter(|at| *at < bytes.len()));
+    let skip = starts.len().saturating_sub(n);
+    let from = starts.get(skip).copied().unwrap_or(bytes.len());
+    (skip, &bytes[from..])
 }
 
 /// Prints one step's status line, gate table, waivers, and (when released) infos and warnings.
@@ -180,16 +198,10 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     if output {
         let runs = record.steps.iter().chain(&record.finally);
         for s in runs.filter(|s| s.step_type == ordo_model::record::StepType::Run) {
-            let raw = std::fs::read(
-                store
-                    .run_dir(&run)
-                    .join("steps")
-                    .join(s.n.to_string())
-                    .join("out.raw"),
-            )
-            .unwrap_or_default();
+            let read = facts::output(store, &run, s.n, Stream::Out);
+            unread(&format!("the output of step {}", s.n), &read.errors);
             say!("--- step {} output ---", s.n);
-            for line in ordo_exec::normalise::normalise(&raw).lines {
+            for line in ordo_exec::normalise::normalise(&read.bytes).lines {
                 say!("{line}");
             }
         }
@@ -232,13 +244,22 @@ pub fn log(
             ));
         }
     };
-    let bytes = facts::output(store, &run, step, stream).bytes;
+    let read = facts::output(store, &run, step, stream);
+    unread(&format!("the output of step {step}"), &read.errors);
     if raw {
         use std::io::Write;
-        let _ = std::io::stdout().write_all(&bytes);
+        let (skip, bytes) = match tail {
+            Some(n) => last_lines(&read.bytes, n),
+            None => (0, &read.bytes[..]),
+        };
+        // stdout has stored bytes only.
+        if skip > 0 {
+            note!("-- {skip} earlier lines omitted --");
+        }
+        let _ = std::io::stdout().write_all(bytes);
         return Ok(Exit::Ok);
     }
-    let lines = ordo_exec::normalise::normalise(&bytes).lines;
+    let lines = ordo_exec::normalise::normalise(&read.bytes).lines;
     let skip = tail.map_or(0, |n| lines.len().saturating_sub(n));
     if skip > 0 {
         say!("-- {skip} earlier lines omitted --");
@@ -254,6 +275,9 @@ pub fn list(flag: Option<&Path>, want: Option<&str>, limit: usize, as_json: bool
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let facts = facts::runs(&state.store, want, limit)?;
+    for u in &facts.unreadable {
+        note!("ordo: {}", field(&u.line()));
+    }
     if as_json {
         return print_json(serde_json::to_value(&facts));
     }
@@ -346,6 +370,7 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
         return print_observed(&o.facts, as_json);
     }
     let facts = facts::status(&project, &state);
+    told(&facts);
     if as_json {
         return print_json(serde_json::to_value(&facts));
     }
@@ -356,7 +381,9 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     );
     say!(
         "queued: {}",
-        if facts.queued.is_empty() {
+        if facts.queue_error.is_some() {
+            "unreadable".into()
+        } else if facts.queued.is_empty() {
             "none".into()
         } else {
             facts.queued.join(", ")
@@ -383,6 +410,22 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     }
     print_obligations(&facts.obligations);
     Ok(Exit::Ok)
+}
+
+/// Tells on stderr what the facts have no field for: what could not be read.
+fn told(status: &Status) {
+    if let Some(e) = &status.queue_error {
+        note!("ordo: the queue cannot be read: {}", field(e));
+    }
+    if let Some(e) = &status.lock_error {
+        let what = "the operator client's lock cannot be tried; it is taken as held";
+        note!("ordo: {what}: {}", field(e));
+    }
+    // The others are in the facts.
+    let known = |u: &&Unreadable| status.unreadable_runs.iter().any(|k| k.run == u.run);
+    for u in status.active_unreadable.iter().filter(|u| !known(u)) {
+        note!("ordo: {}", field(&u.line()));
+    }
 }
 
 /// Prints the open obligations, highlighted: they never run anything (section 11.7).
@@ -436,4 +479,19 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
         say!("{k}: {v}");
     }
     Ok(Exit::Ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_lines;
+
+    #[test]
+    fn the_last_lines_are_kept_byte_for_byte() {
+        let all = b"one\r\ntwo\n\xffthree";
+        assert_eq!(last_lines(all, 1), (2, &b"\xffthree"[..]));
+        assert_eq!(last_lines(all, 2), (1, &b"two\n\xffthree"[..]));
+        assert_eq!(last_lines(all, 9), (0, &all[..]));
+        assert_eq!(last_lines(all, 0), (3, &b""[..]));
+        assert_eq!(last_lines(b"a\nb\n", 1), (1, &b"b\n"[..]));
+    }
 }

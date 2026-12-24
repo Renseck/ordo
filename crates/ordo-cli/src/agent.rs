@@ -108,12 +108,9 @@ pub fn submit_pipeline(
 
 fn enqueue(project: &Project, text: &str, as_json: bool) -> CmdResult {
     let state = ctx::state(project, true, &mut crate::term::Stdio)?;
-    let suffix = ordo_store::files::random_hex(2)
-        .map_err(|e| Fail::new(Exit::Internal, format!("random: {e}")))?;
-    let id = ordo_store::files::new_id('s', jiff::Timestamp::now(), &suffix);
-    state
+    let id = state
         .store
-        .enqueue(&id, text.as_bytes())
+        .enqueue_new(text.as_bytes())
         .map_err(|e| Fail::new(Exit::State, format!("queue: {e}")))?;
     if as_json {
         println!("{}", json!({ "schema": 1, "id": id }));

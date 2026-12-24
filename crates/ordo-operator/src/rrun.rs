@@ -214,8 +214,7 @@ pub fn prepare(
     )?;
     let inputs: BTreeMap<String, String> =
         serde_json::from_value(doc["inputs"].clone()).unwrap_or_default();
-    let suffix = ordo_store::files::random_hex(2).map_err(|e| e.to_string())?;
-    let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let run_id = store.new_run_id().map_err(|e| e.to_string())?;
     let name_of = |step: &str, var: &str| {
         declared
             .iter()

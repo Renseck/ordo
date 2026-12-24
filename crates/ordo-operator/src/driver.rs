@@ -129,8 +129,7 @@ pub fn prepare(
         var("PATH").as_deref(),
         var("PATHEXT").as_deref(),
     );
-    let suffix = ordo_store::files::random_hex(2).map_err(internal("random"))?;
-    let run_id = ordo_store::files::new_id('r', jiff::Timestamp::now(), &suffix);
+    let run_id = store.new_run_id().map_err(internal("run id"))?;
     let nonce = ordo_store::files::random_hex(16).map_err(internal("random"))?;
     crate::artifacts::check_roots(std::iter::once(&executor))
         .map_err(|e| Fail::new(Exit::Invalid, format!("executors.{name}: {e}")))?;

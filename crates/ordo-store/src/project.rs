@@ -6,6 +6,7 @@
 //! `queue/<id>.taken.json` (taken by the operator client until its run's `created` event is
 //! written).
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ordo_model::RunRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::files::write_atomic;
+use crate::files::{free_id, random_hex, write_atomic};
 
 /// A journal event: `t`, `mono_ms`, `ev` and event-specific fields (spec section 12.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +127,42 @@ impl ProjectStore {
 
     fn queue_path(&self, id: &str, state: &str) -> PathBuf {
         self.dir.join("queue").join(format!("{id}{state}.json"))
+    }
+
+    /// Queues a new submission under an id that no entry has; that id. Two agents can draw the same
+    /// one at the same time: a file in `tmp/` says whose it is until the entry is written.
+    pub fn enqueue_new(&self, bytes: &[u8]) -> io::Result<String> {
+        std::fs::create_dir_all(self.tmp())?;
+        let hold = |id: &str| self.tmp().join(format!("{id}.id"));
+        let mut free = |id: &str| {
+            let mut new = std::fs::OpenOptions::new();
+            match new.write(true).create_new(true).open(hold(id)) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            let states = ["", ".withdrawn", ".taken"];
+            let used = states.iter().any(|s| self.queue_path(id, s).exists());
+            if used {
+                std::fs::remove_file(hold(id))?;
+            }
+            Ok(!used)
+        };
+        let id = free_id('s', &mut || random_hex(2), &mut free)?;
+        let queued = self.enqueue(&id, bytes);
+        let _ = std::fs::remove_file(hold(&id));
+        queued.map(|()| id)
+    }
+
+    /// An id for a new run: no run has it, and this process gave it to no other. The run is made
+    /// only once the human approved the text that names it.
+    pub fn new_run_id(&self) -> io::Result<String> {
+        static GIVEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let mut free = |id: &str| {
+            let mut given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(!self.run_dir(id).exists() && given.insert(id.to_owned()))
+        };
+        free_id('r', &mut || random_hex(2), &mut free)
     }
 
     /// Writes a submission into the queue.
@@ -475,6 +512,20 @@ mod tests {
             ev: ev.into(),
             fields: fields.as_object().cloned().unwrap_or_default(),
         }
+    }
+
+    #[test]
+    fn a_new_submission_has_an_id_of_its_own_and_leaves_no_file_behind() {
+        let s = store("enqueue-new");
+        let queue = |text: &str| s.enqueue_new(text.as_bytes());
+        let ids = ["one", "two"].map(|t| queue(t).unwrap_or_else(|e| panic!("{e}")));
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(s.queued().map(|q| q.len()).ok(), Some(2));
+        let left = std::fs::read_dir(s.tmp()).map(Iterator::count);
+        assert_eq!(left.ok(), Some(0));
+        let run = s.new_run_id().unwrap_or_else(|e| panic!("{e}"));
+        assert!(crate::files::is_id('r', &run) && !s.run_dir(&run).exists());
+        let _ = std::fs::remove_dir_all(s.dir());
     }
 
     #[test]
