@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ordo_model::ProjectConfig;
+use ordo_model::facts::Leftover;
 use ordo_model::project::Executor;
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
@@ -23,6 +24,7 @@ use crate::ctx::Source;
 #[cfg(test)]
 use crate::desk::Point;
 use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
+use crate::driver::internal;
 
 pub use crate::admission::HeldLock;
 pub use crate::desk::{NotOffered, Tty};
@@ -53,6 +55,8 @@ pub enum FlowKind {
     Prune,
     /// The executor checks once more (D111).
     Check,
+    /// The deletion of leftover sensitive files once more (D112).
+    Leftovers,
 }
 
 impl std::fmt::Display for FlowKind {
@@ -66,6 +70,7 @@ impl std::fmt::Display for FlowKind {
             FlowKind::Dismiss(name) => write!(f, "dismiss {name}"),
             FlowKind::Prune => write!(f, "prune"),
             FlowKind::Check => write!(f, "executor checks"),
+            FlowKind::Leftovers => write!(f, "leftover deletion"),
         }
     }
 }
@@ -403,6 +408,36 @@ impl Supervisor {
         })
     }
 
+    /// Tries to delete every sensitive file that is left again, once the human says so (D112). Refused
+    /// while one is of a run that is under way here: that run deletes its own.
+    pub fn retry_leftovers(&self) -> Result<u64, Fail> {
+        let desk = Arc::clone(&self.desk);
+        self.launch(FlowKind::Leftovers, move |s, _, human| {
+            let files = left(&desk, s.store(), human)?;
+            if files.is_empty() {
+                say!(human, "no sensitive file is known to be left");
+                return Ok(Exit::Ok);
+            }
+            let n = files.len();
+            let prompt = format!("retry deleting {n} sensitive files now? [y/N] ");
+            if !yes(human, &Subject::none(), &prompt) {
+                say!(human, "nothing was tried");
+                return Ok(Exit::Ok);
+            }
+            // The question was about these files, and no others.
+            if left(&desk, s.store(), &mut Quietly)? != files {
+                let why = "the files that are left changed since the question; nothing was tried";
+                return Err(Fail::new(Exit::State, why));
+            }
+            let _busy = busy(&desk, Chore::LeftoverRetry)?;
+            let report = crate::recovery::retry_leftovers(s.store());
+            for line in report.map_err(internal("the leftover files"))? {
+                say!(human, "{line}");
+            }
+            Ok(Exit::Ok)
+        })
+    }
+
     /// What this console knows of each executor's check, with these definitions.
     pub fn checked(&self, config: &ProjectConfig, source: &Source) -> Vec<(String, Checked)> {
         let known = |e| self.session.checks.known(config, source, e);
@@ -710,6 +745,40 @@ fn busy(desk: &Arc<Desk>, chore: Chore) -> Result<Busy, Fail> {
     })
 }
 
+/// The sensitive files that are left. What cannot be read is said: its files are not known.
+fn left(desk: &Desk, store: &ProjectStore, out: &mut dyn Sink) -> Result<Vec<Leftover>, Fail> {
+    let all = crate::runs::all_leftovers(store);
+    for u in &all.unreadable {
+        say!(out, "{}", u.line());
+    }
+    let live = |f: &&Flow| f.ended.is_none();
+    let live: Vec<_> = desk.read(|s| {
+        s.flows
+            .values()
+            .filter(live)
+            .filter_map(Flow::run)
+            .collect()
+    });
+    match all.files.iter().find(|l| live.contains(&l.run)) {
+        None => Ok(all.files),
+        Some(l) => Err(Fail::new(
+            Exit::State,
+            format!(
+                "{} is under way and deletes its own files; try again when it ended",
+                l.run
+            ),
+        )),
+    }
+}
+
+/// Takes what is said, and shows it nowhere: the human read it a moment ago.
+struct Quietly;
+
+impl Sink for Quietly {
+    fn out(&mut self, _text: &str) {}
+    fn err(&mut self, _text: &str) {}
+}
+
 /// Refuses while a take, a start or a recovery is open that uses one of `executors`, or may: before
 /// its approval nothing says which it uses.
 fn free(desk: &Desk, store: &ProjectStore, executors: &[&str]) -> Result<(), Fail> {
@@ -801,6 +870,7 @@ fn target_of(kind: &FlowKind, run: Option<&str>) -> String {
         | FlowKind::Dismiss(x) => x,
         FlowKind::Prune => "prune",
         FlowKind::Check => "the executor checks",
+        FlowKind::Leftovers => "the leftover deletion",
     };
     run.unwrap_or(name).to_owned()
 }
@@ -877,7 +947,9 @@ fn answer(s: &mut State, at: usize, line: Line) -> Result<(), Fail> {
 fn leave(s: &mut State, id: u64) {
     let line = match s.flows.get(&id).map(|f| &f.kind) {
         Some(FlowKind::Offer(_)) => Line::Left,
-        Some(FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check) => Line::Interrupt,
+        Some(
+            FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check | FlowKind::Leftovers,
+        ) => Line::Interrupt,
         _ => return,
     };
     let mut open = s.questions.iter();
@@ -911,8 +983,8 @@ fn cause(f: &Flow) -> Option<Cause> {
         FlowKind::Start(id) => before(id, Cause::Start(id.clone())),
         FlowKind::Offer(_) if matches!(f.phase, Phase::Taken | Phase::Approval) => None,
         FlowKind::Offer(run) => Some(Cause::Run(f.run().unwrap_or_else(|| run.clone()))),
-        // While a check runs it is a chore, which refuses by itself.
-        FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check => None,
+        // Once their question is answered they are a chore, which refuses by itself.
+        FlowKind::Release(_) | FlowKind::Dismiss(_) | FlowKind::Check | FlowKind::Leftovers => None,
         FlowKind::Prune => Some(Cause::Prune),
     }
 }

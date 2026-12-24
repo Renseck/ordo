@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
@@ -813,11 +813,62 @@ pub fn tzdb() -> String {
     )
 }
 
+/// What hashing the output of the released runs found (D54).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Integrity {
+    /// The runs that were hashed, each with its warnings.
+    pub checked: BTreeMap<String, Vec<String>>,
+    /// How many are still to do.
+    pub left: usize,
+}
+
+/// Hashes the output of released runs that `known` does not have yet, for about `budget`: a large
+/// project takes several calls.
+pub fn integrity(
+    store: &ProjectStore,
+    runs: &RunList,
+    known: &Integrity,
+    budget: Duration,
+) -> Integrity {
+    let end = Instant::now() + budget;
+    let mut out = Integrity::default();
+    for r in runs.runs.iter().filter(|r| r.released) {
+        if let Some(found) = known.checked.get(&r.run) {
+            out.checked.insert(r.run.clone(), found.clone());
+            continue;
+        }
+        if Instant::now() >= end {
+            out.left += 1;
+            continue;
+        }
+        // One that cannot be read any more is among the unreadable runs at the next reading.
+        let Ok(mut s) = seen(store, &r.run) else {
+            continue;
+        };
+        s.rehash(store, &r.run);
+        out.checked.insert(r.run.clone(), s.warnings(&r.run));
+    }
+    out
+}
+
 /// `ordo doctor`; `agent_context` is the client's own finding. It changes nothing outside this
 /// process.
 pub fn doctor(flag: Option<&Path>, agent_context: bool) -> Result<Doctor, Fail> {
-    let facts = ctx::facts()?;
-    let resolved = ordo_store::statedir::resolve(&facts);
+    doctor_of(&ctx::facts()?, flag, agent_context)
+}
+
+/// The same from inside the operator client that has `session`; a console does not start in an
+/// agent's context (exit 14).
+pub fn diagnose(session: &Session) -> Result<Doctor, Fail> {
+    doctor_of(&session.facts()?, Some(&session.project().root), false)
+}
+
+fn doctor_of(
+    facts: &ordo_store::statedir::Facts,
+    flag: Option<&Path>,
+    agent_context: bool,
+) -> Result<Doctor, Fail> {
+    let resolved = ordo_store::statedir::resolve(facts);
     let project = ctx::load_project(flag);
     let shells = [Shell::Bash, Shell::Sh, Shell::Pwsh]
         .into_iter()
@@ -827,7 +878,7 @@ pub fn doctor(flag: Option<&Path>, agent_context: bool) -> Result<Doctor, Fail> 
         })
         .collect();
     let store = match (&project, &resolved) {
-        (Ok(p), Ok(r)) => Some(store_facts(p, r, &facts)),
+        (Ok(p), Ok(r)) => Some(store_facts(p, r, facts)),
         _ => None,
     };
     let resolved = resolved.as_ref();

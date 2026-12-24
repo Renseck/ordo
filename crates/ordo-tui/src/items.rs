@@ -68,6 +68,11 @@ impl Items {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn ids(&self) -> Vec<String> {
+        self.all.iter().map(|i| i.id.clone()).collect()
+    }
+
     pub(crate) fn selected(&self) -> Option<&Item> {
         let id = self.board.list.selected()?;
         self.all.iter().find(|i| i.id == id)
