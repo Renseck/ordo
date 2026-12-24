@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ordo_store::ProjectStore;
 use ordo_store::locks::ConsoleLock;
-use ordo_store::statedir::Facts;
+use ordo_store::statedir::{Facts, Resolved};
 
 use crate::admission::Admission;
 use crate::ctx::{self, Project, State};
@@ -27,6 +27,8 @@ pub struct Session {
     /// Why they could not be read again the last time.
     stale: Mutex<Option<String>>,
     pub(crate) store: ProjectStore,
+    /// The state dir, which stays the same for as long as the client runs (D106).
+    pub(crate) resolved: Resolved,
     /// What a test has instead of the environment.
     pub(crate) told: Option<Facts>,
     _console: ConsoleLock,
@@ -66,7 +68,9 @@ impl Session {
         state: State,
         on_failure: OnFailure,
     ) -> Result<Session, Fail> {
-        let store = state.store;
+        let State {
+            store, resolved, ..
+        } = state;
         let console = ConsoleLock::acquire(store.dir()).map_err(internal("console.lock"))?;
         let Some(console) = console else {
             return Err(Fail::new(
@@ -80,6 +84,7 @@ impl Session {
             current: Mutex::new(Arc::new(project)),
             stale: Mutex::default(),
             store,
+            resolved,
             told: None,
             _console: console,
             outer,

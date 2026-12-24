@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Arg, ArgAction, Command};
 use ordo_operator::supervisor::Supervisor;
 use ordo_operator::testing::Fixture;
+use ordo_operator::view::ViewFile;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -63,7 +64,7 @@ impl Operated {
         let f = Fixture::new(&format!("tui-{tag}"))?;
         before(&f);
         let s = Arc::new(Supervisor::new(Arc::new(f.session())));
-        let c = Console::new(Arc::clone(&s), setup());
+        let c = Console::new(Arc::clone(&s), setup(&f));
         Some(Operated { s, c, f })
     }
 
@@ -156,7 +157,15 @@ impl Operated {
     }
 }
 
-pub(crate) fn setup() -> Setup {
+/// The command line and the view defaults of a test: no colours, and UTC. They are a file of its
+/// own; the user's is not looked at.
+pub(crate) fn setup(f: &Fixture) -> Setup {
+    let path = f.root.join("console.toml");
+    if !path.exists() {
+        let text = "schema = 1\ncolour = \"never\"\ntime = \"utc\"\n";
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let view = ViewFile::at(Some(path)).unwrap_or_else(|f| panic!("{}", f.message));
     let flag = |name: &'static str| Arg::new(name).long(name).action(ArgAction::SetTrue);
     let root = Command::new("ordo")
         .version("1.2.3")
@@ -187,7 +196,10 @@ pub(crate) fn setup() -> Setup {
         );
     Setup {
         root,
-        theme: plain(),
+        view,
+        no_color: false,
+        dumb: false,
+        found: "--project".to_owned(),
         state_override: None,
     }
 }

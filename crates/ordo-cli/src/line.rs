@@ -10,6 +10,7 @@ use ordo_operator::failure::OnFailure;
 use ordo_operator::human::Sink;
 use ordo_operator::session::Session;
 use ordo_operator::supervisor::Supervisor;
+use ordo_operator::view::ViewFile;
 use ordo_tui::console::Setup;
 use ordo_tui::theme::Theme;
 
@@ -68,6 +69,7 @@ pub fn prune(project: Option<&Path>) -> CmdResult {
 /// `ordo console` (spec 17). What refuses it is printed before its screen opens.
 pub fn console(project: Option<&Path>) -> CmdResult {
     executes("console")?;
+    let view = ViewFile::load()?;
     let mut said = Said::default();
     let session = Session::open(project, OnFailure::Repair, &mut said)?;
     let supervisor = Arc::new(Supervisor::new(Arc::new(session)));
@@ -78,7 +80,13 @@ pub fn console(project: Option<&Path>) -> CmdResult {
     let state_dir = std::env::var_os("ORDO_STATE_DIR").filter(|v| !v.is_empty());
     let setup = Setup {
         root: crate::Cli::command(),
-        theme: Theme::new(!Theme::no_color(no_color.as_deref()), false),
+        view,
+        no_color: Theme::no_color(no_color.as_deref()),
+        dumb: std::env::var_os("TERM").is_some_and(|t| t == "dumb"),
+        found: match project {
+            Some(_) => "--project".to_owned(),
+            None => "found from the current directory".to_owned(),
+        },
         state_override: state_dir.map(|v| v.to_string_lossy().into_owned()),
     };
     ordo_tui::screen::run(supervisor, setup)

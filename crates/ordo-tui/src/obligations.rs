@@ -2,6 +2,7 @@
 //! They never run anything (spec 11.7).
 
 use ordo_operator::facts::{Obligation, Opener, Reminders, RunList};
+use ordo_operator::view::Clock;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
@@ -46,7 +47,7 @@ const COLUMNS: [Column; 4] = [
 const OPEN: &str = "open ";
 
 impl ObligationsTab {
-    pub(crate) fn update(&mut self, seen: Option<&Reminders>, runs: &RunList) {
+    pub(crate) fn update(&mut self, seen: Option<&Reminders>, runs: &RunList, clock: &Clock) {
         let Some(seen) = seen else {
             self.items.unread();
             return;
@@ -57,7 +58,7 @@ impl ObligationsTab {
         match &seen.open {
             Ok(open) => {
                 self.open = Some(open.len());
-                all.extend(open.iter().map(|o| self.open_one(o)));
+                all.extend(open.iter().map(|o| self.open_one(o, clock)));
             }
             Err(why) => {
                 self.open = None;
@@ -97,9 +98,9 @@ impl ObligationsTab {
                 word: "dismissed",
             };
             let mut out = Lines::default();
-            out.add("dismissed", &format!("{} by {}", d.at, d.by));
+            out.add("dismissed", &format!("{} by {}", clock.time(&d.at), d.by));
             out.add("note", &d.note);
-            openers(&mut out, &d.was);
+            openers(&mut out, &d.was, clock);
             let id = format!("dismissed {} {}", n + 1, d.was.name);
             self.runs.push((id.clone(), d.was.opener.run.clone()));
             all.push(Item {
@@ -112,13 +113,13 @@ impl ObligationsTab {
         self.items.set(all);
     }
 
-    fn open_one(&mut self, o: &Obligation) -> Item {
+    fn open_one(&mut self, o: &Obligation, clock: &Clock) -> Item {
         let mark = Mark {
             token: Token::Obligation,
             word: "open",
         };
         let mut out = Lines::default();
-        openers(&mut out, o);
+        openers(&mut out, o, clock);
         out.0
             .push_str("A step that closes it, or d with a note, ends it. It holds up nothing.\n");
         let id = format!("{OPEN}{}", o.name);
@@ -126,7 +127,7 @@ impl ObligationsTab {
         Item {
             id,
             part: "",
-            cells: cells(mark, &o.name, &o.opener.run, &o.opener.at),
+            cells: cells(mark, &o.name, &o.opener.run, &clock.time(&o.opener.at)),
             text: out.0,
         }
     }
@@ -158,8 +159,8 @@ fn unreadable(what: &str, why: &str) -> Item {
     }
 }
 
-fn openers(out: &mut Lines, o: &Obligation) {
-    let one = |o: &Opener| format!("run {} step {} at {}", o.run, o.step, o.at);
+fn openers(out: &mut Lines, o: &Obligation, clock: &Clock) {
+    let one = |o: &Opener| format!("run {} step {} at {}", o.run, o.step, clock.time(&o.at));
     out.add("opened by", &one(&o.opener));
     for earlier in o.previous.iter().rev() {
         out.add("before that", &one(earlier));

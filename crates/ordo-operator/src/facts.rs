@@ -841,6 +841,126 @@ pub fn tzdb() -> String {
     )
 }
 
+/// The state dir, and the projects it knows (D106).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    /// The root that this client uses for as long as it runs.
+    pub root: String,
+    /// Where that came from.
+    pub how: String,
+    /// The root of the next start and where it comes from, or why that would be refused.
+    pub next: Result<(String, String), String>,
+    /// `ORDO_STATE_DIR`.
+    pub override_dir: Option<String>,
+    /// The user config's path.
+    pub user_config: Option<String>,
+    /// `state_dir` in it.
+    pub user_state_dir: Option<String>,
+    /// Every root of every project.
+    pub known: Vec<KnownProject>,
+    /// Why the projects cannot be listed.
+    pub error: Option<String>,
+}
+
+/// A root of a project that has a directory in the state dir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownProject {
+    /// The project id.
+    pub id: String,
+    /// The root; empty when `project.json` cannot be read.
+    pub root: String,
+    /// Whether an operator client runs.
+    pub lock: Lock,
+}
+
+/// Who has a project's `console.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lock {
+    /// This client, for this root.
+    Here,
+    /// Another client; or this one, for another clone.
+    Running,
+    /// Nobody.
+    Free,
+    /// That cannot be known, for this reason.
+    Unknown(String),
+}
+
+/// The state dir and the projects in it. Each lock is tried once (D122): never call it in a loop.
+pub fn places(session: &Session) -> Places {
+    let resolved = &session.resolved;
+    let facts = session.facts();
+    let next = facts.as_ref().map_err(|f| f.message.clone());
+    let next = next.and_then(|f| ordo_store::statedir::resolve(f).map_err(|e| e.to_string()));
+    let shown = |p: &Path| p.display().to_string();
+    let facts = facts.unwrap_or_default();
+    let mut out = Places {
+        root: shown(&resolved.root),
+        how: resolved.how.describe().to_owned(),
+        next: next.map(|r| (shown(&r.root), r.how.describe().to_owned())),
+        override_dir: facts.override_dir.as_deref().map(shown),
+        user_config: facts.user_config_path.as_deref().map(shown),
+        user_state_dir: facts.user_state_dir.clone(),
+        known: Vec::new(),
+        error: None,
+    };
+    let observable = ordo_store::statedir::locks_observable(&facts, resolved);
+    let dirs = match std::fs::read_dir(resolved.root.join("projects")) {
+        Ok(dirs) => dirs.filter_map(Result::ok).map(|d| d.path()),
+        Err(e) => {
+            out.error = Some(e.to_string());
+            return out;
+        }
+    };
+    let mut dirs: Vec<_> = dirs.filter(|d| d.is_dir()).collect();
+    dirs.sort();
+    for dir in dirs {
+        known(&mut out.known, session, dir, observable);
+    }
+    out
+}
+
+fn known(
+    all: &mut Vec<KnownProject>,
+    session: &Session,
+    dir: std::path::PathBuf,
+    observable: bool,
+) {
+    let own = dir == session.store().dir();
+    let looked = || match console_lock_free(&dir) {
+        Ok(true) => Lock::Free,
+        Ok(false) => Lock::Running,
+        Err(e) => Lock::Unknown(e.to_string()),
+    };
+    let lock = match (own, observable) {
+        // Its own is not tried.
+        (true, _) => Lock::Running,
+        (_, false) => Lock::Unknown("locks do not cross WSL and Windows (D15)".to_owned()),
+        _ => looked(),
+    };
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    let file = match ProjectStore::new(dir).roots() {
+        Ok(file) => file,
+        Err(e) => {
+            all.push(KnownProject {
+                id: name.unwrap_or_default(),
+                root: String::new(),
+                lock: Lock::Unknown(format!("project.json: {e}")),
+            });
+            return;
+        }
+    };
+    let here = session.project().root.to_string_lossy().into_owned();
+    for root in file.roots {
+        let here = own && root.path == here;
+        all.push(KnownProject {
+            id: file.id.clone(),
+            root: root.path,
+            lock: if here { Lock::Here } else { lock.clone() },
+        });
+    }
+}
+
 /// What hashing the output of the released runs found (D54).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Integrity {

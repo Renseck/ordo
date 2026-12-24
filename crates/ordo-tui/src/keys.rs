@@ -321,6 +321,7 @@ pub const PANES: [Pane; 27] = [
             key("S", "save"),
             key("u", "undo"),
             key("D", "show the defaults"),
+            key("r", "look at the known projects again"),
         ],
     ),
     typing(

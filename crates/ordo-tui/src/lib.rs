@@ -26,6 +26,7 @@ pub mod read;
 pub mod record;
 mod runs;
 pub mod screen;
+mod settings;
 pub mod text;
 pub mod theme;
 pub mod token;

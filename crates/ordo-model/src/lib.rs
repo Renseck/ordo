@@ -12,6 +12,7 @@ pub mod project;
 pub mod record;
 pub mod submission;
 pub mod user;
+pub mod view;
 
 pub use gate::{
     GateSpec, IntBounds, IntOperand, ParsedValue, Rotation, SetOperand, SetSpec, TimeBounds,

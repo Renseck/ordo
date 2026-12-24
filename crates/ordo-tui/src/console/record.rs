@@ -95,10 +95,11 @@ fn drawn(read: &RecordRead, agent: bool) -> Vec<(RecordTab, String)> {
         ..Snapshot::default()
     });
     let mut out = Vec::new();
+    let defaults = (&ordo_model::view::ViewConfig::default()).into();
     for tab in RecordTab::ALL {
         let mut text = String::new();
         for next in [false, true] {
-            let mut view = RecordView::new(read.run.clone(), agent);
+            let mut view = RecordView::new(read.run.clone(), Some(agent), &defaults);
             view.open(tab);
             view.update(&seen, plain());
             if next {

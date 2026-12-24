@@ -44,12 +44,18 @@ pub(crate) enum Act {
     Entry(String),
     /// Ask whether to cancel this flow's run.
     Cancel(u64),
-    /// Show this run's record; as the agent sees it, or all of it.
-    Record(String, bool),
+    /// Show this run's record; as the agent sees it, or all of it, or as the settings have it.
+    Record(String, Option<bool>),
     /// Validate this file, or this text.
     Validate(Option<String>, String),
     /// Let the human type a text to validate.
     Type,
+    /// Change the selected view default.
+    Change,
+    /// Ask whether to write the view defaults.
+    Save,
+    /// Go to the project with this root.
+    Switch(std::path::PathBuf),
     /// Let the human type a line.
     Ask(LineFor),
     /// Say this.
@@ -71,6 +77,10 @@ pub(crate) enum LineFor {
     Tail,
     /// The file to validate.
     Path,
+    /// The value of the selected view default.
+    Number,
+    /// The directory of the project to go to.
+    Project,
 }
 
 impl LineFor {
@@ -81,6 +91,8 @@ impl LineFor {
             LineFor::Limit => "how many runs",
             LineFor::Tail => "how many lines (all, or a number)",
             LineFor::Path => "file to validate (from the project root)",
+            LineFor::Number => "a number above 0",
+            LineFor::Project => "directory of the project",
         }
     }
 }

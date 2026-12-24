@@ -4,6 +4,7 @@ use ordo_model::record::RunState;
 use ordo_operator::facts::{RunList, RunSummary};
 use ordo_operator::human::{Kind, Phase};
 use ordo_operator::supervisor::{About, Asked, FlowKind, FlowView, Supervisor};
+use ordo_operator::view::Clock;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
@@ -78,8 +79,20 @@ impl NeedsTab {
         flows: &[FlowView],
         asked: &[Asked],
         seen: &Snapshot,
+        clock: &Clock,
     ) {
         self.items = items(supervisor, flows, asked, &seen.runs);
+        for i in &mut self.items {
+            if matches!(i.what, What::Blocked { .. }) {
+                i.title = clock.text(&i.title);
+                i.detail = i
+                    .detail
+                    .split('\n')
+                    .map(|l| clock.text(l))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
         self.waiting = seen.waiting(supervisor);
         self.messages = messages(supervisor, flows, seen);
         let row = |i: &Item| Row {
@@ -151,7 +164,7 @@ impl Tabbed for NeedsTab {
                 flow: Some(flow), ..
             } => Act::Watch(flow, false),
             What::Blocked { .. } | What::Unrepaired => Act::Run(i.name.clone()),
-            What::Unreleased => Act::Record(i.name.clone(), false),
+            What::Unreleased => Act::Record(i.name.clone(), None),
             What::Offer | What::Refused | What::Unread => return self.answer(),
         })
     }
@@ -212,6 +225,7 @@ fn name(flow: &FlowView) -> String {
         FlowKind::Prune => "prune",
         FlowKind::Check => "check",
         FlowKind::Leftovers => "deletion",
+        FlowKind::Save => "console.toml",
     };
     flow.run.clone().unwrap_or_else(|| own.to_owned())
 }

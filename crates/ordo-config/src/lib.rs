@@ -14,6 +14,7 @@ pub mod pipeline;
 
 use std::path::{Path, PathBuf};
 
+use ordo_model::view::ViewConfig;
 use ordo_model::{Pipeline, ProjectConfig, SCHEMA_MAJORS, StartRequest, Submission, UserConfig};
 use serde::de::DeserializeOwned;
 
@@ -171,6 +172,11 @@ pub fn project_from_toml(text: &str) -> Result<ProjectConfig, LoadError> {
 /// Loads a user config.
 pub fn user_config_from_toml(text: &str) -> Result<UserConfig, LoadError> {
     from_toml("user config", text)
+}
+
+/// Loads a `console.toml` (D108).
+pub fn view_config_from_toml(text: &str) -> Result<ViewConfig, LoadError> {
+    from_toml("console.toml", text)
 }
 
 /// Loads a block submission.

@@ -2057,8 +2057,9 @@ run; 6 Project `Enter` check output and snapshot, `c` run checks again (D111), `
 `Enter` details, `x` retry deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste
 buffer (typed or pasted text, line breaks included; F2 validates it as `validate -` reads stdin, Esc drops it), `k`
 kind override, `Enter` view a schema or a command's help; 9 Settings `Enter` edit or switch, `S` save to
-`console.toml`, `u` undo unsaved changes, `D` show the defaults; record view ← → tabs, `A`, `r`, `n`, `p`, `o`, `R`,
-`J`, Esc back.
+`console.toml`, `u` undo unsaved changes, `D` show the defaults, `r` look at the known projects again (their locks are
+tried once per opening of the tab and per `r`, never in a loop, D122); record view ← → tabs, `A`, `r`, `n`, `p`, `o`,
+`R`, `J`, Esc back.
 
 The command palette (`:`) is the parity index (D115): it lists every `ordo` command and flag with the tab and key that
 does it in the console, so the CLI's vocabulary works as navigation (`:show <run-id>`, `:approve <sub-id>`,

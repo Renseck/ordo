@@ -657,7 +657,7 @@ mod tests {
     fn what_has_no_place_says_why_and_a_project_is_never_ignored() {
         let says = enter("schema record --write");
         assert_eq!(says, "ordo schema --write: command line only (D117)");
-        assert!(enter("log r-1 --project x").contains("9 Settings is not built yet"));
+        assert_eq!(enter("log r-1 --project x"), "to --project <dir>");
     }
 
     #[test]
@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn a_part_that_is_not_built_names_its_commands_d126() {
-        let text = meanwhile(Area::Tab(Tab::Settings)).unwrap_or_default();
+        let text = meanwhile(Area::ProjectSwitch).unwrap_or_default();
         assert!(text.contains("\n  ordo --project <dir>\n"), "{text}");
         assert_eq!(meanwhile(Area::Palette), None);
     }

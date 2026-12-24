@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ordo_exec::visible::field;
 use ordo_operator::Event;
 use ordo_operator::facts::Stream;
+use ordo_operator::view::{Clock, LogStream, View};
 use ordo_operator::watched::{RecordRead, Watch, Watched};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -142,7 +143,20 @@ struct Fields<'a> {
     tab: RecordTab,
     /// What stands before a field that is withheld from the agent.
     withheld: &'a str,
+    clock: &'a Clock,
 }
+
+/// The fields that hold a time of ordo's own. Another text that is a time is a value, and stays as
+/// it is.
+const TIMES: [&str; 7] = [
+    "created",
+    "steps.started",
+    "steps.ended",
+    "steps.gates.waiver.at",
+    "approvals.at",
+    "release.at",
+    "cancel.at",
+];
 
 impl Fields<'_> {
     fn line(&mut self, deep: usize, name: &str, value: &str) {
@@ -185,6 +199,10 @@ impl Fields<'_> {
                     self.out.push_str(&format!("{}| {l}\n", "  ".repeat(deep)));
                 }
             }
+            Value::String(s) if TIMES.contains(&at) => {
+                let time = self.clock.time(s);
+                self.line(deep, name, &field(&time));
+            }
             Value::String(s) => self.line(deep, name, &field(s)),
             Value::Array(list) if list.is_empty() => self.line(deep, name, "none"),
             Value::Array(list) => {
@@ -218,6 +236,7 @@ pub(crate) struct RecordView {
     stream: Stream,
     raw: bool,
     seen: Arc<Snapshot>,
+    clock: Clock,
     text: Text,
     /// What `text` is of; another tab, step or view begins at its first line.
     of: Option<(RecordTab, bool, usize, Stream, bool)>,
@@ -226,14 +245,15 @@ pub(crate) struct RecordView {
 }
 
 impl RecordView {
-    pub(crate) fn new(run: String, agent: bool) -> RecordView {
+    pub(crate) fn new(run: String, agent: Option<bool>, view: &View) -> RecordView {
         RecordView {
             run,
             tab: RecordTab::Summary,
-            agent,
+            agent: agent.unwrap_or(view.agent_view),
             step: 0,
-            stream: Stream::Merged,
-            raw: false,
+            stream: opens(view),
+            raw: view.log_raw,
+            clock: Clock::new(view.utc),
             seen: Arc::default(),
             text: Text::default(),
             of: None,
@@ -380,6 +400,7 @@ impl RecordView {
             out: String::new(),
             tab: self.tab,
             withheld,
+            clock: &self.clock,
         };
         if self.tab == RecordTab::Summary {
             summary(out, read);
@@ -447,6 +468,15 @@ impl RecordView {
             out.push_str(&format!("CANNOT BE READ: {}\n", field(e)));
         }
         out.push_str(&w.output);
+    }
+}
+
+/// The stream that an output opens with.
+pub(crate) fn opens(view: &View) -> Stream {
+    match view.log_stream {
+        LogStream::Out => Stream::Out,
+        LogStream::Err => Stream::Err,
+        LogStream::Merged => Stream::Merged,
     }
 }
 

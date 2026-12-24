@@ -163,6 +163,8 @@ impl Fixture {
             .unwrap_or_else(|f| panic!("{}", f.message));
         let state = self.state(state);
         let facts = state.facts.clone();
+        // As every command that writes does.
+        crate::ctx::check_root(&project, &state.store).unwrap_or_else(|f| panic!("{}", f.message));
         let started = Session::start(project, state, OnFailure::Repair);
         let mut session = started.unwrap_or_else(|f| panic!("{}", f.message));
         session.told = Some(facts);
@@ -236,6 +238,17 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// Holds the `console.lock` of a project's state dir, as another client would, until it is dropped.
+pub fn hold_console_lock(dir: &std::path::Path) -> ordo_store::locks::ConsoleLock {
+    let held = ordo_store::locks::ConsoleLock::acquire(dir).unwrap_or_else(|e| panic!("{e}"));
+    held.unwrap_or_else(|| panic!("it is held already"))
+}
+
+/// Whether nobody holds it.
+pub fn lock_is_free(dir: &std::path::Path) -> bool {
+    ordo_store::locks::console_lock_free(dir).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// What a scripted client does with a running step's output.

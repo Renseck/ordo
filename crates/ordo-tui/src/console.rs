@@ -11,6 +11,7 @@ use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
 use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Supervisor};
+use ordo_operator::view::{Clock, Colour, View as Defaults, ViewFile};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -35,6 +36,7 @@ use crate::quiet::Quiet;
 use crate::read::{Snapshot, Watching};
 use crate::record::{RecordTab, RecordView};
 use crate::runs::RunsTab;
+use crate::settings::SettingsTab;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::Token;
@@ -44,10 +46,35 @@ use crate::tools::ToolsTab;
 pub struct Setup {
     /// The command line, for the palette.
     pub root: Command,
-    /// How everything is drawn.
-    pub theme: Theme,
+    /// The view defaults (D108).
+    pub view: ViewFile,
+    /// `NO_COLOR` is set (V41).
+    pub no_color: bool,
+    /// The terminal says that it has no colours (`TERM=dumb`).
+    pub dumb: bool,
+    /// How the project was found: by its flag, or from the directory ordo was started in.
+    pub found: String,
     /// The value of `ORDO_STATE_DIR` when it is set.
     pub state_override: Option<String>,
+}
+
+/// What the console keeps for as long as it runs, whichever project it shows.
+struct Kept {
+    root: Command,
+    no_color: bool,
+    dumb: bool,
+    state_override: Option<String>,
+}
+
+impl Kept {
+    fn theme(&self, view: &Defaults) -> Theme {
+        let colour = match view.colour {
+            Colour::Auto => !self.dumb,
+            Colour::Always => true,
+            Colour::Never => false,
+        };
+        Theme::new(colour && !self.no_color, view.ascii)
+    }
 }
 
 /// The start sequence, on its own screen (spec 17.5).
@@ -120,7 +147,10 @@ impl View {
 /// The console.
 pub struct Console {
     supervisor: Arc<Supervisor>,
-    setup: Setup,
+    setup: Kept,
+    view: Defaults,
+    clock: Clock,
+    theme: Theme,
     start: Option<StartUp>,
     tab: Tab,
     /// The last one is on top, and has the keys.
@@ -136,6 +166,9 @@ pub struct Console {
     project: ProjectTab,
     health: HealthTab,
     tools: ToolsTab,
+    settings: SettingsTab,
+    /// `console.toml` as it was just written.
+    saved: Arc<Mutex<Option<ViewFile>>>,
     typed: Prompt,
     /// The question that keys go to, as the last drawing showed it.
     to: Option<u64>,
@@ -157,17 +190,30 @@ pub struct Console {
 impl Console {
     /// Opens it with the start sequence, which begins now.
     pub fn new(supervisor: Arc<Supervisor>, setup: Setup) -> Console {
+        let settings = SettingsTab::new(setup.view, setup.found);
+        let view = settings.view();
+        let setup = Kept {
+            root: setup.root,
+            no_color: setup.no_color,
+            dumb: setup.dumb,
+            state_override: setup.state_override,
+        };
         Console {
             start: Some(StartUp::begin(&supervisor)),
             supervisor,
+            theme: setup.theme(&view),
+            clock: Clock::new(view.utc),
+            view,
             setup,
+            settings,
+            saved: Arc::default(),
             tab: Tab::NeedsYou,
             views: Vec::new(),
             palette: None,
             line: None,
             needs: NeedsTab::default(),
             queue: QueueTab::default(),
-            runs: RunsTab::default(),
+            runs: RunsTab::new(&view),
             pipelines: PipelinesTab::default(),
             obligations: ObligationsTab::default(),
             project: ProjectTab::default(),
@@ -202,6 +248,7 @@ impl Console {
             output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
             record: None,
             definitions: defined.into_iter().any(open),
+            places: open(Tab::Settings).then(|| self.settings.reading()),
             validate: open(Tab::Tools).then(|| self.tools.wants()).flatten(),
             health: open(Tab::Health),
             in_use: open(Tab::Project),
@@ -224,6 +271,7 @@ impl Console {
     /// Called before every drawing.
     pub fn update(&mut self, seen: Arc<Snapshot>) {
         self.seen = seen;
+        self.view_changes();
         let flows = self.supervisor.flows();
         let before = std::mem::replace(&mut self.flows, flows);
         // One that began and ended since the last time was never seen open; it is told too.
@@ -259,27 +307,53 @@ impl Console {
             Err(why) => (&[][..], Some(why.as_str())),
         };
         self.queue.update(entries, error, &self.flows, &project);
-        self.runs.update(&self.seen, &self.flows, self.setup.theme);
+        self.runs
+            .update(&self.seen, &self.flows, &self.clock, self.theme);
         self.pipelines.update(self.seen.defined.as_ref());
         if let Some(id) = self.pipelines.missing() {
             self.not_there(Tab::Pipelines, &id);
         }
         let (defined, in_use) = (self.seen.defined.as_ref(), self.seen.in_use.as_ref());
-        self.project.update(defined, in_use, &self.seen.runs);
+        self.project
+            .update(defined, in_use, &self.seen.runs, &self.clock);
         let version = self.setup.root.render_version();
         self.health.update(&self.supervisor, &self.seen, &version);
         let validated = self.seen.validated.as_ref();
         self.tools.update(defined, validated, &self.setup.root);
         let reminders = self.seen.reminders.as_ref();
-        self.obligations.update(reminders, &self.seen.runs);
+        self.obligations
+            .update(reminders, &self.seen.runs, &self.clock);
+        let places = self.seen.places.as_ref().map(|(_, p)| p);
+        self.settings.update(&self.supervisor, places);
         if let Some(id) = self.obligations.missing() {
             self.not_there(Tab::Obligations, &id);
         }
         let needs = &mut self.needs;
-        needs.update(&self.supervisor, &self.flows, &self.asked, &self.seen);
+        let (flows, asked) = (&self.flows, &self.asked);
+        needs.update(&self.supervisor, flows, asked, &self.seen, &self.clock);
         if let Some(View::Record(record)) = self.views.last_mut() {
-            record.update(&self.seen, self.setup.theme);
+            record.update(&self.seen, self.theme);
         }
+    }
+
+    /// Uses the view defaults as they are now.
+    fn view_changes(&mut self) {
+        let saved = self
+            .saved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(file) = saved {
+            self.settings.saved(file);
+        }
+        let now = self.settings.view();
+        if now == self.view {
+            return;
+        }
+        let was = std::mem::replace(&mut self.view, now);
+        self.runs.changed(&was, &now);
+        self.theme = self.setup.theme(&now);
+        self.clock = Clock::new(now.utc);
     }
 
     /// The view of a flow that ended before it showed anything has nothing to read; how it
@@ -576,7 +650,7 @@ impl Console {
             self.say(&format!("{id} has no run yet, and no record"));
             return;
         }
-        let mut record = RecordView::new(id, false);
+        let mut record = RecordView::new(id, None, &self.view);
         let given = |flag| {
             let set = args.map(|a| a.try_get_one::<bool>(flag));
             matches!(set, Some(Ok(Some(true))))
@@ -604,6 +678,9 @@ impl Console {
     }
 
     fn open(&mut self, tab: Tab) {
+        if tab == Tab::Settings {
+            self.settings.look();
+        }
         self.tab = tab;
         self.views.clear();
     }
@@ -712,6 +789,9 @@ impl Console {
         match given {
             // The list narrows while it is typed.
             (LineFor::Filter, text) => self.filter(&text),
+            (LineFor::Project, text) if ended && !text.trim().is_empty() => {
+                self.act(Act::Switch(text.trim().into()));
+            }
             (what, text) if ended => {
                 self.says.clear();
                 let given = self.tab().map(|tab| tab.typed(what, &text));
@@ -729,7 +809,7 @@ impl Console {
         }
     }
 
-    /// The open tab, once it is built.
+    /// The open tab.
     fn tab(&mut self) -> Option<&mut dyn Tabbed> {
         match self.tab {
             Tab::NeedsYou => Some(&mut self.needs),
@@ -740,7 +820,7 @@ impl Console {
             Tab::Project => Some(&mut self.project),
             Tab::Health => Some(&mut self.health),
             Tab::Tools => Some(&mut self.tools),
-            _ => None,
+            Tab::Settings => Some(&mut self.settings),
         }
     }
 
@@ -851,9 +931,23 @@ impl Console {
             }
             Act::Cancel(flow) => self.cancel(flow),
             Act::Record(run, agent) => {
-                let record = RecordView::new(run, agent);
+                let record = RecordView::new(run, agent, &self.view);
                 self.views.push(View::Record(Box::new(record)));
             }
+            Act::Change => {
+                if let Some(act) = self.settings.step() {
+                    self.act(act);
+                }
+            }
+            Act::Save => {
+                let file = self.settings.file().clone();
+                let flow = self.supervisor.save_view(file, Arc::clone(&self.saved));
+                self.launched(&FlowKind::Save, flow);
+            }
+            Act::Switch(root) => self.say(&format!(
+                "going to {} is not built yet (P2-T40)",
+                root.display()
+            )),
             Act::Validate(file, text) => self.tools.validate(file, text),
             Act::Type => {
                 let mut text = Text::default();
@@ -904,7 +998,7 @@ impl Console {
         match typed_char(key) {
             Some(':') => self.palette = Some(Palette::new(self.setup.root.clone())),
             Some('?') => {
-                let text = keys::help(self.setup.theme);
+                let text = keys::help(self.theme);
                 self.read("keys", (Area::Palette, "help"), &text);
             }
             Some('q') => self.close(),
@@ -1011,7 +1105,7 @@ impl Console {
     }
 
     fn paint(&mut self, f: &mut Frame) {
-        let theme = self.setup.theme;
+        let theme = self.theme;
         let (header, keys) = (self.header(), self.keys());
         let line = self.line.as_ref();
         let chrome = Chrome {
@@ -1140,6 +1234,8 @@ mod queue;
 mod record;
 #[cfg(test)]
 mod runs;
+#[cfg(test)]
+mod settings;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

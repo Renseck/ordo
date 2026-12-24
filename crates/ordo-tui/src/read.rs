@@ -13,7 +13,9 @@ use ordo_model::facts::{
 use ordo_model::pipeline::Pipeline;
 use ordo_model::record::RunState;
 use ordo_operator::ctx::{Source, load_project};
-use ordo_operator::facts::{self, Integrity, Kind, QueueEntry, Reminders, RunList, WindowFacts};
+use ordo_operator::facts::{
+    self, Integrity, Kind, Places, QueueEntry, Reminders, RunList, WindowFacts,
+};
 use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
@@ -43,6 +45,8 @@ pub struct Watching {
     pub health: bool,
     /// What the human wants validated.
     pub validate: Option<Arc<Validate>>,
+    /// Which reading of the state dir's projects is wanted; each is made once.
+    pub places: Option<u64>,
 }
 
 /// Something to validate.
@@ -230,6 +234,8 @@ pub struct Snapshot {
     pub integrity: Option<Integrity>,
     /// What came of the last thing to validate.
     pub validated: Option<Arc<Validated>>,
+    /// The state dir's projects, and which reading it is.
+    pub places: Option<(u64, Arc<Places>)>,
 }
 
 impl Default for Snapshot {
@@ -246,6 +252,7 @@ impl Default for Snapshot {
             diagnosis: None,
             integrity: None,
             validated: None,
+            places: None,
         }
     }
 }
@@ -289,7 +296,13 @@ impl Snapshot {
             let now = || Arc::new(v.now(supervisor));
             done.cloned().unwrap_or_else(now)
         };
+        let places = |n: u64| {
+            let done = before.places.as_ref().filter(|(was, _)| *was == n);
+            let now = || (n, Arc::new(facts::places(supervisor.session())));
+            done.cloned().unwrap_or_else(now)
+        };
         Snapshot {
+            places: watching.places.map(places),
             validated: watching.validate.as_ref().map(validated),
             diagnosis: watching.health.then(diagnosis),
             integrity: watching.health.then(integrity),

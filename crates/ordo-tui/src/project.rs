@@ -9,6 +9,7 @@ use ordo_model::project::{DirtyMode, LintSeverity, ReleaseMode, TreePolicy};
 use ordo_model::record::CheckState;
 use ordo_operator::facts::RunList;
 use ordo_operator::supervisor::{Checked, HeldLock};
+use ordo_operator::view::Clock;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
@@ -63,6 +64,7 @@ impl ProjectTab {
         defined: Option<&Arc<Defined>>,
         in_use: Option<&InUse>,
         runs: &RunList,
+        clock: &Clock,
     ) {
         let (Some(defined), Some(in_use)) = (defined, in_use) else {
             self.items.unread();
@@ -82,15 +84,15 @@ impl ProjectTab {
         }
         // Who holds a lock does not depend on whether the definitions can be read.
         self.runs.clear();
-        self.locks(&mut all, &in_use.locks, runs);
+        self.locks(&mut all, &in_use.locks, runs, clock);
         if let Ok(d) = &defined.read {
             allowed(&mut all, d);
-            windows(&mut all, d);
+            windows(&mut all, d, clock);
         }
         self.items.set(all);
     }
 
-    fn locks(&mut self, all: &mut Vec<Item>, held: &[HeldLock], runs: &RunList) {
+    fn locks(&mut self, all: &mut Vec<Item>, held: &[HeldLock], runs: &RunList, clock: &Clock) {
         for lock in held {
             let mut out = Lines::default();
             out.add("lock", &lock.name);
@@ -113,14 +115,16 @@ impl ProjectTab {
         }
         let blocked = runs.runs.iter().filter(|r| !r.ended);
         for run in blocked {
-            let Some(by) = &run.blocked else { continue };
+            let Some(by) = run.blocked.as_ref().map(|by| clock.text(by)) else {
+                continue;
+            };
             let mut out = Lines::default();
             out.add("run", &format!("{}  {}", run.run, run.title));
-            out.add("waits for", by);
+            out.add("waits for", &by);
             let id = format!("waiting {}", run.run);
             self.runs.push((id.clone(), run.run.clone()));
             let state = Cell::Mark(Token::Blocked.into());
-            all.push(item(LOCKS, id, &run.run, state, by.clone(), out.0));
+            all.push(item(LOCKS, id, &run.run, state, by, out.0));
         }
     }
 }
@@ -323,7 +327,7 @@ fn allowed(all: &mut Vec<Item>, d: &Definitions) {
     ));
 }
 
-fn windows(all: &mut Vec<Item>, d: &Definitions) {
+fn windows(all: &mut Vec<Item>, d: &Definitions, clock: &Clock) {
     let version = &d.tzdb;
     for (n, w) in d.windows.iter().enumerate() {
         let b = &w.window;
@@ -344,7 +348,10 @@ fn windows(all: &mut Vec<Item>, d: &Definitions) {
             false => ("not now", Token::Queued),
         };
         match &w.next {
-            Some((from, until)) => out.add(word, &format!("from {from} until {until}")),
+            Some((from, until)) => {
+                let (from, until) = (clock.time(from), clock.time(until));
+                out.add(word, &format!("from {from} until {until}"));
+            }
             None => out.add(word, "no next time was found"),
         }
         out.add("time zones", version);
