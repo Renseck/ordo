@@ -2137,12 +2137,25 @@ Rejected:
 
 - Removing the entry without a line: the submitter still has to submit it again.
 
-## D141 Input counts again after a quiet moment
+## D141 Input counts again after a quiet moment (amended 2026-12-24)
 
 Decision: when the prompt line gets another question, and after every answer, the console drops input until none came
-for 100 ms. The time is counted from the moment the question is on the screen and from the last input that was dropped,
-so what was typed while the screen was drawn is dropped, and a paste to its end however long it is.
+for 100 ms. The quiet moment is one in which the console looked and nothing came; time in which it did not look does
+not count. So only looks that waited to their end without an event add up to the 100 ms, never the time that drawing,
+reading the disk or a stall takes. The count starts once the question is on the screen, and again at every key or paste
+that is dropped; another event (a resize, the release of a key) neither counts nor starts it again. What was typed while
+the screen was drawn is dropped, and so is a paste, however long it is, while its keys follow each other within 100 ms.
 (S17.4)
+
+Limits: a paste that itself pauses for longer than 100 ms cannot be told from typing. A paste that the terminal sends as
+one event is seen only when all of it is there; one that takes longer than that to arrive counts when it is complete.
+
+The Enter that ends the passthrough of a tty step (D113) counts from 100 ms after the step's end by the clock. After a
+stall, an Enter typed for the step can take its last screen away early; it answers nothing, for the quiet moment starts
+when the console has the terminal back, and drops what follows that Enter.
+
+Amended because the time was taken from the clock: when the console stood still for 100 ms between drawing a question
+and reading, the keys of a paste that waited meanwhile counted as new ones and answered it.
 
 Rationale: a paste arrives as single keys (V37) and can still be under way when the queue is empty for an instant.
 Dropping only what waits at that moment lets the rest of it answer the next question, or act as keys of a tab.

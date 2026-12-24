@@ -1,9 +1,10 @@
 //! A moment in which input is dropped. When the prompt line gets another question, or an answer
 //! was given, what was typed or pasted before that can still be under way: a terminal sends a
-//! paste as single keys, one after another (V37). So input counts again only once none came for a
-//! moment.
+//! paste as single keys, one after another (V37). So input counts again only once the console
+//! looked for a moment and none was there. The clock does not tell that: after a stall the keys
+//! that waited meanwhile would be new ones (D141).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long nothing may come. The keys of a paste follow each other much faster; a human who
 /// read the question answers it later.
@@ -12,25 +13,28 @@ pub const QUIET: Duration = Duration::from_millis(100);
 /// Whether input is dropped now.
 #[derive(Debug, Default)]
 pub(crate) struct Quiet {
-    since: Option<Instant>,
+    /// How long the console still has to look and find nothing.
+    left: Option<Duration>,
 }
 
 impl Quiet {
-    /// Input is dropped from now on, until none came for [`QUIET`].
-    pub(crate) fn start(&mut self, now: Instant) {
-        self.since = Some(now);
+    /// Input is dropped from now on, until the console looked for [`QUIET`] and none came.
+    pub(crate) fn start(&mut self) {
+        self.left = Some(QUIET);
     }
 
-    /// Whether the input that came at `now` is dropped.
-    pub(crate) fn drops(&mut self, now: Instant) -> bool {
-        let Some(since) = self.since else {
-            return false;
-        };
-        if now.saturating_duration_since(since) >= QUIET {
-            self.since = None;
+    /// The console looked for input for `waited`, to the end of that time, and there was none.
+    pub(crate) fn looked(&mut self, waited: Duration) {
+        let left = self.left.map(|left| left.saturating_sub(waited));
+        self.left = left.filter(|left| !left.is_zero());
+    }
+
+    /// Whether the input that was just read is dropped.
+    pub(crate) fn drops(&mut self) -> bool {
+        if self.left.is_none() {
             return false;
         }
-        self.since = Some(now);
+        self.start();
         true
     }
 }
@@ -40,15 +44,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_paste_of_any_length_is_dropped_to_its_end() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
+    fn only_looks_that_found_nothing_end_it_and_input_starts_it_again() {
+        let look = QUIET / 2;
         let mut quiet = Quiet::default();
-        assert!(!quiet.drops(start));
-        quiet.start(start);
-        assert!((0..50).all(|n| quiet.drops(at(n * 90))));
-        let last = 49 * 90;
-        assert!(!quiet.drops(at(last + 100)));
-        assert!(!quiet.drops(at(last + 101)), "it is over");
+        assert!(!quiet.drops());
+        quiet.start();
+        // However long a paste is, and with a look between its keys.
+        for _ in 0..50 {
+            assert!(quiet.drops());
+            quiet.looked(look);
+        }
+        assert!(quiet.drops());
+        quiet.looked(look);
+        quiet.looked(look);
+        assert!(!quiet.drops());
+        assert!(!quiet.drops(), "it is over");
     }
 }

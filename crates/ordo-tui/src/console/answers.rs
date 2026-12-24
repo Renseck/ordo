@@ -272,9 +272,9 @@ fn a_key_from_before_the_question_was_drawn_answers_nothing() {
     o.key(KeyCode::Enter);
     let seen = o.see();
     assert!(seen.contains("n to decline >  "), "{seen}");
-    // Drawn; these came right behind it, within the quiet window (D141).
+    // Drawn; these came right behind it, within the quiet moment (D141).
     for code in [KeyCode::Char('n'), KeyCode::Enter] {
-        o.c.input(Input::Key(KeyEvent::from(code)), o.now);
+        o.c.input(Input::Key(KeyEvent::from(code)));
         let seen = o.see();
         assert!(seen.contains("n to decline >  "), "{seen}");
     }

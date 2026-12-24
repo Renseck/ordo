@@ -41,7 +41,7 @@ fn a_start_that_fails_ends_the_console_with_its_error() {
     let mut c = crate::console::Console::new(o.s.clone(), crate::testing::setup());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while c.ended().is_none() && std::time::Instant::now() < end {
-        c.update(Default::default(), std::time::Instant::now());
+        c.update(Default::default());
         std::thread::yield_now();
     }
     let Some(Err(fail)) = c.ended() else {

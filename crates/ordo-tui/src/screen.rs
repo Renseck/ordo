@@ -11,7 +11,7 @@ use ordo_operator::supervisor::{Supervisor, Tty};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     Clear, ClearType, EnterAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -87,7 +87,7 @@ fn show(
         }
         if let Some(step) = foreground.wanted() {
             screen.lend(foreground, step).map_err(lost)?;
-            console.returned(Instant::now());
+            console.returned();
         }
         for text in panics.after(&mut told) {
             supervisor.note(&format!("ordo has a defect: {text}"));
@@ -97,7 +97,7 @@ fn show(
         }
         let version = supervisor.wait(u64::MAX, Duration::ZERO);
         let drawn = Instant::now();
-        console.update(Arc::clone(&seen), drawn);
+        console.update(Arc::clone(&seen));
         if let Some(end) = console.ended() {
             return Ok(end.clone());
         }
@@ -107,7 +107,7 @@ fn show(
         let draw = screen.0.draw(|f| console.draw(f));
         draw.map_err(lost)?;
         // What was typed while the drawing was under way was typed without seeing it.
-        console.shown(Instant::now());
+        console.shown();
         // One event at a time: what it asks for is on the screen before the next one counts.
         let changed = || {
             let read = reader
@@ -117,26 +117,57 @@ fn show(
                 || supervisor.wait(version, Duration::ZERO) != version
                 || drawn.elapsed() > REDRAW
         };
-        if let Some(input) = next(&changed).map_err(lost)? {
-            console.input(input, Instant::now());
+        if let Some(input) = next(&mut Typed, &mut console, &changed).map_err(lost)? {
+            console.input(input);
         }
     }
 }
 
-/// The next input, or `None` when there is something else to draw.
-fn next(changed: &dyn Fn() -> bool) -> std::io::Result<Option<Input>> {
+/// Where the events come from.
+trait Events {
+    /// Whether an interrupt came as a signal since the last time.
+    fn interrupted(&mut self) -> bool;
+    /// Waits for an event, `wait` at most; `false` when that time went by without one.
+    fn poll(&mut self, wait: Duration) -> std::io::Result<bool>;
+    /// The event that [`Events::poll`] found.
+    fn read(&mut self) -> std::io::Result<Event>;
+}
+
+/// The terminal's.
+struct Typed;
+
+impl Events for Typed {
+    fn interrupted(&mut self) -> bool {
+        ordo_exec::take_interrupt()
+    }
+    fn poll(&mut self, wait: Duration) -> std::io::Result<bool> {
+        event::poll(wait)
+    }
+    fn read(&mut self) -> std::io::Result<Event> {
+        event::read()
+    }
+}
+
+/// The next input, or `None` when there is something else to draw. `console` is told of every
+/// look that found nothing: only those make a quiet moment (D141).
+fn next(
+    events: &mut dyn Events,
+    console: &mut Console,
+    changed: &dyn Fn() -> bool,
+) -> std::io::Result<Option<Input>> {
     loop {
-        if ordo_exec::take_interrupt() {
+        if events.interrupted() {
             let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
             return Ok(Some(Input::Key(key)));
         }
-        if !event::poll(LOOK)? {
+        if !events.poll(LOOK)? {
+            console.looked(LOOK);
             if changed() {
                 return Ok(None);
             }
             continue;
         }
-        if let Some(input) = input(event::read()?) {
+        if let Some(input) = input(events.read()?) {
             return Ok(Some(input));
         }
     }
@@ -232,5 +263,229 @@ impl Panics {
         drop(std::panic::take_hook());
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use ratatui::crossterm::event::KeyEventKind;
+
+    use super::*;
+    use crate::testing::Operated;
+
+    /// Longer than the quiet moment.
+    const STALL: Duration = Duration::from_millis(150);
+
+    /// What happens at the terminal, one after another.
+    #[derive(Clone)]
+    enum Step {
+        /// The console stands still before it looks.
+        StallBeforeLook,
+        /// It stands still between the look that found the event and the reading of it.
+        StallBeforeRead,
+        /// The next event comes this much later, within one look.
+        Gap(u64),
+        /// A look finds nothing.
+        Nothing,
+        /// An interrupt comes as a signal.
+        Interrupt,
+        Event(Event),
+    }
+
+    struct Script(VecDeque<Step>);
+
+    impl Script {
+        fn stall(&mut self, at: fn(&Step) -> bool) {
+            if self.0.pop_front_if(|s| at(s)).is_some() {
+                std::thread::sleep(STALL);
+            }
+        }
+    }
+
+    impl Events for Script {
+        fn interrupted(&mut self) -> bool {
+            let interrupt = |s: &mut Step| matches!(s, Step::Interrupt);
+            self.0.pop_front_if(interrupt).is_some()
+        }
+        fn poll(&mut self, wait: Duration) -> std::io::Result<bool> {
+            self.stall(|s| matches!(s, Step::StallBeforeLook));
+            if let Some(Step::Gap(ms)) = self.0.pop_front_if(|s| matches!(s, Step::Gap(_))) {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            let nothing = self.0.pop_front_if(|s| matches!(s, Step::Nothing));
+            if nothing.is_some() || self.0.is_empty() {
+                std::thread::sleep(wait);
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        fn read(&mut self) -> std::io::Result<Event> {
+            self.stall(|s| matches!(s, Step::StallBeforeRead));
+            match self.0.pop_front() {
+                Some(Step::Event(event)) => Ok(event),
+                _ => Err(std::io::Error::other("the script has no event here")),
+            }
+        }
+    }
+
+    fn keys(text: &str) -> Vec<Step> {
+        let code = |c| match c {
+            '\r' => KeyCode::Enter,
+            c => KeyCode::Char(c),
+        };
+        let key = |c| Step::Event(Event::Key(KeyEvent::from(code(c))));
+        text.chars().map(key).collect()
+    }
+
+    /// `text` with `step` before each of its keys.
+    fn each(step: &Step, text: &str) -> Vec<Step> {
+        let both = |key| [step.clone(), key];
+        keys(text).into_iter().flat_map(both).collect()
+    }
+
+    /// The console's loop, until everything in `steps` happened; what is on the screen then.
+    fn play(o: &mut Operated, steps: impl IntoIterator<Item = Step>) -> String {
+        let mut script = Script(steps.into_iter().collect());
+        while !script.0.is_empty() {
+            o.see();
+            let input = next(&mut script, &mut o.c, &|| true);
+            if let Some(input) = input.unwrap_or_else(|e| panic!("{e}")) {
+                o.c.input(input);
+            }
+        }
+        o.see()
+    }
+
+    /// Everything that was typed or pasted before a question, as it can reach the loop after it.
+    fn late(text: &str) -> Vec<(&'static str, Vec<Step>)> {
+        let paste = || Step::Event(Event::Paste(text.replace('\r', "\n")));
+        let long = text.repeat(12);
+        vec![
+            ("before the look", each(&Step::StallBeforeLook, text)),
+            ("before the read", each(&Step::StallBeforeRead, text)),
+            (
+                "one event, before the look",
+                vec![Step::StallBeforeLook, paste()],
+            ),
+            (
+                "one event, before the read",
+                vec![Step::StallBeforeRead, paste()],
+            ),
+            ("with short gaps", each(&Step::Gap(20), &long)),
+            ("with a look between", each(&Step::Nothing, &long)),
+        ]
+    }
+
+    /// Plays each way in which `text` can come late; the question that begins with `prompt`
+    /// stays, with nothing typed. The quiet moment starts anew each time, as a new question does.
+    fn answers_nothing(o: &mut Operated, prompt: &str, text: &str) {
+        for (how, steps) in late(text) {
+            o.c.returned();
+            let before: Vec<_> = o.s.questions().iter().map(|a| a.question.id).collect();
+            let seen = play(o, steps);
+            let row = seen.lines().find(|l| l.contains(prompt));
+            let typed = row.and_then(|l| l.rsplit_once(" >"));
+            let typed = typed.map(|(_, t)| t.trim_matches(['"', ' ']).to_owned());
+            assert_eq!(typed.as_deref(), Some(""), "{how}:\n{seen}");
+            let after: Vec<_> = o.s.questions().iter().map(|a| a.question.id).collect();
+            assert_eq!(before, after, "{how}: another question");
+        }
+    }
+
+    /// A quiet moment, and then these keys.
+    fn later(text: &str) -> Vec<Step> {
+        let mut steps = vec![Step::Nothing, Step::Nothing];
+        steps.extend(keys(text));
+        steps
+    }
+
+    #[test]
+    fn what_waited_during_a_stall_answers_no_hash_and_no_yes_or_no_d141() {
+        let Some(mut o) = Operated::new("stall") else {
+            return;
+        };
+        let sub = o.f.queue(1, "true");
+        o.take(&sub);
+        o.until("approve: type");
+        answers_nothing(&mut o, "approve: type", "n\r");
+        let interrupt = [Step::Nothing, Step::Nothing, Step::Interrupt];
+        play(&mut o, interrupt);
+        o.until("leave without approving?");
+        answers_nothing(&mut o, "leave without approving?", "y\r");
+        // The human's own, after it, is an answer.
+        play(&mut o, later("y\r"));
+        o.until("ended, exit 5");
+    }
+
+    #[test]
+    fn what_waited_during_a_stall_waives_nothing_d141() {
+        let waivable = r#"schema = 1
+id = "gate"
+kind = "pipeline"
+title = "a gate"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "soft"
+  type = "run"
+  executor = "sh"
+  script = "ordo_gate n 8"
+  gates = [{ name = "n", eq = "7", waivable = true }]
+"#;
+        let put = |f: &ordo_operator::testing::Fixture| f.put("pipelines/gate.toml", waivable);
+        let Some(mut o) = Operated::with("waiver", put) else {
+            return;
+        };
+        let flow = o.s.start("gate", &[]);
+        let flow = flow.unwrap_or_else(|f| panic!("{}", f.message));
+        o.c.watch(flow, true);
+        o.until("approve: type");
+        o.approve();
+        o.until("note to waive it");
+        answers_nothing(&mut o, "note to waive it", "fine\r");
+        play(&mut o, later("known\r"));
+        o.until("ended, exit 0");
+    }
+
+    #[test]
+    fn only_a_key_or_a_paste_starts_the_quiet_moment_again_d141() {
+        let Some(mut o) = Operated::new("quiet") else {
+            return;
+        };
+        let sub = o.f.queue(1, "true");
+        o.take(&sub);
+        o.until("approve: type");
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+        // Neither is quiet, nor does it break the quiet.
+        for event in [Event::Resize(140, 40), Event::Key(release)] {
+            o.c.returned();
+            let mut steps = vec![Step::Nothing, Step::Event(event.clone())];
+            steps.extend(keys("1"));
+            let seen = play(&mut o, steps);
+            assert!(seen.contains("n to decline >  "), "{event:?}:\n{seen}");
+            let mut steps = vec![Step::Nothing, Step::Event(event.clone()), Step::Nothing];
+            steps.extend(keys("1"));
+            let seen = play(&mut o, steps);
+            assert!(seen.contains("n to decline > 1"), "{event:?}:\n{seen}");
+            o.key(KeyCode::Backspace);
+        }
+        // An interrupt is a typed Ctrl-C: dropped, and one that starts it again.
+        o.c.returned();
+        let steps = [
+            Step::Nothing,
+            Step::Interrupt,
+            Step::Nothing,
+            Step::Interrupt,
+        ];
+        let seen = play(&mut o, steps);
+        assert!(seen.contains("n to decline >  "), "{seen}");
+        play(&mut o, [Step::Nothing, Step::Nothing, Step::Interrupt]);
+        o.until("leave without approving?");
     }
 }

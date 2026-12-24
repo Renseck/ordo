@@ -2073,8 +2073,9 @@ one. A place that is not built yet says so and names the command to use instead 
 Input (V37): the console acts on `KeyEventKind::Press` only (the release of the Enter that started it can be its first
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key
 rule may depend on telling them apart. Input that arrived before a question was shown never answers it: from the moment
-another question gets the keys, and from every answer on, input is dropped until none came for 100 ms (D141). A paste
-into the question that is shown works, up to its first line break.
+another question gets the keys, and from every answer on, input is dropped until the console looked for input for 100 ms
+and found none; time in which it did not look does not count (D141). A paste into the question that is shown works, up
+to its first line break.
 
 Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that
 flow asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question

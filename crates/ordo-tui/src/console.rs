@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::Duration;
 
 use clap::{ArgMatches, Command};
 use ordo_operator::ctx::Source;
@@ -197,7 +197,7 @@ impl Console {
 
     /// Takes in what changed: the flows, their questions, and what was last read from disk.
     /// Called before every drawing.
-    pub fn update(&mut self, seen: Arc<Snapshot>, now: Instant) {
+    pub fn update(&mut self, seen: Arc<Snapshot>) {
         self.seen = seen;
         let flows = self.supervisor.flows();
         let before = std::mem::replace(&mut self.flows, flows);
@@ -223,7 +223,7 @@ impl Console {
         let to = self.asking().map(|a| a.question.id);
         if self.to != to {
             // What was typed for the one before, or for a pane, is not for this one.
-            self.quiet.start(now);
+            self.quiet.start();
             self.to = to;
         }
         self.typed.follow(to);
@@ -306,14 +306,20 @@ impl Console {
         self.says = text.lines().map(str::to_owned).collect();
     }
 
-    /// Input from the terminal, which came at `now`.
-    pub fn input(&mut self, input: Input, now: Instant) {
+    /// The program around it looked for input for `waited`, to the end of that time, and there
+    /// was none.
+    pub fn looked(&mut self, waited: Duration) {
+        self.quiet.looked(waited);
+    }
+
+    /// Input from the terminal.
+    pub fn input(&mut self, input: Input) {
         let (key, paste) = match input {
             Input::Key(key) => (key, None),
             Input::Paste(text) => (KeyEvent::from(KeyCode::Null), Some(text)),
             Input::Resize => return,
         };
-        if self.quiet.drops(now) || self.small || self.end.is_some() {
+        if self.quiet.drops() || self.small || self.end.is_some() {
             return;
         }
         if self.start.is_some() {
@@ -329,17 +335,17 @@ impl Console {
         } else if self.line.is_some() {
             self.line_key(key, paste);
         } else if let Some(asked) = self.asking().cloned() {
-            self.answer_key(&asked, key, paste, now);
-        } else if !self.view_key(key, now) && !self.tab_key(key) {
+            self.answer_key(&asked, key, paste);
+        } else if !self.view_key(key) && !self.tab_key(key) {
             self.global_key(key);
         }
     }
 
     /// A key for the prompt line (D118): each stands for an answer of line mode.
-    fn answer_key(&mut self, asked: &Asked, key: KeyEvent, paste: Option<String>, now: Instant) {
+    fn answer_key(&mut self, asked: &Asked, key: KeyEvent, paste: Option<String>) {
         if let Some(text) = paste {
             let given = self.typed.insert(&text);
-            self.answer(asked, given, now);
+            self.answer(asked, given);
             return;
         }
         if let Some(to) = movement(key) {
@@ -361,28 +367,28 @@ impl Console {
                 self.type_here(false);
                 None
             }
-            _ if is_ctrl_c(key) && !own && kind == Kind::RunHash => return self.leave(asked, now),
+            _ if is_ctrl_c(key) && !own && kind == Kind::RunHash => return self.leave(asked),
             _ if is_ctrl_c(key) && !own => self.typed.give(Line::Interrupt),
             KeyCode::Char('q') if blank && !own && kind == Kind::RunHash => {
-                return self.put_aside(asked, now);
+                return self.put_aside(asked);
             }
             KeyCode::Esc if !own && matches!(kind, Kind::RunHash | Kind::StepHash) => {
-                return self.put_aside(asked, now);
+                return self.put_aside(asked);
             }
             // The empty line: no, nothing, keep waiting.
             KeyCode::Esc => self.typed.give(Line::Text(String::new())),
             _ if is_ctrl_c(key) => self.typed.give(Line::Text(String::new())),
             _ => typed_char(key).and_then(|c| self.typed.insert(c.encode_utf8(&mut [0; 4]))),
         };
-        self.answer(asked, given, now);
+        self.answer(asked, given);
     }
 
-    fn answer(&mut self, asked: &Asked, given: Option<(u64, Line)>, now: Instant) {
+    fn answer(&mut self, asked: &Asked, given: Option<(u64, Line)>) {
         let Some((_, line)) = given.filter(|(id, _)| *id == asked.question.id) else {
             return;
         };
         // The rest of a paste is not for what comes next.
-        self.quiet.start(now);
+        self.quiet.start();
         if let Err(f) = self.supervisor.answer(asked, line) {
             self.say(&f.message);
         }
@@ -396,22 +402,22 @@ impl Console {
 
     /// Esc at a document: an offer stays open, an approve step keeps its question, a take is
     /// not left without D105's question.
-    fn put_aside(&mut self, asked: &Asked, now: Instant) {
+    fn put_aside(&mut self, asked: &Asked) {
         let offer = self.flow(asked.flow).map(|f| &f.kind);
         if matches!(offer, Some(FlowKind::Offer(_))) {
             self.supervisor.leave_offer(asked.flow);
             self.views.pop();
-            self.quiet.start(now);
+            self.quiet.start();
         } else if asked.question.kind == Kind::StepHash {
             self.views.pop();
         } else {
-            self.leave(asked, now);
+            self.leave(asked);
         }
     }
 
     /// Asks D105's question.
-    fn leave(&mut self, asked: &Asked, now: Instant) {
-        self.quiet.start(now);
+    fn leave(&mut self, asked: &Asked) {
+        self.quiet.start();
         self.cancel(asked.flow);
     }
 
@@ -554,7 +560,7 @@ impl Console {
     }
 
     /// A key for what lies over the tab; whether it was one.
-    fn view_key(&mut self, key: KeyEvent, now: Instant) -> bool {
+    fn view_key(&mut self, key: KeyEvent) -> bool {
         let Some(view) = self.views.last_mut() else {
             return false;
         };
@@ -578,7 +584,7 @@ impl Console {
                 let holds = open.find(own).cloned();
                 match holds {
                     // Leaving a view that holds a take asks first, wherever the keys go.
-                    Some(asked) => self.put_aside(&asked, now),
+                    Some(asked) => self.put_aside(&asked),
                     None => _ = self.views.pop(),
                 }
             }
@@ -881,16 +887,16 @@ impl Console {
     }
 
     /// The console has the terminal again: a tty step ended.
-    pub fn returned(&mut self, now: Instant) {
+    pub fn returned(&mut self) {
         self.gives = None;
-        self.quiet.start(now);
+        self.quiet.start();
     }
 
-    /// The last drawing is on the screen since `now`. Only what is typed after its question was
+    /// The last drawing is on the screen. Only what is typed after its question was
     /// there answers it.
-    pub fn shown(&mut self, now: Instant) {
+    pub fn shown(&mut self) {
         if std::mem::take(&mut self.fresh) {
-            self.quiet.start(now);
+            self.quiet.start();
         }
     }
 

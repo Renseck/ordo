@@ -71,7 +71,8 @@ stays: several runs at once, each approved by the same short hash. Only one oper
 - It needs a terminal of at least 100x30. Below that it shows only the counts and takes no key; runs go on.
 - `q` or Ctrl-C closes it, and is refused while a run or an approval is open, naming it. Closing the terminal's window
   cannot be refused: the steps are killed and the next start offers the recovery.
-- What is typed or pasted before a question is on the screen, or within 100 ms after it, answers nothing (D141).
+- What is typed or pasted before a question is on the screen, or before the console then found no input for 100 ms,
+  answers nothing (D141).
 - A `tty` step waits, with nothing of it started, until `f` gives it the terminal. The console then leaves the screen
   and every key goes to the program, except Ctrl-]. When the step ended its last output stays until Enter. Other runs
   go on meanwhile; a question of theirs waits.
