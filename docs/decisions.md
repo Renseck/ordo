@@ -2150,6 +2150,15 @@ the screen was drawn is dropped, and so is a paste, however long it is, while it
 Limits: a paste that itself pauses for longer than 100 ms cannot be told from typing. A paste that the terminal sends as
 one event is seen only when all of it is there; one that takes longer than that to arrive counts when it is complete.
 
+A look that found nothing is no proof that nothing waits. On Windows crossterm 0.29 reads one input record per turn, and
+when the time is up after one that is no event of its own (a Shift, Ctrl or Alt, the first half of a surrogate pair, a
+digit of an Alt code, a menu event) it says "nothing", whatever waits behind it. So the look that would end the quiet
+moment is made again up to 32 times without waiting, each of which takes one such record; when one finds an event, input
+was there and the look does not count. An earlier look needs no such proof: what it missed still waits at the last one.
+What remains: a row of more than 32 such records counts as an empty look, and two of those end the quiet moment. Each of
+these looks asks the console host. On a busy machine (six copies of the console's tests at once) the 32 take 1.4 ms at
+the median, 117 ms at p99 and 191 ms at most, so input can count up to 0.2 s later there. (P2-T45)
+
 The Enter that ends the passthrough of a tty step (D113) counts from 100 ms after the step's end by the clock. After a
 stall, an Enter typed for the step can take its last screen away early; it answers nothing, for the quiet moment starts
 when the console has the terminal back, and drops what follows that Enter.
@@ -2211,6 +2220,8 @@ with its uncommitted changes, the command, the result, the time and the failing 
 - further runs of a test that failed three times, or first failed 30 minutes ago (SET ASIDE). A later green gate of
   another tree lifts it; one of the same tree is luck and does not.
 
+D145 took `-Crash` away and added the stress step, planned red runs and the log of refusals.
+
 A `PreToolUse` hook, `.claude/hooks/guard.ps1`, blocks the direct calls and names the right one. It looks at the first
 word of each command of a line. It guards against mistakes and is no security boundary. `onFailure` is `block`: with
 the script gone, Claude Code 2.1.322 blocked every shell call (probed 2026-12-22).
@@ -2227,3 +2238,36 @@ Rejected:
   checked that the process lived.
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
+
+## D145 A stress step before a push, and fewer guards
+
+Decision, from the retro of P2b (P2-T45):
+
+- `dev.ps1 stress` runs the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once, and counts the
+  failures per test. A program in which no test ran is a failure. When its time is up (15 minutes unless told otherwise)
+  it says "unfinished", exit 4, which is never green. `push-review` refuses a tree whose test programs changed since
+  origin/main and that has no green stress run. A test program is the test with the code it tests, so every change under
+  `crates/` or in `Cargo.toml` and `Cargo.lock` counts, and only a run of all of them does.
+- `dev.ps1 gate` has a time limit: 20 minutes in total unless told otherwise (`-Minutes`). When it is up, the process
+  trees that this gate started are killed and nothing else, the steps that were running and the tests that libtest had
+  reported as running long are named, the ledger gets the entry, and the exit is 4: unfinished, never green. A gate had
+  stood still for 74 minutes on one `pwsh`, and nobody saw it. A process whose parent ended before it is not found.
+- `repeat -Expect fail` is a planned red run: it does not count towards SET ASIDE, and it is red when no test fails.
+- `-Crash` is gone. A crash of rustc, clippy-driver or the linker is still written to `crashes.txt`; `-Because` allows
+  the rerun. The crash rule for `planrun generate` stays in `docs/planrun.md`.
+- The hook lets a plain list of the WSL distros pass (`wsl -l`, `--list`, `--status`).
+- dev.ps1 writes its refusals to the ledger, and the hook a line per blocked call, its first three words, to
+  `target/dev/blocked.jsonl`. When that line cannot be written the call is blocked all the same.
+
+What the stress step does not catch: races that only Linux has (CI is the only place for most of those tests), defects
+that need a stall, as D141's did, and races that are rarer than its runs. Green says "not seen".
+
+Rationale: three CI runs of P2b were red on races in tests that had passed every check on a quiet machine. The stress
+step showed both Windows races on the commits that had them, and one more that nobody had seen. Of the pruned guards,
+`-Crash` was never used and the WSL rule had blocked a harmless call.
+
+Rejected:
+
+- The stress step in CI: 15 rounds took 18 and 26 minutes, and were green with a race in the tree.
+- Key methods that only the test helpers may call: the call that failed in run 51523443308 was in a helper.
+- A script that checks a report against its envelope: it sees whether a point is named, not whether it was done.

@@ -29,6 +29,11 @@ impl Quiet {
         self.left = left.filter(|left| !left.is_zero());
     }
 
+    /// Whether a look of `waited` that finds nothing ends the quiet moment.
+    pub(crate) fn ends_after(&self, waited: Duration) -> bool {
+        self.left.is_some_and(|left| left <= waited)
+    }
+
     /// Whether the input that was just read is dropped.
     pub(crate) fn drops(&mut self) -> bool {
         if self.left.is_none() {
@@ -49,6 +54,7 @@ mod tests {
         let mut quiet = Quiet::default();
         assert!(!quiet.drops());
         quiet.start();
+        assert!(!quiet.ends_after(look) && quiet.ends_after(QUIET));
         // However long a paste is, and with a look between its keys.
         for _ in 0..50 {
             assert!(quiet.drops());
@@ -56,8 +62,9 @@ mod tests {
         }
         assert!(quiet.drops());
         quiet.looked(look);
+        assert!(quiet.ends_after(look));
         quiet.looked(look);
         assert!(!quiet.drops());
-        assert!(!quiet.drops(), "it is over");
+        assert!(!quiet.drops() && !quiet.ends_after(QUIET), "it is over");
     }
 }

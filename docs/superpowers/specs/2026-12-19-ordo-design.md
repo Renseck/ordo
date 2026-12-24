@@ -2204,7 +2204,8 @@ handover follows P1a. The task ranges are in the roadmap's P1 row.
 
 P2 is one phase with this spec's section 17 and three generated plans, task numbers continuous (`P2-T<n>`): P2a (the
 operator library and line mode, P2-T1..P2-T12), P2b (the console up to the real terminal and passthrough,
-P2-T13..P2-T33, then P2-T44) and P2c (the other tabs and the project switch, P2-T34..P2-T43) (D57, D126, D144).
+P2-T13..P2-T33, then P2-T44) and P2c (P2-T45, then the other tabs and the project switch, P2-T34..P2-T43) (D57, D126,
+D144, D145).
 P2's exit criteria hold after P2c.
 
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).

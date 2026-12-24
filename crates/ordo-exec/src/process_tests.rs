@@ -23,18 +23,6 @@ impl Control for Never {
     }
 }
 
-struct CancelAfter(u32);
-
-impl Control for CancelAfter {
-    fn cancel_requested(&mut self) -> bool {
-        self.0 = self.0.saturating_sub(1);
-        self.0 == 0
-    }
-    fn now(&self) -> String {
-        "t".into()
-    }
-}
-
 fn temp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ordo-proc-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -122,19 +110,25 @@ fn a_timeout_kills_the_tree_and_leaves_no_rc() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn cancel_kills_the_tree() {
-    let Some(sh) = shells::for_test(Shell::Sh) else {
-        return;
-    };
-    let dir = temp("cancel");
-    let (run, _, _) = run(
-        &spec(&sh, &["-s"], "PATH=/usr/bin:/bin:$PATH\nsleep 30\n"),
-        &dir,
-        &mut CancelAfter(4),
-    );
-    assert_eq!((run.rc, run.killed, run.end), (None, true, End::Cancelled));
-    let _ = std::fs::remove_dir_all(&dir);
+/// Lets the step's shell go once its background child was seen alive.
+struct GoOnGrandchild {
+    seen: CancelOnGrandchild,
+    go: PathBuf,
+}
+
+impl Control for GoOnGrandchild {
+    fn cancel_requested(&mut self) -> bool {
+        if self.seen.cancel_requested() && !self.go.exists() {
+            std::fs::write(&self.go, "").unwrap_or_else(|e| panic!("{e}"));
+        }
+        false
+    }
+    fn now(&self) -> String {
+        "t".into()
+    }
+    fn output(&mut self, stream: crate::stream::Stream, bytes: &[u8]) {
+        self.seen.output(stream, bytes);
+    }
 }
 
 #[test]
@@ -143,19 +137,28 @@ fn a_background_child_holding_the_pipes_does_not_hang_the_step() {
         return;
     };
     let dir = temp("bg");
-    let started = std::time::Instant::now();
-    let (run, out, _) = run(
-        &spec(
-            &sh,
-            &["-s"],
-            "PATH=/usr/bin:/bin:$PATH\nsleep 30 &\necho done\n",
-        ),
-        &dir,
-        &mut Never,
+    let go = std::env::temp_dir().join(format!("ordo-proc-bg-go-{}", std::process::id()));
+    let _ = std::fs::remove_file(&go);
+    // The shell ends while the child, which has its pipes, still loops.
+    let waits = format!(
+        "while [ ! -e '{}' ]; do :; done\necho done\n",
+        go.to_string_lossy().replace('\\', "/")
     );
-    assert_eq!((run.rc, run.killed), (Some(0), false));
-    assert_eq!(out, b"done\n");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    let text = crate::kill::GRANDCHILD.replace("wait\n", &waits);
+    let mut s = spec(&sh, &["-s"], &text);
+    s.timeout = Some(Duration::from_secs(60));
+    let mut control = GoOnGrandchild {
+        seen: CancelOnGrandchild::default(),
+        go: go.clone(),
+    };
+    let started = std::time::Instant::now();
+    let (run, out, _) = run(&s, &dir, &mut control);
+    let pid = control.seen.grandchild.lived(&out);
+    assert_eq!((run.rc, run.killed, run.end), (Some(0), false, End::Exited));
+    assert!(out.ends_with(b"\ndone\n"), "{out:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(crate::kill::gone(pid), "child {pid} outlived the step");
+    let _ = std::fs::remove_file(&go);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -225,7 +228,7 @@ fn a_cancel_kills_a_grandchild_of_a_pipe_step() {
         &mut control,
     );
     let pid = control.grandchild.lived(&out);
-    assert_eq!((run.killed, run.end), (true, End::Cancelled));
+    assert_eq!((run.rc, run.killed, run.end), (None, true, End::Cancelled));
     assert!(
         crate::kill::gone(pid),
         "grandchild {pid} survived the cancel"

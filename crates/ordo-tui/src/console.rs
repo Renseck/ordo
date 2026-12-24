@@ -312,6 +312,11 @@ impl Console {
         self.quiet.looked(waited);
     }
 
+    /// Whether input counts again after one more look of `waited` that finds none (D141).
+    pub fn quiet_after(&self, waited: Duration) -> bool {
+        self.quiet.ends_after(waited)
+    }
+
     /// Input from the terminal.
     pub fn input(&mut self, input: Input) {
         let (key, paste) = match input {
