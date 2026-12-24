@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::console::{console, enter, hash, pause};
+use common::console::{APPROVE, answer, approve, asks, console, enter, hash, pause};
 use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
 const BLOCK: &str = r#"{"schema": 1, "kind": "block", "title": "TITLE", "executor": "sh", "script": "SCRIPT", "no_gates": "demo"}"#;
@@ -55,18 +55,22 @@ fn a_block_is_taken_and_run_and_the_terminal_comes_back() {
     let mut pty = console(&f);
     assert!(pty.screen().alternate && !pty.screen().cursor);
     enter(&mut pty, "say it");
-    let digits = hash(&mut pty);
-    pty.type_line(&digits);
+    approve(&mut pty);
     pty.shows(&["ended, exit 0"]);
     pause();
     pty.type_bytes(b"3");
-    pty.shows(&["succeeded", "from-the-step"]);
+    pty.shows(&["[3 Runs]", "succeeded", "from-the-step"]);
     // Smaller than it can be drawn: no key counts. Then back.
     pty.resize(90, 40);
     pty.shows(&["terminal too small"]);
     pty.type_bytes(b"q");
+    // Nothing on the screen tells that q was read and dropped, and at the old size again it would
+    // close the console. The loop looks for a key every 50 ms and draws every 500 ms at the latest.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
     pty.resize(140, 40);
-    pty.shows(&["[3 Runs]", "succeeded"]);
+    pty.shows_that("3 Runs again", |text| {
+        text.contains("[3 Runs]") && !text.contains("terminal too small")
+    });
     pty.type_bytes(b"\x03");
     assert_eq!(pty.wait(), 0, "{}", pty.text());
     let end = pty.screen();
@@ -89,19 +93,15 @@ fn a_paste_answers_one_question_only() {
     };
     pty.type_bytes(format!("{wrong}\ry\r").as_bytes());
     pty.shows(&["that is not the document's hash"]);
-    pause();
-    let seen = pty.shows(&["approve: type the first 8 hex digits"]);
+    let seen = asks(&pty, APPROVE);
     assert_eq!(seen.matches("not the document's hash").count(), 1, "{seen}");
     // Nor does the question that leaves a take, when the paste goes on after Ctrl-C.
     pty.type_bytes(b"\x03y\r");
-    pty.shows(&["leave without approving?"]);
-    pause();
-    let seen = pty.shows(&["leave without approving?"]);
+    asks(&pty, "leave without approving?");
+    let seen = asks(&pty, "leave without approving?");
     assert!(!seen.contains("exit 5"), "{seen}");
     pty.type_bytes(b"\r");
-    pty.shows(&["approve: type the first 8 hex digits"]);
-    pause();
-    pty.type_line(&digits);
+    answer(&mut pty, APPROVE, &digits);
     pty.shows(&["ended, exit 0"]);
     pause();
     pty.type_bytes(b"q");
@@ -114,8 +114,7 @@ fn waiting(f: &Fixture) -> Pty {
     submit(f, TTY);
     let mut pty = console(f);
     enter(&mut pty, "keys");
-    let digits = hash(&mut pty);
-    pty.type_line(&digits);
+    approve(&mut pty);
     pty.shows(&["step block waits for the terminal"]);
     pause();
     pty.type_bytes(b"1");
@@ -161,7 +160,8 @@ fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
     assert!(pty.screen().alternate);
     pause();
     pty.type_bytes(b"3");
-    pty.shows(&["[3 Runs]", "succeeded"]);
+    // The record says so first; the console closes only once the flow has ended.
+    pty.shows(&["[3 Runs]", "succeeded", "): exit 0"]);
     pty.type_bytes(b"q");
     assert_eq!(pty.wait(), 0, "{}", pty.text());
     assert_eq!(record(&f)["state"], "succeeded");
@@ -183,7 +183,7 @@ fn ctrl_bracket_cancels_a_tty_step_of_the_console() {
     pty.shows(&["[1 Needs you]"]);
     pause();
     pty.type_bytes(b"3");
-    pty.shows(&["[3 Runs]", "cancelled"]);
+    pty.shows(&["[3 Runs]", "cancelled", "): exit 3"]);
     pty.type_bytes(b"q");
     assert_eq!(pty.wait(), 0, "{}", pty.text());
     assert_eq!(record(&f)["state"], "cancelled");
@@ -199,8 +199,7 @@ fn a_signal_kills_the_trees_and_gives_the_terminal_back_d143() {
     submit(&f, &block("spins", &script));
     let mut pty = console(&f);
     enter(&mut pty, "spins");
-    let digits = hash(&mut pty);
-    pty.type_line(&digits);
+    approve(&mut pty);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let step = loop {
         let text = std::fs::read_to_string(&mark).unwrap_or_default();

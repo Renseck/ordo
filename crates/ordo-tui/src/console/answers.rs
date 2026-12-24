@@ -1,6 +1,7 @@
 //! Tests of answering: the input form, choices commands, the approval hash, pastes.
 
 use ordo_operator::human::Phase;
+use ordo_operator::supervisor::FlowView;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::input::Input;
@@ -195,7 +196,11 @@ fn a_running_choices_command_can_be_cancelled_d124() {
     o.until("run choices command for target? [y/N] >");
     o.typed("y");
     o.key(KeyCode::Enter);
-    while !o.s.questions().is_empty() {
+    // The question is gone before the flow says what it is at.
+    let runs = |f: &FlowView| f.id == flow && f.phase == Phase::Choices;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !o.s.questions().is_empty() || !o.s.flows().iter().any(runs) {
+        assert!(std::time::Instant::now() < end, "it never runs");
         std::thread::yield_now();
     }
     let seen = o.see();

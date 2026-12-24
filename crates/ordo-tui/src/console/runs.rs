@@ -115,7 +115,9 @@ fn a_running_step_is_read_while_it_writes_and_every_step_can_be_chosen() {
     o.until("cancel the run");
     o.typed("y");
     o.key(KeyCode::Enter);
-    let seen = o.until_all(&["■ cancelled", "exits 3 now"]);
+    // The record says so first; the flow ends, and is told, a moment later.
+    let told = format!("({run}): exit 3");
+    let seen = o.until_all(&["■ cancelled", "exits 3 now", &told]);
     assert!(seen.contains("wait released keeps waiting"), "{seen}");
     o.typed("c");
     assert!(o.see().contains("there is nothing to cancel"));
@@ -209,7 +211,7 @@ fn the_runs_at_their_design_size() {
     let run = running(&mut o);
     o.until_all(&["► running", "live"]);
     stop(&o);
-    let seen = o.until("exits 0 now");
+    let seen = o.until_all(&["exits 0 now", &format!("({run}): exit 0")]);
     let below: Vec<_> = seen.lines().skip(1).collect();
     insta::assert_snapshot!(
         "runs_140x40",

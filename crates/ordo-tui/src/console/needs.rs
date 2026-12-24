@@ -137,7 +137,7 @@ fn an_open_recovery_offer_refuses_a_take_and_is_answered_here_d127() {
     o.key(KeyCode::Enter);
     o.until("approve: type");
     o.approve();
-    o.until("exit 0");
+    o.until("ended, exit 0");
     assert!(o.s.offers().is_empty());
 }
 

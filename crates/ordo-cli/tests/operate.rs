@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::console::{answer, approve, console, enter, hash, pause, quit, take};
+use common::console::{
+    APPROVE, answer, approve, console, enter, enter_in, hash, pause, quit, take, typed,
+};
 use common::{Fixture, code, err, out, submit};
 use serde_json::Value;
 
@@ -150,13 +152,16 @@ fn every_gate_of_a_run_is_as_strong_as_in_line_mode() {
     // Enter alone, a short hash and a wrong one approve nothing.
     let digits = hash(&mut pty);
     for wrong in ["", &digits[..7], "y"] {
-        pty.type_line(wrong);
-        pty.shows(&["that is not the document's hash"]);
-        pause();
+        answer(&mut pty, APPROVE, wrong);
+        // The refusal of the attempt before is gone once this one was typed and given.
+        pty.shows_that("asked again, with why", |text| {
+            text.contains("that is not the document's hash")
+                && typed(text, APPROVE).as_deref() == Some("")
+        });
     }
     let runs = std::fs::read_dir(f.project_state().join("runs"));
     assert_eq!(runs.map_or(0, Iterator::count), 0, "no run exists yet");
-    pty.type_line(&digits);
+    answer(&mut pty, APPROVE, &digits);
     // A waiver needs its note.
     answer(&mut pty, "note to waive it", "known and accepted");
     let seen = pty.shows(&[
@@ -198,7 +203,8 @@ fn two_runs_take_turns_at_a_lock_and_another_process_cancels_one() {
     reaches(&f, &second, "blocked");
     pause();
     pty.type_bytes(b"1");
-    pty.shows(&[&format!("lock host:a is held by run {first}")]);
+    let held = format!("lock host:a (holder: {first})");
+    pty.shows(&["[1 Needs you]", &held]);
 
     // Both are named, and neither ends.
     pty.type_bytes(b"q");
@@ -211,10 +217,12 @@ fn two_runs_take_turns_at_a_lock_and_another_process_cancels_one() {
     cancel.type_line("y");
     assert_eq!(cancel.wait(), 3, "{}", cancel.text());
     assert_eq!(record(&f, &first)["state"], "cancelled");
+    // The console closes only once both flows have ended, which the records say too early.
+    pty.shows(&[&format!("({first}): exit 3")]);
     reaches(&f, &second, "running");
     touch(&f, "two");
     reaches(&f, &second, "succeeded");
-    pty.shows(&["): exit 0"]);
+    pty.shows(&[&format!("({second}): exit 0")]);
     quit(&mut pty);
 }
 
@@ -262,9 +270,7 @@ fn a_closed_window_kills_the_step_and_the_next_start_offers_the_recovery() {
 /// Approves the open offer of `run`; its finally step runs in a run of its own.
 fn recover(f: &Fixture, pty: &mut common::Pty, run: &str) {
     pause();
-    pty.type_bytes(b"1");
-    pty.shows(&["[1 Needs you]", "recovery offered"]);
-    pty.type_bytes(b"\r");
+    enter_in(pty, "1 Needs you", "recovery offered");
     approve(pty);
     pty.shows(&["ended, exit 0"]);
     let by = status(f, run)["recovered_by"].clone();
