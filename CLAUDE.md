@@ -53,6 +53,11 @@ Agents run these, repeats, WSL and CI pushes only through `tools/dev.ps1` (its h
 hook `.claude/hooks/guard.ps1` blocks the direct calls. A script file written to get around it breaks this rule. When
 the hook cannot run, every shell call is blocked: restore the script, or ask Rens to.
 
+They need Windows, PowerShell 7 as `pwsh`, git, cargo and planrun; Debian under WSL only for `dev.ps1 debian`. dev.ps1
+stops with one line that names what is missing. Before a push of changed tests it wants a green `stress` (D145). Without
+`pwsh` the hook cannot start, so every shell call should be blocked too (I): `onFailure` is `block`, but nobody has
+tried it on a host without `pwsh`.
+
 ## Failures and repeats
 
 Read the table below before diagnosing a failure; docs/planrun.md has the one for `planrun generate`.
@@ -62,21 +67,22 @@ Read the table below before diagnosing a failure; docs/planrun.md has the one fo
    output first.
 3. Two diagnosed attempts or 30 minutes without a proven cause: set it aside, finish what does not depend on it, and
    report evidence, hypotheses tried and what is missing. Build nothing on top of it.
-4. A test that asserts something is gone, killed or released first asserts that it was there.
+4. A test that asserts something is gone, killed or released first asserts that it was there. A test waits for the
+   state that its next step needs, never for a text that comes from another source or was there already.
 5. Fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One autosquash and one gate pass
    over the rewritten commits per envelope, at the end.
-6. Repeats answer a stated question. When it is answered, stop.
-7. Claims about the host come with the raw query and its output, or are not made.
+6. Claims about the host come with the raw query and its output, or are not made.
 
 Known failures:
 
 | # | Cause | Symptom | Fix that worked | Source |
 |---|---|---|---|---|
-| 1 | `sh` is not on the registry PATH (Git for Windows adds only its `cmd` folder) | `sh: command not found` on a step's stderr; a grandchild that never lived, so a test of its death passed | A subshell, `( while :; do :; done ) &`; the test asserts that the process lives first | P2-T19 |
-| 2 | `sleep`, `od` and the other coreutils are not on it either | `od: command not found`; a step that ends at once | Shell builtins only, or the script sets `PATH=/usr/bin:/bin:$PATH` | P0-T6; docs/planrun.md, row 6 |
-| 3 | The wording of an OS error differs per OS | An assertion on `os error` fails on Linux, one on `No such file or directory` on Windows | Compare codes, or one expected text per OS | P2-T19 |
-| 4 | Tests share state of the process: the table of process groups, file handles between fork and exec, MSYS's `/tmp` | A test fails only next to others; a released lock reads as busy | A table of the test's own; an explicit unlock on drop; `child_env` for MSYS processes | P2-T15; D128; docs/planrun.md, row 7 |
-| 5 | The Debian distro has no git and no C linker | Tests that make a repository fail there and pass in CI | Only prebuilt musl tests that need no git; the rest in CI | docs/roadmap.md, "Linux tests" |
+| 1 | Git Bash's tools are not on the registry PATH: Git for Windows adds only its `cmd` folder, without `sh`, `sleep`, `od` and the other coreutils | `sh: command not found` or `od: command not found` on a step's stderr; a step that ends at once; a grandchild that never lived, so a test of its death passed | Shell builtins and a subshell, `( while :; do :; done ) &`, or the script sets `PATH=/usr/bin:/bin:$PATH`; the test asserts that the process lives first | P0-T6; P2-T19; docs/planrun.md, row 6 |
+| 2 | The wording of an OS error differs per OS | An assertion on `os error` fails on Linux, one on `No such file or directory` on Windows | Compare codes, or one expected text per OS | P2-T19 |
+| 3 | Tests share state of the process: the table of process groups, file handles between fork and exec, MSYS's `/tmp` | A test fails only next to others; a released lock reads as busy | A table of the test's own; an explicit unlock on drop; `child_env` for MSYS processes | P2-T15; D128; docs/planrun.md, row 7 |
+| 4 | The Debian distro has no git and no C linker | Tests that make a repository fail there and pass in CI | Only prebuilt musl tests that need no git; the rest in CI | docs/roadmap.md, "Linux tests" |
+| 5 | A test waits for a text that was on the screen already, or that comes from another source (the record, while the next step needs the console's flow) | A console test fails now and then, under load or in CI, on a key that reached the wrong row or a program that did not close | Wait for the state itself: the selected row before Enter, the typed text before the answer (`enter_in`, `answer`, `approve`); `dev.ps1 stress` | CI runs 51523443308 and 51528009771 |
+| 6 | Not proven. A `pwsh -NoProfile -NonInteractive -File` stood still while it started: 0.2 s of CPU in 73 minutes, `amsi.dll` and the virus scanner's `eamsi.dll` loaded. Seen once; 20 repeats of the test were green | `preamble::tests::pwsh_quoting_round_trips` "has been running for over 60 seconds", and the gate does not end | None. `dev.ps1 gate` ends itself after 20 minutes (exit 4) and names the test. Seen again: get the stack of the `pwsh` before it is stopped | P2c, gate of 2026-12-24 12:12 |
 
 ## Code conventions
 
@@ -101,11 +107,14 @@ Known failures:
 - Direct and technically precise, no flattery. Anything to paste elsewhere goes in a code block. Refer to code as
   path:line.
 - Rens works on Windows with PowerShell 7; commands in plans are PowerShell 7.
+- Before every phase handover, a retro of the phase: evidence (ledger, reflog, CI, logs), not memory; only what an
+  existing guard does not cover; a new guard is proven on the real case; at most three new ones; prune the old ones.
 - When a phase is done, write `docs/handovers/YYYY-MM-DD-p<N>-to-p<N+1>.md`; a new session starts from the latest.
 
 ## Reporting to the reviewer
 
 - Everything meant for the reviewer goes into `response.md` in the root of the main clone, overwritten each turn:
   reports, diffs verbatim, probe output, proposals, the changed-files list. `/response.md` is git-ignored.
+- One line per point of the envelope: done, not done or changed, with the reason.
 - The chat keeps only what Rens must run (one block at a time, its first line naming the terminal) and a one-line
   status.

@@ -17,11 +17,20 @@ foreach ($segment in $text -split '[;&|(){}\n`]') {
         '^(\S*[\\/])?(cargo|rustc)(\.exe)?(\s|$)' { 'tools/dev.ps1 cargo ... (or gate, or repeat)'; break }
         '^(\S*[\\/])?target[\\/]\S*-[0-9a-f]{16}(\.exe)?(\s|$)' { 'tools/dev.ps1 cargo test ... (or repeat)'; break }
         '^(\S*[\\/])?wsl(\.exe)?\s+(-d|--distribution)\s+Debian(\s|$)' { break }
+        '^(\S*[\\/])?wsl(\.exe)?\s+(--status|(-l|--list)(\s+(-v|--verbose|-q|--quiet|--all|--running))*)\s*(\d?>.*)?$' { break }
         '^(\S*[\\/])?wsl(\.exe)?(\s|$)' { 'tools/dev.ps1 debian ...; no other distro'; break }
         '^(\S*[\\/])?git(\.exe)?(\s+-[cC]\s+\S+|\s+--?\S+)*\s+push(\s|$)' { 'tools/dev.ps1 push-review review/<name>'; break }
     }
     if ($hint) {
-        [Console]::Error.WriteLine("guard: '$(($call -split '\s+' | Select-Object -First 3) -join ' ')' is not run directly; use $hint")
+        $short = ($call -split '\s+' | Select-Object -First 3) -join ' '
+        # The line is for the retro. Whether it can be written changes nothing: the call is blocked.
+        try {
+            $dir = Join-Path $PSScriptRoot '..\..\target\dev'
+            $null = New-Item -ItemType Directory -Force $dir
+            @{ at = Get-Date -Format o; call = $short } | ConvertTo-Json -Compress | Add-Content (Join-Path $dir 'blocked.jsonl')
+        }
+        catch { $null = $_ }
+        [Console]::Error.WriteLine("guard: '$short' is not run directly; use $hint")
         exit 2
     }
 }

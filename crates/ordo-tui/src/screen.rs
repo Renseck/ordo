@@ -24,6 +24,10 @@ use crate::read::{Reader, Snapshot};
 
 /// How long the loop waits for a key before it looks at what else changed.
 const LOOK: Duration = Duration::from_millis(50);
+/// How often it looks again, without waiting, before a look that found nothing ends a quiet moment.
+/// Only then: what an earlier look missed still waits. Each look asks the console host, and on a
+/// busy machine all of them take up to 0.2 s.
+const AGAIN: usize = 32;
 /// How old a drawing gets: a resize that no event told is seen then.
 const REDRAW: Duration = Duration::from_millis(500);
 
@@ -127,7 +131,9 @@ fn show(
 trait Events {
     /// Whether an interrupt came as a signal since the last time.
     fn interrupted(&mut self) -> bool;
-    /// Waits for an event, `wait` at most; `false` when that time went by without one.
+    /// Waits for an event, `wait` at most. `false` is no proof that no input waits: on Windows
+    /// crossterm reads one record, and one that is no event of its own (a Shift, half of a
+    /// surrogate pair) ends the call with `false` when the time is up, whatever comes after it.
     fn poll(&mut self, wait: Duration) -> std::io::Result<bool>;
     /// The event that [`Events::poll`] found.
     fn read(&mut self) -> std::io::Result<Event>;
@@ -160,7 +166,7 @@ fn next(
             let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
             return Ok(Some(Input::Key(key)));
         }
-        if !events.poll(LOOK)? {
+        if !events.poll(LOOK)? && !(console.quiet_after(LOOK) && found(events)?) {
             console.looked(LOOK);
             if changed() {
                 return Ok(None);
@@ -171,6 +177,16 @@ fn next(
             return Ok(Some(input));
         }
     }
+}
+
+/// Whether an event waits behind records that are none. Every look takes one such record.
+fn found(events: &mut dyn Events) -> std::io::Result<bool> {
+    for _ in 0..AGAIN {
+        if events.poll(Duration::ZERO)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The terminal while it is the console's: raw, on the alternate screen.
@@ -287,18 +303,24 @@ mod tests {
         StallBeforeRead,
         /// The next event comes this much later, within one look.
         Gap(u64),
-        /// A look finds nothing.
+        /// A look finds nothing, however often it is made again without waiting.
         Nothing,
+        /// Input waits that is no event of its own: it ends a look as if there were nothing.
+        NoEvent,
         /// An interrupt comes as a signal.
         Interrupt,
         Event(Event),
     }
 
-    struct Script(VecDeque<Step>);
+    struct Script {
+        steps: VecDeque<Step>,
+        /// The last look that waited found nothing: none without waiting finds more.
+        nothing: bool,
+    }
 
     impl Script {
         fn stall(&mut self, at: fn(&Step) -> bool) {
-            if self.0.pop_front_if(|s| at(s)).is_some() {
+            if self.steps.pop_front_if(|s| at(s)).is_some() {
                 std::thread::sleep(STALL);
             }
         }
@@ -307,23 +329,29 @@ mod tests {
     impl Events for Script {
         fn interrupted(&mut self) -> bool {
             let interrupt = |s: &mut Step| matches!(s, Step::Interrupt);
-            self.0.pop_front_if(interrupt).is_some()
+            self.steps.pop_front_if(interrupt).is_some()
         }
         fn poll(&mut self, wait: Duration) -> std::io::Result<bool> {
+            if wait.is_zero() && self.nothing {
+                return Ok(false);
+            }
             self.stall(|s| matches!(s, Step::StallBeforeLook));
-            if let Some(Step::Gap(ms)) = self.0.pop_front_if(|s| matches!(s, Step::Gap(_))) {
+            let gap = |s: &mut Step| matches!(s, Step::Gap(_));
+            if let Some(Step::Gap(ms)) = self.steps.pop_front_if(gap) {
                 std::thread::sleep(Duration::from_millis(ms));
             }
-            let nothing = self.0.pop_front_if(|s| matches!(s, Step::Nothing));
-            if nothing.is_some() || self.0.is_empty() {
+            let nothing = self.steps.pop_front_if(|s| matches!(s, Step::Nothing));
+            self.nothing = nothing.is_some() || self.steps.is_empty();
+            if self.nothing {
                 std::thread::sleep(wait);
                 return Ok(false);
             }
-            Ok(true)
+            let no_event = self.steps.pop_front_if(|s| matches!(s, Step::NoEvent));
+            Ok(no_event.is_none())
         }
         fn read(&mut self) -> std::io::Result<Event> {
             self.stall(|s| matches!(s, Step::StallBeforeRead));
-            match self.0.pop_front() {
+            match self.steps.pop_front() {
                 Some(Step::Event(event)) => Ok(event),
                 _ => Err(std::io::Error::other("the script has no event here")),
             }
@@ -345,10 +373,19 @@ mod tests {
         keys(text).into_iter().flat_map(both).collect()
     }
 
+    /// `text` with `n` records that are no event before each of its keys.
+    fn behind(n: usize, text: &str) -> Vec<Step> {
+        let before = |key| std::iter::repeat_n(Step::NoEvent, n).chain([key]);
+        keys(text).into_iter().flat_map(before).collect()
+    }
+
     /// The console's loop, until everything in `steps` happened; what is on the screen then.
     fn play(o: &mut Operated, steps: impl IntoIterator<Item = Step>) -> String {
-        let mut script = Script(steps.into_iter().collect());
-        while !script.0.is_empty() {
+        let mut script = Script {
+            steps: steps.into_iter().collect(),
+            nothing: false,
+        };
+        while !script.steps.is_empty() {
             o.see();
             let input = next(&mut script, &mut o.c, &|| true);
             if let Some(input) = input.unwrap_or_else(|e| panic!("{e}")) {
@@ -375,6 +412,8 @@ mod tests {
             ),
             ("with short gaps", each(&Step::Gap(20), &long)),
             ("with a look between", each(&Step::Nothing, &long)),
+            ("behind what is no event", behind(3, &long)),
+            ("behind as many as a look passes", behind(AGAIN, text)),
         ]
     }
 

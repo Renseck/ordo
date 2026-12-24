@@ -1,37 +1,63 @@
 <#
 The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options come before the subcommand:
 
-  dev.ps1 [-Because "<new hypothesis>"] [-Crash] [-MainClone] <subcommand>
+  dev.ps1 [-Because "<new hypothesis>"] [-MainClone] <subcommand>
 
-  gate                      fmt, clippy for Windows and musl, tests, all --locked
+  gate [-Minutes 20]        fmt, clippy for Windows and musl, tests, all --locked. When the time is up it kills what it
+                            started, and names the steps and the long tests that were running
   cargo ...                 one cargo command
-  repeat -Test <name> -Count <n> -Question <text> [cargo test options, such as -p <crate>]
+  repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [cargo test options, such as -p <crate>]
+                            -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails
+  stress [-Copies 6] [-Runs <n>] [-Minutes 15] [cargo test options, such as -p ordo-cli --test console]
+                            the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
+                            one with six copies or more, without -Runs and cargo options, counts for push-review.
+                            It does not catch: races that only Linux has, defects that need a stall, and races that
+                            are rarer than its runs. Green says "not seen", not "not there".
   debian <sh command>       in WSL Debian, in a folder of its own under /tmp
   push-review review/<x>    HEAD as a new branch on origin
-  report                    minutes per task and per failing test
+                            refused without a green stress of this tree when the test programs changed, that is
+                            anything under crates/ or in Cargo.toml and Cargo.lock
+  report                    minutes per task and per failing test, refusals, what the hook blocked
 
-Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs.
+It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
+Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs. Exit codes: 0 green, 1 red,
+3 refused, 4 unfinished (gate or stress ran out of time, which is not green).
 #>
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $PSStyle.OutputRendering = 'PlainText'
 
-function Stop-Dev([string]$Why) { Write-Host "dev: refused: $Why"; exit 3 }
+# The ledger keeps the refusal too; when it cannot, the refusal stands.
+function Stop-Dev([string]$Why) {
+    if ($ledger -and (Test-Path (Join-Path $root 'tools\dev.ps1'))) {
+        try {
+            $null = New-Item -ItemType Directory -Force $dir
+            Add-Ledger @{ command = "$words"; exit = 3; seconds = 0; failed = @(); refused = $Why }
+        }
+        catch { Write-Host "dev: the ledger does not have this refusal: $($_.Exception.Message)" }
+    }
+    Write-Host "dev: refused: $Why"
+    exit 3
+}
 
 # By hand: PowerShell would take cargo's -p and -- for its own.
 $words = [Collections.Generic.List[string]]$args
-$because = ''; $crash = $false; $mainClone = $false
-while ($words.Count -and $words[0] -in '-Because', '-Crash', '-MainClone') {
+$because = ''; $mainClone = $false; $ledger = $null; $tree = ''; $toolchain = ''
+while ($words.Count -and $words[0] -in '-Because', '-MainClone') {
     $option = $words[0]; $words.RemoveAt(0)
-    if ($option -eq '-Crash') { $crash = $true }
-    elseif ($option -eq '-MainClone') { $mainClone = $true }
+    if ($option -eq '-MainClone') { $mainClone = $true }
     elseif ($words.Count) { $because = $words[0]; $words.RemoveAt(0) }
 }
 $sub = $words.Count ? $words[0] : 'help'
 $rest = @($words | Select-Object -Skip 1)
 
+if (-not $IsWindows) { Stop-Dev 'this is not Windows' }
+if (-not $env:LOCALAPPDATA) { Stop-Dev 'LOCALAPPDATA is not set, so the planrun scratch root is unknown' }
 $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 $env:ORDO_REQUIRE_SHELLS = '1'
+foreach ($tool in 'git', 'cargo', 'planrun') {
+    if (-not (Get-Command $tool -CommandType Application -ErrorAction Ignore)) { Stop-Dev "$tool is not on the registry PATH" }
+}
 $root = git rev-parse --show-toplevel 2>$null
 if (-not $root) { Stop-Dev "$PWD is in no git repository" }
 $root = (Resolve-Path $root).Path
@@ -54,17 +80,26 @@ function Get-Tree {
 
 function Read-Ledger { if (Test-Path $ledger) { Get-Content $ledger | ConvertFrom-Json } }
 
+# What ran; the rest of the ledger is refusals.
+function Read-Runs { Read-Ledger | Where-Object { -not $_.refused } }
+
+# The last green run of a command on this very tree, with this toolchain.
+function Get-Green([string]$Command) {
+    Read-Runs | Where-Object { $_.command -eq $Command -and $_.exit -eq 0 } |
+        Where-Object { $_.tree -eq $tree -and $_.toolchain -eq $toolchain } | Select-Object -Last 1
+}
+
 function Add-Ledger([hashtable]$Entry) {
     $subject = git log -1 --format=%s
     $task = $subject -match 'P\d+-T\d+' ? $Matches[0] : 'none'
     $Entry.at = Get-Date -Format o; $Entry.task = $task; $Entry.tree = $tree; $Entry.toolchain = $toolchain
-    $Entry.because = $because; $Entry.crash = $crash
+    $Entry.because = $because
     $Entry | ConvertTo-Json -Compress -Depth 4 | Add-Content $ledger
 }
 
 # The failures that still count, per test. A later green gate on another tree settles one; on the same tree it is luck.
 function Get-Failing {
-    $all = @(Read-Ledger)
+    $all = @(Read-Runs)
     $green = @($all | Where-Object { $_.command -eq 'gate' -and $_.exit -eq 0 })
     $open = foreach ($e in $all) {
         if ($green | Where-Object { $_.at -gt $e.at -and $_.tree -ne $e.tree }) { continue }
@@ -88,13 +123,8 @@ function Assert-Fresh([string]$Command, [string[]]$Filters) {
         if (-not ($Filters | Where-Object { $_ -and $f.Test.Contains($_) })) { continue }
         Stop-Dev "SET ASIDE: $($f.Test). Report the evidence, the hypotheses and what is missing."
     }
-    $before = @(Read-Ledger | Where-Object { $_.command -eq $Command -and $_.tree -eq $tree })
+    $before = @(Read-Runs | Where-Object { $_.command -eq $Command -and $_.tree -eq $tree })
     if (-not $before -or $before[-1].exit -eq 0) { return }
-    if ($crash) {
-        if (-not $before[-1].toolCrash) { Stop-Dev 'the last run was no crash of rustc, clippy-driver or the linker' }
-        if (@($before | Where-Object crash).Count -ge 2) { Stop-Dev 'two reruns after a crash are used up' }
-        return
-    }
     $last = $before[-1].log
     if (-not $because) { Stop-Dev "this failed on this tree ($last); change something, or give -Because `"<new hypothesis>`"" }
     if ($before.because -contains $because) { Stop-Dev 'that hypothesis had its run' }
@@ -102,7 +132,7 @@ function Assert-Fresh([string]$Command, [string[]]$Filters) {
 
 # A new log; it exists even when the command says nothing.
 function New-Log([string]$Name) {
-    (New-Item (Join-Path $dir "logs\$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$Name.log")).FullName
+    (New-Item (Join-Path $dir "logs\$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID-$Name.log")).FullName
 }
 
 function Invoke-Cargo([string]$Name, [string[]]$Words) {
@@ -111,7 +141,7 @@ function Invoke-Cargo([string]$Name, [string[]]$Words) {
     [pscustomobject]@{ Name = $Name; Exit = $LASTEXITCODE; Log = $log }
 }
 
-function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds) {
+function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [switch]$ExpectFail) {
     $lines = @($Runs.Log | ForEach-Object { Get-Content $_ })
     $failed = @($lines | ForEach-Object { if ($_ -match '^test (.+?) \.\.\. FAILED') { $Matches[1] } } | Sort-Object -Unique)
     $broken = [bool]($Runs | Where-Object Exit -ne 0)
@@ -120,7 +150,13 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds) {
     if ($toolCrash) { "$(Get-Date -Format s) $tree $Command" | Add-Content (Join-Path $dir 'crashes.txt') }
     $exit = $broken ? 1 : 0
     $logs = $Runs.Log -join ' '; $took = [Math]::Round($Seconds)
-    Add-Ledger @{ command = $Command; exit = $exit; seconds = $took; failed = $failed; toolCrash = $toolCrash; log = $logs }
+    $entry = @{ command = $Command; exit = $exit; seconds = $took; failed = $failed; toolCrash = $toolCrash; log = $logs }
+    if ($ExpectFail) {
+        $exit = $failed ? 0 : 1
+        $entry.exit = $exit; $entry.failed = @(); $entry.planned = $failed
+        Write-Host ($failed ? "dev: failed as planned: $failed" : 'dev: planned to fail, and no test did')
+    }
+    Add-Ledger $entry
     $passed = 0; $lost = 0
     foreach ($line in $lines) {
         if ($line -match '^test result: \w+\. (\d+) passed; (\d+) failed') { $passed += $Matches[1]; $lost += $Matches[2] }
@@ -132,9 +168,44 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds) {
     exit $exit
 }
 
+# The processes that this script started and that still run. An older process may have had its id.
+function Get-Started {
+    $since = (Get-Process -Id $PID).StartTime
+    Get-CimInstance Win32_Process -Filter "ParentProcessId = $PID" |
+        Where-Object { $_.CreationDate -ge $since -and $_.Name -ne 'conhost.exe' }
+}
+
+# The gate's time is up: its process trees go, and what was running is told. Never green.
+function Stop-Gate($Job, [object[]]$Before, [string[]]$Steps, [int]$Minutes, [double]$Seconds) {
+    $ended = @($Before) + @(Receive-Job $Job -Keep)
+    foreach ($p in Get-Started) {
+        try { [Diagnostics.Process]::GetProcessById($p.ProcessId).Kill($true) }
+        catch { Write-Host "dev: $($p.Name) $($p.ProcessId) could not be stopped: $($_.Exception.Message)" }
+    }
+    $stopped = @(Receive-Job $Job -Wait | Where-Object { $_.Name -notin $ended.Name })
+    $names = @($Steps | Where-Object { $_ -notin $ended.Name })
+    $long = foreach ($line in $stopped.Log | ForEach-Object { Get-Content $_ }) {
+        if ($line -match '^test (.+) has been running for over') { $Matches[1] }
+    }
+    $lines = @(@($ended) + $stopped | ForEach-Object { Get-Content $_.Log })
+    $long = @($long | Where-Object { -not ($lines -match "^test $([regex]::Escape($_)) \.\.\. ") })
+    $failed = @($lines | ForEach-Object { if ($_ -match '^test (.+?) \.\.\. FAILED') { $Matches[1] } } | Sort-Object -Unique)
+    foreach ($r in $ended) { Write-Host "dev: $($r.Name) exit $($r.Exit)" }
+    Write-Host "dev: UNFINISHED after $Minutes minutes; still running: $names"
+    foreach ($t in $long) { Write-Host "dev: running long: $t" }
+    foreach ($t in $failed) { Write-Host "dev: failed: $t" }
+    $took = [Math]::Round($Seconds); $logs = (@($ended) + $stopped).Log -join ' '
+    Add-Ledger @{ command = 'gate'; exit = 4; seconds = $took; failed = $failed; unfinished = $names; long = $long; log = $logs }
+    Write-Host "dev: exit 4 in $took s; log $logs"
+    exit 4
+}
+
 function Invoke-Gate {
-    $done = Read-Ledger | Where-Object { $_.command -eq 'gate' -and $_.exit -eq 0 } |
-        Where-Object { $_.tree -eq $tree -and $_.toolchain -eq $toolchain } | Select-Object -Last 1
+    $minutes = 20
+    if ($rest -and ($rest.Count -ne 2 -or $rest[0] -ne '-Minutes' -or -not [int]::TryParse($rest[1], [ref]$minutes) -or $minutes -lt 1)) {
+        Stop-Dev 'gate takes only -Minutes <n>'
+    }
+    $done = Get-Green 'gate'
     if ($done) { Write-Host "dev: gate passed for this tree at $($done.at); log $($done.log)"; exit 0 }
     Assert-Fresh 'gate' @()
     # Each in a target folder of its own: they need not wait for each other, nor fail on a program the human has open.
@@ -154,14 +225,19 @@ function Invoke-Gate {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $runs = @()
     foreach ($phase in $check, $test) {
-        $runs += $phase | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $job = $phase | ForEach-Object -ThrottleLimit 4 -AsJob -Parallel {
             $name, $words = $_
-            $log = Join-Path $using:dir "logs\$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-gate-$name.log"
+            $log = Join-Path $using:dir "logs\$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID-gate-$name.log"
             $null = New-Item $log
             Set-Location $using:root
             & cargo @words *> $log
             [pscustomobject]@{ Name = $name; Exit = $LASTEXITCODE; Log = $log }
         }
+        $left = [Math]::Max(1, [int]($minutes * 60 - $clock.Elapsed.TotalSeconds))
+        if (-not (Wait-Job $job -Timeout $left)) {
+            Stop-Gate $job $runs ($phase | ForEach-Object { $_[0] }) $minutes $clock.Elapsed.TotalSeconds
+        }
+        $runs += Receive-Job $job
         if ($runs | Where-Object Exit -ne 0) { break }
     }
     foreach ($r in $runs) {
@@ -187,8 +263,13 @@ function Invoke-Repeat {
         if ($at -lt 0 -or $at + 1 -ge $more.Count) { Stop-Dev "repeat needs $name" }
         $given[$name] = $more[$at + 1]; $more.RemoveRange($at, 2)
     }
+    $at = $more.IndexOf('-Expect'); $planned = $at -ge 0
+    if ($planned) {
+        if ($more[$at + 1] -ne 'fail') { Stop-Dev '-Expect takes only fail' }
+        $more.RemoveRange($at, 2)
+    }
     $test = $given['-Test']
-    $command = "repeat $test $more"
+    $command = "repeat $($planned ? 'to fail ' : '')$test $more"
     Assert-Fresh $command @($test)
     if (-not $because) { $script:because = $given['-Question'] }
     $count = [Math]::Min(100, [int]$given['-Count'])
@@ -200,10 +281,93 @@ function Invoke-Repeat {
         if (-not $ran) { Stop-Dev "no test ran for '$test'" }
     }
     Write-Host "dev: $(@($runs | Where-Object Exit -ne 0).Count) of $($runs.Count) runs failed"
-    Complete-Run $command $runs $clock.Elapsed.TotalSeconds
+    Complete-Run $command $runs $clock.Elapsed.TotalSeconds -ExpectFail:$planned
+}
+
+# The test programs that `cargo test <Words>` runs, built.
+function Get-Program([string[]]$Words) {
+    $log = New-Log 'stress-build'
+    $lines = & cargo test --locked --no-run --target-dir target/gate-test --message-format=json-render-diagnostics @Words 2>$log
+    if ($LASTEXITCODE) { Get-Content $log | Write-Host; Stop-Dev "the test programs do not build; log $log" }
+    $lines | ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+        ForEach-Object {
+            $crate = Split-Path (Split-Path $_.manifest_path) -Leaf
+            [pscustomobject]@{ Name = "$crate/$($_.target.name)"; Crate = $crate; Exe = $_.executable; Dir = Split-Path $_.manifest_path }
+        }
+}
+
+function Invoke-Stress {
+    $given = @{ '-Copies' = 6; '-Runs' = 0; '-Minutes' = 15 }; $more = [Collections.Generic.List[string]]$rest
+    foreach ($name in @($given.Keys)) {
+        $at = $more.IndexOf($name)
+        if ($at -lt 0) { continue }
+        $n = 0
+        if ($at + 1 -ge $more.Count -or -not [int]::TryParse($more[$at + 1], [ref]$n) -or $n -lt 1) { Stop-Dev "$name needs a number" }
+        $given[$name] = $n; $more.RemoveRange($at, 2)
+    }
+    $runs = $given['-Runs']
+    $command = $runs -or $more -or $given['-Copies'] -lt 6 ? "stress $rest" : 'stress'
+    $done = Get-Green $command
+    if ($done) { Write-Host "dev: $command passed for this tree at $($done.at); log $($done.log)"; exit 0 }
+    Assert-Fresh $command @()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $programs = @(Get-Program ($more ? $more : @('-p', 'ordo-cli', '-p', 'ordo-tui')))
+    if (-not $programs) { Stop-Dev "no test program for '$more'" }
+    $log = New-Log 'stress'
+    $end = (Get-Date).AddMinutes($given['-Minutes'])
+    $env:INSTA_UPDATE = 'no'
+    # The copies of one program run next to each other.
+    $all = foreach ($p in $programs) { foreach ($n in 1..($runs ? $runs : $p.Crate -eq 'ordo-tui' ? 60 : 12)) { $p } }
+    $results = $all | ForEach-Object -ThrottleLimit $given['-Copies'] -Parallel {
+        $result = [pscustomobject]@{ Name = $_.Name; State = 'unfinished'; Passed = 0; Failed = @(); Text = '' }
+        $left = ($using:end - (Get-Date)).TotalMilliseconds
+        if ($left -le 0) { return $result }
+        $start = [Diagnostics.ProcessStartInfo]::new($_.Exe)
+        $start.WorkingDirectory = $_.Dir
+        $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+        $start.StandardOutputEncoding = $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+        $process = [Diagnostics.Process]::Start($start)
+        $process.StandardInput.Close()
+        $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+        $ended = $process.WaitForExit([int]$left)
+        if (-not $ended) { $process.Kill($true) }
+        $result.Text = "$($out.Result)$($err.Result)"
+        if (-not $ended) { return $result }
+        $result.State = $process.ExitCode ? 'red' : 'green'
+        if ($result.Text -match '(?m)^test result: \w+\. (\d+) passed') { $result.Passed = [int]$Matches[1] }
+        if ($process.ExitCode) {
+            $names = [regex]::Matches($result.Text, '(?m)^    (\S+)\r?$(?=(\r?\n    \S+)*\r?\n\r?\ntest result: FAILED)')
+            $result.Failed = $names ? @($names | ForEach-Object { $_.Groups[1].Value }) : @("$($_.Name) ended with $($process.ExitCode)")
+        }
+        $result
+    }
+    $results | ForEach-Object { "== $($_.Name): $($_.State)"; $_.Text } | Set-Content $log
+    $unfinished = @($results | Where-Object State -eq 'unfinished').Count
+    $failed = @($results.Failed)
+    foreach ($group in $results | Group-Object Name) {
+        $ran = @($group.Group | Where-Object State -ne 'unfinished')
+        Write-Host "dev: $($group.Name): $($ran.Count) of $($group.Count) runs, $(@($ran | Where-Object State -eq 'red').Count) red"
+        if ($ran -and -not ($ran | Where-Object { $_.Passed -or $_.Failed })) { $failed += "$($group.Name): no test ran" }
+    }
+    $failed | Group-Object | Sort-Object Count -Descending | ForEach-Object { Write-Host "dev: failed $($_.Count) times: $($_.Name)" }
+    $exit = $failed ? 1 : $unfinished ? 4 : 0
+    $took = [Math]::Round($clock.Elapsed.TotalSeconds)
+    $names = @($failed | Sort-Object -Unique)
+    Add-Ledger @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; log = $log }
+    if ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
+    Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; log $log"
+    exit $exit
+}
+
+function Assert-Debian {
+    if (-not (Get-Command wsl.exe -CommandType Application -ErrorAction Ignore)) { Stop-Dev 'wsl.exe is not on the registry PATH' }
+    $env:WSL_UTF8 = '1'
+    $distros = @(wsl.exe --list --quiet 2>$null | ForEach-Object { "$_".Trim() })
+    if ('Debian' -notin $distros) { Stop-Dev 'WSL has no distro Debian' }
 }
 
 function Invoke-Debian {
+    Assert-Debian
     $script = 'set -eu; d=$(mktemp -d /tmp/ordo-dev.XXXXXX); trap "rm -rf $d" EXIT; cd "$d"; TMPDIR=$d sh -c "$1"'
     $log = New-Log 'debian'
     Assert-Fresh "debian $rest" @()
@@ -218,6 +382,11 @@ function Invoke-PushReview {
     if (git status --porcelain) { Stop-Dev 'there are uncommitted changes' }
     if (git ls-remote --heads origin "refs/heads/$branch") { Stop-Dev "$branch exists on origin" }
     $main = (git ls-remote origin refs/heads/main) -split '\s' | Select-Object -First 1
+    if (-not $main) { Stop-Dev 'origin has no main' }
+    git cat-file -e "$main^{commit}" 2>$null
+    if ($LASTEXITCODE) { Stop-Dev "this clone does not have origin/main at $main; fetch it first" }
+    $changed = git diff --name-only $main HEAD -- crates Cargo.toml Cargo.lock
+    if ($changed -and -not (Get-Green 'stress')) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
     Write-Host "dev: $(git remote get-url origin) $branch; origin/main $main; merges $(git rev-list --merges --count "$main..HEAD")"
     git log --oneline "$main..HEAD" | Write-Host
     git push origin "HEAD:refs/heads/$branch"
@@ -225,7 +394,7 @@ function Invoke-PushReview {
 }
 
 function Show-Report {
-    $all = @(Read-Ledger)
+    $all = @(Read-Runs)
     $minutes = { [Math]::Round(($_.Group.seconds | Measure-Object -Sum).Sum / 60, 1) }
     $broken = { @($_.Group | Where-Object exit -ne 0).Count }
     $all | Group-Object task |
@@ -234,11 +403,21 @@ function Show-Report {
     $byTest = foreach ($e in $all) { foreach ($t in $e.failed) { [pscustomobject]@{ test = $t; seconds = $e.seconds } } }
     $byTest | Group-Object test |
         Format-Table -Wrap @{ n = 'Failing test'; e = 'Name' }, @{ n = 'Times'; e = 'Count' }, @{ n = 'Minutes'; e = $minutes } | Out-Host
+    Read-Ledger | Where-Object refused | Group-Object refused |
+        Format-Table -Wrap @{ n = 'Refused'; e = 'Name' }, @{ n = 'Times'; e = 'Count' } | Out-Host
+    $blocked = Join-Path $dir 'blocked.jsonl'
+    if (-not (Test-Path $blocked)) { return }
+    Get-Content $blocked | ConvertFrom-Json | Group-Object call |
+        Format-Table -Wrap @{ n = 'Blocked by the hook in this clone'; e = 'Name' }, @{ n = 'Times'; e = 'Count' } | Out-Host
 }
 
 if ($sub -eq 'report') { Show-Report; exit 0 }
-if ($sub -notin 'gate', 'cargo', 'repeat', 'debian', 'push-review') { Get-Content $PSCommandPath | Select-Object -Skip 1 -First 14; exit 3 }
-if ($sub -ne 'gate' -and -not $rest) { Stop-Dev "$sub needs arguments" }
+if ($sub -notin 'gate', 'cargo', 'repeat', 'stress', 'debian', 'push-review') {
+    $head = Get-Content $PSCommandPath
+    $head | Select-Object -Skip 1 -First ([Array]::IndexOf($head, '#>') - 1)
+    exit 3
+}
+if ($sub -notin 'gate', 'stress' -and -not $rest) { Stop-Dev "$sub needs arguments" }
 Assert-Clone
 $null = New-Item -ItemType Directory -Force (Join-Path $dir 'logs')
 $tree = Get-Tree
@@ -247,6 +426,7 @@ switch ($sub) {
     'gate' { Invoke-Gate }
     'cargo' { Invoke-Single }
     'repeat' { Invoke-Repeat }
+    'stress' { Invoke-Stress }
     'debian' { Invoke-Debian }
     'push-review' { Invoke-PushReview }
 }

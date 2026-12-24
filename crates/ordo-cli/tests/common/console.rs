@@ -11,10 +11,11 @@ pub fn console(f: &Fixture) -> Pty {
     pty
 }
 
-/// Input that came within the 100 ms after a question is dropped (D141); a human is slower. This
-/// outlasts that moment and no work of the console: wait on the screen for what is to be done.
+/// Input that came within the 100 ms after a question is dropped (D141); a human is slower. On a
+/// busy machine that moment takes 0.3 s, and nothing on the screen tells its end. This outlasts it
+/// and no work of the console: wait on the screen for what is to be done.
 pub fn pause() {
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(std::time::Duration::from_millis(600));
 }
 
 /// The question for a document's hash, as the prompt line begins it.
