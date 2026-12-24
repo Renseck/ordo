@@ -358,12 +358,6 @@ pub fn footer(pane: &Pane) -> Vec<Hint> {
     pane.keys.iter().chain(global).copied().collect()
 }
 
-/// The footer of a part that is not built yet: the global keys that lead away from it.
-pub fn unbuilt() -> Vec<Hint> {
-    let known = |g: &&Hint| IN_FOOTER.contains(&g.keys);
-    GLOBAL.iter().filter(known).copied().collect()
-}
-
 /// Every key of the console, for `?`.
 pub fn help(theme: Theme) -> String {
     let mut out = section("in every pane where nothing is typed", &GLOBAL, theme);
@@ -371,9 +365,6 @@ pub fn help(theme: Theme) -> String {
         let mut title = pane.area.name().replace('·', theme.dot());
         if !pane.name.is_empty() {
             title.push_str(&format!(" {} {}", theme.dot(), pane.name));
-        }
-        if pane.area.not_built().is_some() {
-            title.push_str(" (not built yet)");
         }
         out.push('\n');
         out.push_str(&section(&title, pane.keys, theme));

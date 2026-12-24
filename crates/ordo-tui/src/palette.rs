@@ -509,17 +509,10 @@ impl Palette {
 
 /// What the palette tells about an entry's place.
 fn told(e: &Entry) -> String {
-    let place = match e.place {
-        Place::None(why) => return format!("command line only ({why})"),
+    match e.place {
+        Place::None(why) => format!("command line only ({why})"),
         Place::At(_) if e.mode == AgentOnly => format!("its effect: {}", e.place()),
         Place::At(_) => e.place(),
-    };
-    let Place::At([first, ..]) = e.place else {
-        return place;
-    };
-    match first.area.not_built() {
-        Some(_) => format!("not built yet: {place}"),
-        None => place,
     }
 }
 
@@ -531,42 +524,11 @@ fn went(entry: &'static Entry, args: Option<ArgMatches>) -> Went {
         }
         Place::At(at) => at[0],
     };
-    if first.area.not_built().is_some() {
-        return Went::Says(instead(entry, first));
-    }
     Went::To {
         entry,
         at: first,
         args,
     }
-}
-
-/// What to do while a place is not built (D126).
-fn instead(entry: &Entry, at: At) -> String {
-    let place = at.area.name();
-    let usage = entry.usage;
-    match entry.mode {
-        AgentOnly => format!("{place} is not built yet; ordo status shows the effect of {usage}"),
-        // These need the project's console.lock, which an open console holds.
-        Interactive if usage.starts_with("approve") || usage.starts_with("start") => {
-            format!("{place} is not built yet; close the console and use ordo {usage}")
-        }
-        _ => format!("{place} is not built yet; use ordo {usage} in another terminal"),
-    }
-}
-
-/// The commands that do the job of a part that is not built yet; none once it is.
-pub fn meanwhile(area: Area) -> Option<String> {
-    area.not_built()?;
-    let here = |e: &&Entry| match e.place {
-        Place::At(at) => at.iter().any(|a| a.area == area),
-        Place::None(_) => false,
-    };
-    let mut out = format!("{} is not built yet. Until then:\n", area.name());
-    for e in ENTRIES.iter().filter(here) {
-        out.push_str(&format!("  ordo {}\n", e.usage));
-    }
-    Some(out)
 }
 
 /// A line in words; quotes keep spaces.

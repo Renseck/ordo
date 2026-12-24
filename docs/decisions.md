@@ -1642,6 +1642,9 @@ exit 10). `time` defaults to `local`: the system zone (jiff's `TimeZone::try_sys
 labelled as such when that fails; records stay UTC. Only the console reads it. `config.toml` and section 5 are
 unchanged. (S17)
 
+As built in P2-T39: a save changes the lines of the changed keys only, comments stay, and it is refused (exit 13) when
+the file is not the one that was read, so a change made elsewhere is never written over.
+
 Rationale: operators pin different ordo versions through their tool manager; a `[console]` table in `config.toml`
 would make an older pinned binary refuse the whole user config, since it is read with `deny_unknown_fields`.
 
@@ -1713,6 +1716,9 @@ Rejected:
 
 Decision: `x` in 7 Health retries every `deleted: false` file after `retry deleting <n> sensitive files now? [y/N]`,
 through the same code, targets and journal events as the start-up retry (D85). (S17)
+
+Amended in P2-T37: it is refused while one of the files is of a run that is under way in this console, which deletes its
+own; and when the files are no longer the ones that the question counted, nothing is tried (exit 13).
 
 Rationale: a leftover would otherwise wait for the next operator-client start.
 
@@ -1924,7 +1930,8 @@ Decision: the console is built in two phases with a generated plan each and one 
 (P2-T42: `ordo log --raw --tail` applies the tail, the read commands show what they could not read, a run id that is
 taken is replaced by a new one, and `show --json` leaves out `choices` when there are none), the closure (P2-T43).
 Until P2c is done the console is partial, and `docs/cli.md` and `ordo console --help` say so. A tab that is not built
-keeps its number and its key, and names the commands that do its job. (S19)
+keeps its number and its key, and names the commands that do its job. (S19) Since P2-T43 nothing is left to build: the
+list of what was to come and its texts are gone.
 
 Rationale: the real terminal and passthrough carry the most risk; they are used before six more tabs are built on
 them.

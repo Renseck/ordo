@@ -2074,7 +2074,7 @@ Runs, what `wait --json` returns). `:schema --write` is listed as CLI only (D117
 
 A line in the palette is read as a shell line, by the same clap command: a wrong argument is told in clap's words, a
 command without its id goes to its tab, `--help` shows the long help. Text that is no command yet takes the selected
-one. A place that is not built yet says so and names the command to use instead (D126).
+one.
 
 Input (V37): the console acts on `KeyEventKind::Press` only (the release of the Enter that started it can be its first
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key

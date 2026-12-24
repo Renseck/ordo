@@ -27,7 +27,7 @@ use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
 use crate::needs::NeedsTab;
 use crate::obligations::ObligationsTab;
-use crate::palette::{Palette, Went, meanwhile};
+use crate::palette::{Palette, Went};
 use crate::pane::pane;
 use crate::pipelines::PipelinesTab;
 use crate::project::ProjectTab;
@@ -666,7 +666,8 @@ impl Console {
                     if let Some(id) = id {
                         _ = self.select(&id);
                     }
-                    let given = self.tab().zip(args.as_ref()).map(|(tab, args)| {
+                    let given = args.as_ref().map(|args| {
+                        let tab = self.tab();
                         tab.show_pane(at.pane);
                         tab.given(args)
                     });
@@ -842,8 +843,7 @@ impl Console {
             }
             (what, text) if ended => {
                 self.says.clear();
-                let given = self.tab().map(|tab| tab.typed(what, &text));
-                if let Some(Err(why)) = given {
+                if let Err(why) = self.tab().typed(what, &text) {
                     self.say(&why);
                 }
             }
@@ -852,23 +852,21 @@ impl Console {
     }
 
     fn filter(&mut self, text: &str) {
-        if let Some(tab) = self.tab() {
-            tab.board().filter(text);
-        }
+        self.tab().board().filter(text);
     }
 
     /// The open tab.
-    fn tab(&mut self) -> Option<&mut dyn Tabbed> {
+    fn tab(&mut self) -> &mut dyn Tabbed {
         match self.tab {
-            Tab::NeedsYou => Some(&mut self.needs),
-            Tab::Queue => Some(&mut self.queue),
-            Tab::Runs => Some(&mut self.runs),
-            Tab::Pipelines => Some(&mut self.pipelines),
-            Tab::Obligations => Some(&mut self.obligations),
-            Tab::Project => Some(&mut self.project),
-            Tab::Health => Some(&mut self.health),
-            Tab::Tools => Some(&mut self.tools),
-            Tab::Settings => Some(&mut self.settings),
+            Tab::NeedsYou => &mut self.needs,
+            Tab::Queue => &mut self.queue,
+            Tab::Runs => &mut self.runs,
+            Tab::Pipelines => &mut self.pipelines,
+            Tab::Obligations => &mut self.obligations,
+            Tab::Project => &mut self.project,
+            Tab::Health => &mut self.health,
+            Tab::Tools => &mut self.tools,
+            Tab::Settings => &mut self.settings,
         }
     }
 
@@ -885,9 +883,7 @@ impl Console {
         if !self.views.is_empty() {
             return false;
         }
-        let Some(tab) = self.tab() else {
-            return false;
-        };
+        let tab = self.tab();
         if let Some(to) = movement(key) {
             tab.go(to);
             return true;
@@ -1008,7 +1004,7 @@ impl Console {
     /// Selects what `id` names in the open tab; whether it is there.
     fn select(&mut self, id: &str) -> bool {
         self.filter("");
-        let found = self.tab().is_none_or(|tab| tab.select(id));
+        let found = self.tab().select(id);
         if !found {
             self.not_there(self.tab, id);
         }
@@ -1119,10 +1115,6 @@ impl Console {
                 None => (Area::Tab(self.tab), self.tab_pane()),
             }
         };
-        // What lies over a tab comes in with the first task that shows it.
-        if matches!(area, Area::Tab(_)) && area.not_built().is_some() {
-            return keys::unbuilt();
-        }
         pane_of(area, name).map(keys::footer).unwrap_or_default()
     }
 
@@ -1208,14 +1200,7 @@ impl Console {
             }
             None => {}
         }
-        if let Some(tab) = self.tab() {
-            tab.draw(f, body, theme);
-            return;
-        }
-        let area = pane(f, body, self.tab.title(), true, theme);
-        let mut text = Text::default();
-        text.set(&meanwhile(Area::Tab(self.tab)).unwrap_or_default());
-        text.draw(f, area, theme);
+        self.tab().draw(f, body, theme);
     }
 }
 

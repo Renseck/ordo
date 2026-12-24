@@ -1,5 +1,4 @@
-//! The parts of the console, by the names `docs/console.md` gives them, and the one list of
-//! those that are not built yet (D126).
+//! The parts of the console, by the names `docs/console.md` gives them.
 
 use crate::frame::Tab;
 
@@ -31,9 +30,6 @@ pub enum Area {
     /// A tab.
     Tab(Tab),
 }
-
-/// What is not built yet, with the task that builds it and takes it off this list.
-pub const NOT_BUILT: [(Area, &str); 0] = [];
 
 impl Area {
     /// Every part that is not a tab.
@@ -84,12 +80,6 @@ impl Area {
         // `4 Pipelines · input form` starts with a tab's name too.
         Area::all().filter(fits).max_by_key(|a| a.name().len())
     }
-
-    /// The task that builds it, when it is not built yet.
-    pub fn not_built(self) -> Option<&'static str> {
-        let mut all = NOT_BUILT.iter();
-        all.find(|(a, _)| *a == self).map(|(_, task)| *task)
-    }
 }
 
 #[cfg(test)]
@@ -97,11 +87,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_part_has_a_name_of_its_own_and_is_on_the_list_once() {
+    fn each_part_has_a_name_of_its_own() {
         for area in Area::all() {
             assert_eq!(Area::of_place(area.name()), Some(area));
-            let on = NOT_BUILT.iter().filter(|(a, _)| *a == area).count();
-            assert!(on <= 1, "{area:?}");
         }
         let place = "4 Pipelines · input form · Enter";
         assert_eq!(Area::of_place(place), Some(Area::InputForm));
