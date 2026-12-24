@@ -20,7 +20,7 @@ use ordo_model::facts::{
 };
 use ordo_model::pipeline::{InputValue, Pipeline, StartRequest};
 use ordo_model::project::{Executor, Handoff};
-use ordo_model::record::{ApprovalLint, RunState};
+use ordo_model::record::{ApprovalLint, RunState, Warning};
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{Seen, exit_for, seen, state_name};
 use ordo_store::{ProjectStore, QueueState};
@@ -133,6 +133,89 @@ pub fn obligations(store: &ProjectStore) -> Obligations {
     Obligations::Open(list.iter().map(one).collect())
 }
 
+/// Who opened an obligation, and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opener {
+    /// The run.
+    pub run: String,
+    /// Its step.
+    pub step: String,
+    /// When.
+    pub at: String,
+}
+
+/// An obligation with everybody who opened it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Obligation {
+    /// Its name.
+    pub name: String,
+    /// The last one to open it.
+    pub opener: Opener,
+    /// Those before, oldest first (D50).
+    pub previous: Vec<Opener>,
+}
+
+/// A dismissal (D50).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dismissal {
+    /// The obligation as it was.
+    pub was: Obligation,
+    /// Who dismissed it.
+    pub by: String,
+    /// When.
+    pub at: String,
+    /// Why.
+    pub note: String,
+}
+
+/// The obligations of a project: more than `status` tells of the open ones, and the dismissed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminders {
+    /// The open ones by name, or why they cannot be read.
+    pub open: Result<Vec<Obligation>, String>,
+    /// The dismissals, oldest first.
+    pub dismissed: Vec<Dismissal>,
+    /// The dismissals that cannot be read.
+    pub errors: Vec<String>,
+}
+
+/// Reads them.
+pub fn reminders(store: &ProjectStore) -> Reminders {
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("?").to_owned();
+    let opener = |v: &Value| Opener {
+        run: text(v, "run"),
+        step: text(v, "step"),
+        at: text(v, "opened_at"),
+    };
+    let one = |name: String, v: &Value| Obligation {
+        name,
+        opener: opener(v),
+        previous: v["previous"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(opener)
+            .collect(),
+    };
+    let open = store.open_obligations();
+    let open = open.map(|l| l.iter().map(|v| one(text(v, "name"), v)).collect());
+    let (dismissed, errors) = match store.dismissals() {
+        Ok(read) => read,
+        Err(e) => (Vec::new(), vec![e.to_string()]),
+    };
+    let dismissal = |v: &Value| Dismissal {
+        was: one(text(v, "name"), &v["obligation"]),
+        by: text(v, "by"),
+        at: text(v, "at"),
+        note: text(v, "note"),
+    };
+    Reminders {
+        open: open.map_err(|e| e.to_string()),
+        dismissed: dismissed.iter().map(dismissal).collect(),
+        errors,
+    }
+}
+
 /// `ordo runs`: at most `limit` runs, newest first; `want` keeps one state, by its name.
 pub fn runs(store: &ProjectStore, want: Option<&str>, limit: usize) -> Result<Runs, Fail> {
     let all = store
@@ -189,6 +272,8 @@ pub struct RunSummary {
     pub next: Option<String>,
     /// While blocked: by what.
     pub blocked: Option<String>,
+    /// What its steps warned of about obligations (D50).
+    pub obligations: Vec<Warning>,
     /// Its record's time and length when it was read: an ended run changes only by a release.
     stamp: Option<(SystemTime, u64)>,
 }
@@ -248,8 +333,15 @@ pub(crate) fn stamp(store: &ProjectStore, run: &str) -> Option<(SystemTime, u64)
 
 fn summary(run: String, s: Seen, stamp: Option<(SystemTime, u64)>) -> RunSummary {
     let exit = || exit_for(s.state, s.outcome.as_deref(), s.reason.as_deref());
+    let steps = s
+        .record
+        .iter()
+        .flat_map(|r| r.steps.iter().chain(&r.finally));
+    let warnings = steps.flat_map(|s| &s.warnings);
+    let of_obligations = warnings.filter(|w| w.code.starts_with("obligation-"));
     RunSummary {
         exit: s.ended.then(exit),
+        obligations: of_obligations.cloned().collect(),
         withheld: s.withheld(),
         run,
         title: s.title,

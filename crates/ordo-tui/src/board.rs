@@ -24,6 +24,8 @@ pub(crate) enum Act {
     Look,
     /// Ask whether to release this run's record.
     Release(String),
+    /// Ask for the note that dismisses this obligation.
+    Dismiss(String),
     /// Ask this flow's question about its blackout window.
     Window(u64),
     /// Give this flow the terminal.

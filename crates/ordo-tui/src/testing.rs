@@ -161,6 +161,7 @@ pub(crate) fn setup() -> Setup {
     let root = Command::new("ordo")
         .subcommand(Command::new("approve").arg(Arg::new("id")))
         .subcommand(Command::new("prune"))
+        .subcommand(Command::new("dismiss").arg(Arg::new("name").required(true)))
         .subcommand(
             Command::new("start")
                 .arg(Arg::new("pipeline").required(true))

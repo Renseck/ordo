@@ -13,6 +13,7 @@ mod items;
 pub mod keys;
 pub mod list;
 mod needs;
+mod obligations;
 pub mod palette;
 pub mod pane;
 mod pipelines;

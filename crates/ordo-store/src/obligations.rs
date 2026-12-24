@@ -126,6 +126,24 @@ impl ProjectStore {
         Ok(true)
     }
 
+    /// Every dismissal, oldest first, and a line for each that cannot be read.
+    pub fn dismissals(&self) -> io::Result<(Vec<Value>, Vec<String>)> {
+        let bytes = match std::fs::read(self.obligations_dir().join("dismissed.jsonl")) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(e),
+        };
+        let (mut out, mut bad) = (Vec::new(), Vec::new());
+        let lines = bytes.split(|b| *b == b'\n').zip(1..);
+        for (line, n) in lines.filter(|(l, _)| !l.is_empty()) {
+            match serde_json::from_slice(line) {
+                Ok(v) => out.push(v),
+                Err(e) => bad.push(format!("line {n}: {e}")),
+            }
+        }
+        Ok((out, bad))
+    }
+
     /// The runs an open obligation names (opener and earlier openers): `ordo prune` keeps them
     /// (spec 12.5).
     pub fn obligation_runs(&self) -> io::Result<Vec<String>> {
@@ -174,6 +192,11 @@ mod tests {
             store.dismiss_obligation("b", "me", at, "again").ok(),
             Some(false)
         );
+        let (dismissed, bad) = store.dismissals().unwrap_or_default();
+        assert_eq!((dismissed.len(), bad.len()), (1, 0));
+        assert_eq!(dismissed[0]["note"], "done by hand");
+        assert_eq!(dismissed[0]["obligation"]["run"], "r-3");
+        assert_eq!(store.close_obligation("b").ok(), Some(false));
         let log = std::fs::read_to_string(dir.join("obligations").join("dismissed.jsonl"))
             .unwrap_or_default();
         assert!(
