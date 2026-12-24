@@ -463,11 +463,12 @@ impl Tabbed for RunsTab {
             LineFor::Limit => self.limit = number()?,
             LineFor::Tail if all => self.tail = None,
             LineFor::Tail => self.tail = Some(number()?),
+            LineFor::Path => {}
         }
         Ok(())
     }
 
-    fn given(&mut self, args: &ArgMatches) -> Result<(), String> {
+    fn given(&mut self, args: &ArgMatches) -> Result<Option<Act>, String> {
         let text = |name: &str| args.try_get_one::<String>(name).ok().flatten().cloned();
         let count = |name: &str| args.try_get_one::<usize>(name).ok().flatten().copied();
         if let Some(state) = text("state") {
@@ -491,7 +492,7 @@ impl Tabbed for RunsTab {
             self.step = Some(*step);
             self.sees_of = self.selected();
         }
-        Ok(())
+        Ok(None)
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {

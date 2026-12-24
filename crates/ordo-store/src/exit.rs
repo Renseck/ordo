@@ -42,6 +42,10 @@ impl Exit {
         self as u8
     }
 
+    /// What `ordo help exit-codes` says of the codes that are not in the table.
+    pub const GAPS: &'static str =
+        "Gaps (7, 9, 15-69, 71 and up) are reserved; codes are never reused.";
+
     /// Every code with its meaning, in order: the table `ordo help exit-codes` prints.
     pub const TABLE: &'static [(Exit, &'static str)] = &[
         (Exit::Ok, "done; wait/approve: run succeeded"),

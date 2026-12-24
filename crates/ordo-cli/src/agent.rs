@@ -34,11 +34,7 @@ fn read_input(file: &str) -> Result<String, Fail> {
 /// Prints a block's lints on stderr.
 fn print_lints(lints: &[ApprovalLint]) {
     for lint in lints {
-        let at = lint
-            .line
-            .map(|l| format!(" (line {l})"))
-            .unwrap_or_default();
-        note!("ordo: lint {}: {}{at}", lint.severity, field(&lint.message));
+        note!("ordo: {}", facts::lint_line(lint));
     }
 }
 
@@ -75,15 +71,7 @@ pub fn validate(flag: Option<&Path>, file: &str, kind: Option<&str>) -> CmdResul
     };
     let lints = facts::validate(&mut || ctx::load_project(flag), file, &text, kind)?;
     print_lints(&lints);
-    say!(
-        "{}",
-        match kind {
-            Kind::Block => "valid",
-            Kind::Start => "valid start request",
-            Kind::Pipeline => "valid pipeline",
-            Kind::Project => "valid project config",
-        }
-    );
+    say!("{}", kind.valid());
     Ok(Exit::Ok)
 }
 

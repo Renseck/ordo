@@ -88,12 +88,12 @@ impl Tabbed for PipelinesTab {
     }
 
     /// The form asks for every value; one typed in the palette is told, never dropped in silence.
-    fn given(&mut self, args: &ArgMatches) -> Result<(), String> {
+    fn given(&mut self, args: &ArgMatches) -> Result<Option<Act>, String> {
         match args.try_get_many::<String>("inputs") {
             Ok(Some(_)) => {
                 Err("Enter starts it; type the values of --input in its form".to_owned())
             }
-            _ => Ok(()),
+            _ => Ok(None),
         }
     }
 

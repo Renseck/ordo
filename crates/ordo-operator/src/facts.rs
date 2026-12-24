@@ -12,6 +12,7 @@ use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
 use ordo_exec::env::resolve_program;
 use ordo_exec::shells::{self, Shell};
+use ordo_exec::visible;
 use ordo_model::ProjectConfig;
 use ordo_model::Submission;
 use ordo_model::facts::{
@@ -533,6 +534,26 @@ impl Kind {
         }
     }
 
+    /// Its name, as `--kind` has it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Block => "block",
+            Kind::Start => "start",
+            Kind::Pipeline => "pipeline",
+            Kind::Project => "project",
+        }
+    }
+
+    /// What `validate` prints of one that is valid.
+    pub fn valid(self) -> &'static str {
+        match self {
+            Kind::Block => "valid",
+            Kind::Start => "valid start request",
+            Kind::Pipeline => "valid pipeline",
+            Kind::Project => "valid project config",
+        }
+    }
+
     /// D53: the first non-whitespace character after an optional UTF-8 byte order mark decides:
     /// `{` is JSON (a block or a start request by its `kind`), anything else TOML (a pipeline
     /// when it has a top-level `kind` key, else a project config).
@@ -550,6 +571,13 @@ impl Kind {
             Kind::Project
         }
     }
+}
+
+/// A lint of a block's script, as `validate` prints it.
+pub fn lint_line(lint: &ApprovalLint) -> String {
+    let at = lint.line.map(|l| format!(" (line {l})"));
+    let (severity, message) = (&lint.severity, visible::field(&lint.message));
+    format!("lint {severity}: {message}{}", at.unwrap_or_default())
 }
 
 /// Checks a block submission against the project, and returns it with the lints of its script.
