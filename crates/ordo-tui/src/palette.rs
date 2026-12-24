@@ -647,7 +647,7 @@ mod tests {
         assert!(enter("log r-1 --nope").contains("unexpected argument '--nope'"));
         assert!(enter("log --step 2").contains("required arguments"));
         assert!(enter("prune --help").contains("Offers old runs"));
-        assert!(enter("start x").contains("close the console and use ordo start"));
+        assert_eq!(enter("start x"), "to start <pipeline>");
         assert_eq!(enter("submit block x"), "to submit block <file>");
         assert_eq!(enter("xyz"), "no ordo command \"xyz\"");
         assert_eq!(enter("log 'r-1"), "a ' is not closed");
