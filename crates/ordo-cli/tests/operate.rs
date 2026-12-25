@@ -5,7 +5,8 @@
 mod common;
 
 use common::console::{
-    APPROVE, answer, approve, console, enter, enter_in, hash, pause, quit, take, typed,
+    APPROVE, answer, approve, blank, close, console, enter, enter_in, go, hash, press, press_until,
+    quit, refused, selected, take,
 };
 use common::{Fixture, code, err, out, submit};
 use serde_json::Value;
@@ -155,8 +156,7 @@ fn every_gate_of_a_run_is_as_strong_as_in_line_mode() {
         answer(&mut pty, APPROVE, wrong);
         // The refusal of the attempt before is gone once this one was typed and given.
         pty.shows_that("asked again, with why", |text| {
-            text.contains("that is not the document's hash")
-                && typed(text, APPROVE).as_deref() == Some("")
+            text.contains("that is not the document's hash") && blank(text, APPROVE)
         });
     }
     let runs = std::fs::read_dir(f.project_state().join("runs"));
@@ -201,16 +201,14 @@ fn two_runs_take_turns_at_a_lock_and_another_process_cancels_one() {
     take(&mut pty, "two");
     let second = run(&f, Some(&first));
     reaches(&f, &second, "blocked");
-    pause();
-    pty.type_bytes(b"1");
+    go(&mut pty, "1 Needs you");
     let held = format!("lock host:a (holder: {first})");
     pty.shows(&["[1 Needs you]", &held]);
 
     // Both are named, and neither ends.
-    pty.type_bytes(b"q");
+    press(&mut pty, b"q", "the console stays open", |_| true);
     pty.shows(&["the console stays open", &first, &second]);
-    pause();
-    pty.type_bytes(b"\x1b");
+    close(&mut pty);
 
     let mut cancel = f.pty(&["cancel", &first]);
     cancel.expect("[y/N]");
@@ -258,8 +256,7 @@ fn a_closed_window_kills_the_step_and_the_next_start_offers_the_recovery() {
         (&was["state"], &was["reason"]),
         (&"interrupted".into(), &"operator-client-died".into())
     );
-    enter(&mut pty, "later");
-    pty.shows(&["answer the recovery offer first"]);
+    refused(&mut pty, "later", "answer the recovery offer first");
     recover(&f, &mut pty, &long);
     take(&mut pty, "later");
     pty.shows(&["ended, exit 0"]);
@@ -269,14 +266,14 @@ fn a_closed_window_kills_the_step_and_the_next_start_offers_the_recovery() {
 
 /// Approves the open offer of `run`; its finally step runs in a run of its own.
 fn recover(f: &Fixture, pty: &mut common::Pty, run: &str) {
-    pause();
     // The offer comes after the run's row "not released", which may be the selected one by then.
-    pty.type_bytes(b"1");
+    go(pty, "1 Needs you");
     pty.shows_that("the offer in its list", |text| {
         let row = |l: &str| l.contains("recovery offered") && l.contains(run);
         text.contains("[1 Needs you]") && text.lines().any(row)
     });
-    pty.type_bytes(b"\x1b[A");
+    let offer = |text: &str| selected(text, "recovery offered");
+    press_until(pty, b"\x1b[A", "the offer selected", offer, |_| true);
     enter_in(pty, "1 Needs you", "recovery offered");
     approve(pty);
     pty.shows(&["ended, exit 0"]);
@@ -313,11 +310,8 @@ fn a_run_that_fails_in_a_living_console_is_offered_and_refuses_takes_d128() {
     );
 
     let sub = holder(&f, "next");
-    pause();
-    pty.type_bytes(b"\x1b");
-    pause();
-    enter(&mut pty, "next");
-    pty.shows(&["answer the recovery offer first"]);
+    close(&mut pty);
+    refused(&mut pty, "next", "answer the recovery offer first");
     assert_eq!(status(&f, &sub)["state"], "queued");
     recover(&f, &mut pty, &long);
     // The console lives on, and takes again.

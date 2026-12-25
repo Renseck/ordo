@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::console::{answer, approve, asks, console, enter_in, pause, quit};
+use common::console::{
+    answer, approve, asks, close, console, enter_in, go, press, quit, selected, start, viewing,
+};
 use common::{Fixture, Pty, code, err, out, record, submit};
 use serde_json::Value;
 
@@ -23,13 +25,6 @@ id = "only"
   opens = "arm:x"
   no_gates = "demo"
 "#;
-
-/// Opens tab `tab`.
-fn go(pty: &mut Pty, tab: &str) {
-    pause();
-    pty.type_bytes(&tab.as_bytes()[..1]);
-    pty.shows(&[&format!("[{tab}]")]);
-}
 
 /// Types `text` in the line that a tab asks for, and gives it once all of it is there.
 fn line(pty: &mut Pty, asked: &str, text: &str) {
@@ -94,11 +89,8 @@ fn a_pipeline_started_from_its_tab_passes_the_gates_and_its_obligation_and_recor
     let open = status(&f)["obligations"].clone();
     assert!(open.to_string().contains("arm:x"), "{open}");
     go(&mut pty, "5 Obligations");
-    pty.shows_that("the open one selected", |t| {
-        t.lines()
-            .any(|l| l.starts_with("> ") && l.contains("arm:x"))
-    });
-    pty.type_bytes(b"d");
+    pty.shows_that("the open one selected", |t| selected(t, "arm:x"));
+    press(&mut pty, b"d", "dismissal note", |t| selected(t, "arm:x"));
     answer(&mut pty, "dismissal note", "done by hand");
     pty.shows(&["dismiss arm:x: exit 0"]);
     let open = status(&f)["obligations"].clone();
@@ -107,10 +99,10 @@ fn a_pipeline_started_from_its_tab_passes_the_gates_and_its_obligation_and_recor
     // 7: prune deletes the run on y, and Enter alone deletes nothing.
     let dir = f.project_state().join("runs").join(&run);
     for (text, there) in [("", true), ("y", false)] {
-        pause();
-        pty.type_bytes(b"\x1b");
+        close(&mut pty);
         go(&mut pty, "7 Health");
-        pty.type_bytes(b"p");
+        let there_still = |t: &str| t.contains("[7 Health]") && !viewing(t);
+        press(&mut pty, b"p", "delete these 1 runs?", there_still);
         answer(&mut pty, "delete these 1 runs? [y/N]", text);
         pty.shows(&["prune: exit 0"]);
         assert_eq!(dir.exists(), there, "after {text:?}");
@@ -130,12 +122,8 @@ fn a_view_default_is_saved_after_a_yes_and_the_next_console_has_it() {
     line(&mut pty, "file to validate", "block.json");
     pty.shows(&["✓ valid", "block.json"]);
     go(&mut pty, "9 Settings");
-    pause();
     pty.type_bytes(b"/glyphs\r");
-    pty.shows_that("glyphs selected", |t| {
-        t.lines()
-            .any(|l| l.starts_with("> ") && l.contains("glyphs"))
-    });
+    pty.shows_that("glyphs selected", |t| selected(t, "glyphs"));
     pty.type_bytes(b"\r");
     pty.shows(&["NOT SAVED"]);
     pty.type_bytes(b"S");
@@ -187,22 +175,18 @@ fn the_project_switch_is_refused_while_a_run_lives_and_gives_the_old_lock_back()
     pty.shows(&["► 1 running"]);
     let switch = |pty: &mut Pty| {
         go(pty, "9 Settings");
-        pause();
         pty.type_bytes(b"\r");
         line(pty, "directory of the project", &dir);
     };
-    pty.type_bytes(b"\x1b");
+    close(&mut pty);
     switch(&mut pty);
     pty.shows(&["the console stays open", "has not ended"]);
     std::fs::write(f.root.join("stop"), "").unwrap_or_else(|e| panic!("{e}"));
     pty.shows(&["): exit 0"]);
-    pause();
-    pty.type_bytes(b"\x1b");
+    close(&mut pty);
     switch(&mut pty);
     pty.shows(&["start: done", "second"]);
-    pause();
-    pty.type_bytes(b"\r");
-    pty.shows(&["[1 Needs you]"]);
+    start(&mut pty);
     // The first project is free for another client now, and this one has the second.
     let mut first = console(&f);
     quit(&mut first);
