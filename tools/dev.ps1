@@ -5,9 +5,10 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
 
   gate [-Minutes 20]        fmt, clippy for Windows and musl, tests, all --locked. When the time is up it kills what it
                             started, and names the steps and the long tests that were running
-  cargo ...                 one cargo command
-  repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [cargo test options, such as -p <crate>]
-                            -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails
+  cargo [-Minutes 20] ...   one cargo command, with the gate's time limit
+  repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [-Minutes 10] [cargo test options, such as -p <crate>]
+                            -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails.
+                            The time is for all runs together; one that still runs then is killed
   stress [-Copies 6] [-Runs <n>] [-Minutes 15] [cargo test options, such as -p ordo-cli --test console]
                             the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
                             one with six copies or more, without -Runs and cargo options, counts for push-review.
@@ -20,8 +21,9 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
   report                    minutes per task and per failing test, refusals, what the hook blocked
 
 It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
-Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs. Exit codes: 0 green, 1 red,
-3 refused, 4 unfinished (gate or stress ran out of time, which is not green).
+Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs, with the lowest free memory seen
+(physical, and what can still be committed). Exit codes: 0 green, 1 red, 3 refused, 4 unfinished (out of time, which is
+not green).
 #>
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -94,6 +96,7 @@ function Add-Ledger([hashtable]$Entry) {
     $task = $subject -match 'P\d+-T\d+' ? $Matches[0] : 'none'
     $Entry.at = Get-Date -Format o; $Entry.task = $task; $Entry.tree = $tree; $Entry.toolchain = $toolchain
     $Entry.because = $because
+    if ($memory.Count) { $Entry.freeMb = $memory.freeMb; $Entry.commitMb = $memory.commitMb }
     $Entry | ConvertTo-Json -Compress -Depth 4 | Add-Content $ledger
 }
 
@@ -114,7 +117,9 @@ function Get-Failing {
 
 function Assert-Clone {
     $scratch = Join-Path $env:LOCALAPPDATA 'planrun\scratch\'
-    if (-not $mainClone -and -not $root.StartsWith($scratch, 'OrdinalIgnoreCase')) { Stop-Dev "$root is no planrun scratch clone" }
+    if ($mainClone) { return }
+    $marked = Test-Path (Join-Path (Split-Path $root) 'scratch.toml') -PathType Leaf
+    if (-not $marked -or -not $root.StartsWith($scratch, 'OrdinalIgnoreCase')) { Stop-Dev "$root is no planrun scratch clone" }
 }
 
 # A command that failed on this tree does not run again without a new reason.
@@ -135,19 +140,64 @@ function New-Log([string]$Name) {
     (New-Item (Join-Path $dir "logs\$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID-$Name.log")).FullName
 }
 
-function Invoke-Cargo([string]$Name, [string[]]$Words) {
+# The lowest free memory in MB since the start: physical, and what the page file still lets programs commit.
+$memory = @{}
+function Measure-Memory {
+    try { $os = Get-CimInstance Win32_OperatingSystem }
+    catch { Write-Host "dev: the free memory is not known: $($_.Exception.Message)"; return }
+    foreach ($pair in @('freeMb', $os.FreePhysicalMemory), @('commitMb', $os.FreeVirtualMemory)) {
+        $name, $mb = $pair[0], [Math]::Round($pair[1] / 1KB)
+        if (-not $memory.ContainsKey($name) -or $mb -lt $memory[$name]) { $memory[$name] = $mb }
+    }
+}
+
+function Get-MemoryText { $memory.Count ? "lowest free memory $($memory.freeMb) MB, commit $($memory.commitMb) MB" : 'free memory not known' }
+
+# Whether the job ended before $End. Measures the memory meanwhile, and shows what the job writes with -Show.
+function Wait-Work($Job, [datetime]$End, [switch]$Show) {
+    while ($true) {
+        Measure-Memory
+        $left = [Math]::Max(0.0, [Math]::Min(2.0, ($End - (Get-Date)).TotalSeconds))
+        $ended = Wait-Job $Job -Timeout ([Math]::Ceiling($left))
+        if ($Show) { Show-Work $Job }
+        if ($ended) { return $true }
+        if ((Get-Date) -ge $End) { return $false }
+    }
+}
+
+function Show-Work($Job) { Receive-Job $Job | Where-Object { $_ -is [string] } | Write-Host }
+
+function Invoke-Cargo([string]$Name, [string[]]$Words, [datetime]$End, [string]$Command, [int]$Minutes) {
     $log = New-Log $Name
-    & cargo @Words 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log | Write-Host
-    [pscustomobject]@{ Name = $Name; Exit = $LASTEXITCODE; Log = $log }
+    $result = [hashtable]::Synchronized(@{ Exit = 1 })
+    $where = "$PWD"
+    $job = , $Words | ForEach-Object -AsJob -Parallel {
+        $words = $_; $result = $using:result
+        Set-Location $using:where
+        & cargo @words 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $using:log
+        $result.Exit = $LASTEXITCODE
+    }
+    if (-not (Wait-Work $job $End -Show)) {
+        Stop-Started
+        $null = Wait-Job $job
+        Show-Work $job
+        Complete-Unfinished $Command @() @([pscustomobject]@{ Name = $Name; Log = $log }) $Minutes
+    }
+    [pscustomobject]@{ Name = $Name; Exit = $result.Exit; Log = $log }
+}
+
+# Whether the compiler, clippy or the linker itself died, by what cargo said.
+function Test-ToolCrash([string[]]$Lines) {
+    $died = '(rustc|clippy-driver|link(er)?|rust-lld)\S*.*(0xc0000005|0xc000001d|0xc0000374|STATUS_[A-Z_]+)'
+    [bool]($Lines -match "$died|LNK1103|LNK1314|internal compiler error")
 }
 
 function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [switch]$ExpectFail) {
     $lines = @($Runs.Log | ForEach-Object { Get-Content $_ })
     $failed = @($lines | ForEach-Object { if ($_ -match '^test (.+?) \.\.\. FAILED') { $Matches[1] } } | Sort-Object -Unique)
     $broken = [bool]($Runs | Where-Object Exit -ne 0)
-    $died = '(rustc|clippy-driver|link(er)?|rust-lld)\S*.*(0xc0000005|0xc000001d|0xc0000374|STATUS_[A-Z_]+)|LNK1103'
-    $toolCrash = $broken -and -not $failed -and [bool]($lines -match $died)
-    if ($toolCrash) { "$(Get-Date -Format s) $tree $Command" | Add-Content (Join-Path $dir 'crashes.txt') }
+    $toolCrash = $broken -and -not $failed -and (Test-ToolCrash $lines)
+    if ($toolCrash) { Write-Host "dev: the compiler, clippy or the linker itself died; $(Get-MemoryText)" }
     $exit = $broken ? 1 : 0
     $logs = $Runs.Log -join ' '; $took = [Math]::Round($Seconds)
     $entry = @{ command = $Command; exit = $exit; seconds = $took; failed = $failed; toolCrash = $toolCrash; log = $logs }
@@ -161,7 +211,7 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [swit
     foreach ($line in $lines) {
         if ($line -match '^test result: \w+\. (\d+) passed; (\d+) failed') { $passed += $Matches[1]; $lost += $Matches[2] }
     }
-    Write-Host "dev: exit $exit in $took s; $passed passed, $lost failed; log $logs"
+    Write-Host "dev: exit $exit in $took s; $passed passed, $lost failed; $(Get-MemoryText); log $logs"
     foreach ($f in @(Get-Failing) | Where-Object { $_.Aside -and $_.Test -in $failed }) {
         Write-Host "dev: SET ASIDE: $($f.Test) failed $($f.Times) times"
     }
@@ -175,36 +225,45 @@ function Get-Started {
         Where-Object { $_.CreationDate -ge $since -and $_.Name -ne 'conhost.exe' }
 }
 
-# The gate's time is up: its process trees go, and what was running is told. Never green.
-function Stop-Gate($Job, [object[]]$Before, [string[]]$Steps, [int]$Minutes, [double]$Seconds) {
-    $ended = @($Before) + @(Receive-Job $Job -Keep)
+function Stop-Started {
     foreach ($p in Get-Started) {
         try { [Diagnostics.Process]::GetProcessById($p.ProcessId).Kill($true) }
         catch { Write-Host "dev: $($p.Name) $($p.ProcessId) could not be stopped: $($_.Exception.Message)" }
     }
-    $stopped = @(Receive-Job $Job -Wait | Where-Object { $_.Name -notin $ended.Name })
-    $names = @($Steps | Where-Object { $_ -notin $ended.Name })
-    $long = foreach ($line in $stopped.Log | ForEach-Object { Get-Content $_ }) {
+}
+
+# The time is up and the process trees are gone: what was running is told. Never green.
+function Complete-Unfinished([string]$Command, [object[]]$Ended, [object[]]$Stopped, [int]$Minutes) {
+    $names = @($Stopped.Name)
+    $long = foreach ($line in $Stopped.Log | ForEach-Object { Get-Content $_ }) {
         if ($line -match '^test (.+) has been running for over') { $Matches[1] }
     }
-    $lines = @(@($ended) + $stopped | ForEach-Object { Get-Content $_.Log })
+    $lines = @(@($Ended) + $Stopped | ForEach-Object { Get-Content $_.Log })
     $long = @($long | Where-Object { -not ($lines -match "^test $([regex]::Escape($_)) \.\.\. ") })
     $failed = @($lines | ForEach-Object { if ($_ -match '^test (.+?) \.\.\. FAILED') { $Matches[1] } } | Sort-Object -Unique)
-    foreach ($r in $ended) { Write-Host "dev: $($r.Name) exit $($r.Exit)" }
-    Write-Host "dev: UNFINISHED after $Minutes minutes; still running: $names"
+    foreach ($r in $Ended) { Write-Host "dev: $($r.Name) exit $($r.Exit)" }
+    Write-Host "dev: UNFINISHED after $Minutes minutes; still running: $names; $(Get-MemoryText)"
     foreach ($t in $long) { Write-Host "dev: running long: $t" }
     foreach ($t in $failed) { Write-Host "dev: failed: $t" }
-    $took = [Math]::Round($Seconds); $logs = (@($ended) + $stopped).Log -join ' '
-    Add-Ledger @{ command = 'gate'; exit = 4; seconds = $took; failed = $failed; unfinished = $names; long = $long; log = $logs }
+    $took = [Math]::Round($clock.Elapsed.TotalSeconds); $logs = (@($Ended) + $Stopped).Log -join ' '
+    Add-Ledger @{ command = $Command; exit = 4; seconds = $took; failed = $failed; unfinished = $names; long = $long; log = $logs }
     Write-Host "dev: exit 4 in $took s; log $logs"
     exit 4
 }
 
+# -Minutes <n> of a subcommand, taken out of its words.
+function Get-Minutes([Collections.Generic.List[string]]$Words, [int]$Default) {
+    $at = $Words.IndexOf('-Minutes'); $n = 0
+    if ($at -lt 0) { return $Default }
+    if ($at + 1 -ge $Words.Count -or -not [int]::TryParse($Words[$at + 1], [ref]$n) -or $n -lt 1) { Stop-Dev '-Minutes needs a number' }
+    $Words.RemoveRange($at, 2)
+    $n
+}
+
 function Invoke-Gate {
-    $minutes = 20
-    if ($rest -and ($rest.Count -ne 2 -or $rest[0] -ne '-Minutes' -or -not [int]::TryParse($rest[1], [ref]$minutes) -or $minutes -lt 1)) {
-        Stop-Dev 'gate takes only -Minutes <n>'
-    }
+    $more = [Collections.Generic.List[string]]$rest
+    $minutes = Get-Minutes $more 20
+    if ($more.Count) { Stop-Dev 'gate takes only -Minutes <n>' }
     $done = Get-Green 'gate'
     if ($done) { Write-Host "dev: gate passed for this tree at $($done.at); log $($done.log)"; exit 0 }
     Assert-Fresh 'gate' @()
@@ -222,7 +281,7 @@ function Invoke-Gate {
         , (@('test-cli', 'test') + $own + @('--no-fail-fast', '-p', 'ordo-cli'))
         , (@('test-rest', 'test') + $own + @('--no-fail-fast', '--workspace', '--exclude', 'ordo-cli'))
     )
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $end = (Get-Date).AddMinutes($minutes)
     $runs = @()
     foreach ($phase in $check, $test) {
         $job = $phase | ForEach-Object -ThrottleLimit 4 -AsJob -Parallel {
@@ -233,9 +292,11 @@ function Invoke-Gate {
             & cargo @words *> $log
             [pscustomobject]@{ Name = $name; Exit = $LASTEXITCODE; Log = $log }
         }
-        $left = [Math]::Max(1, [int]($minutes * 60 - $clock.Elapsed.TotalSeconds))
-        if (-not (Wait-Job $job -Timeout $left)) {
-            Stop-Gate $job $runs ($phase | ForEach-Object { $_[0] }) $minutes $clock.Elapsed.TotalSeconds
+        if (-not (Wait-Work $job $end)) {
+            $ended = $runs + @(Receive-Job $job -Keep)
+            Stop-Started
+            $stopped = @(Receive-Job $job -Wait | Where-Object { $_.Name -notin $ended.Name })
+            Complete-Unfinished 'gate' $ended $stopped $minutes
         }
         $runs += Receive-Job $job
         if ($runs | Where-Object Exit -ne 0) { break }
@@ -248,12 +309,15 @@ function Invoke-Gate {
 }
 
 function Invoke-Single {
-    if ($rest | Where-Object { $_ -match '^(--manifest-path|-C)' }) { Stop-Dev 'cargo runs in this clone only' }
-    $filters = @($rest | Where-Object { $_ -notmatch '^-' } | Select-Object -Skip 1)
-    Assert-Fresh "cargo $rest" ($rest[0] -eq 'test' ? $filters : @())
+    $minutes = 20; $more = [Collections.Generic.List[string]]$rest
+    if ($more[0] -eq '-Minutes') { $minutes = Get-Minutes $more 20 }
+    if (-not $more.Count) { Stop-Dev 'cargo needs arguments' }
+    if ($more | Where-Object { $_ -match '^(--manifest-path|-C)' }) { Stop-Dev 'cargo runs in this clone only' }
+    $filters = @($more | Where-Object { $_ -notmatch '^-' } | Select-Object -Skip 1)
+    Assert-Fresh "cargo $more" ($more[0] -eq 'test' ? $filters : @())
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $run = Invoke-Cargo $rest[0] $rest
-    Complete-Run "cargo $rest" $run $clock.Elapsed.TotalSeconds
+    $run = Invoke-Cargo $more[0] $more (Get-Date).AddMinutes($minutes) "cargo $more" $minutes
+    Complete-Run "cargo $more" $run $clock.Elapsed.TotalSeconds
 }
 
 function Invoke-Repeat {
@@ -268,17 +332,20 @@ function Invoke-Repeat {
         if ($more[$at + 1] -ne 'fail') { Stop-Dev '-Expect takes only fail' }
         $more.RemoveRange($at, 2)
     }
+    $minutes = Get-Minutes $more 10
     $test = $given['-Test']
     $command = "repeat $($planned ? 'to fail ' : '')$test $more"
     Assert-Fresh $command @($test)
     if (-not $because) { $script:because = $given['-Question'] }
     $count = [Math]::Min(100, [int]$given['-Count'])
-    Write-Host "dev: $count times at most, 10 minutes at most: $($given['-Question'])"
-    $clock = [Diagnostics.Stopwatch]::StartNew(); $runs = @()
-    while ($runs.Count -lt $count -and $clock.Elapsed.TotalMinutes -lt 10) {
-        $runs += Invoke-Cargo 'repeat' (@('test', '--locked') + $more + $test)
-        $ran = Get-Content $runs[-1].Log | Where-Object { $_ -match '^running [1-9]' }
-        if (-not $ran) { Stop-Dev "no test ran for '$test'" }
+    Write-Host "dev: $count times, $minutes minutes at most: $($given['-Question'])"
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $runs = @(); $end = (Get-Date).AddMinutes($minutes)
+    while ($runs.Count -lt $count -and (Get-Date) -lt $end) {
+        $runs += Invoke-Cargo 'repeat' (@('test', '--locked') + $more + $test) $end $command $minutes
+        if (Get-Content $runs[-1].Log | Where-Object { $_ -match '^running [1-9]' }) { continue }
+        if (-not $runs[-1].Exit) { Stop-Dev "no test ran for '$test'" }
+        Write-Host 'dev: the build failed; no test ran'
+        Complete-Run $command $runs $clock.Elapsed.TotalSeconds -ExpectFail:$planned
     }
     Write-Host "dev: $(@($runs | Where-Object Exit -ne 0).Count) of $($runs.Count) runs failed"
     Complete-Run $command $runs $clock.Elapsed.TotalSeconds -ExpectFail:$planned
@@ -318,7 +385,7 @@ function Invoke-Stress {
     $env:INSTA_UPDATE = 'no'
     # The copies of one program run next to each other.
     $all = foreach ($p in $programs) { foreach ($n in 1..($runs ? $runs : $p.Crate -eq 'ordo-tui' ? 60 : 12)) { $p } }
-    $results = $all | ForEach-Object -ThrottleLimit $given['-Copies'] -Parallel {
+    $job = $all | ForEach-Object -ThrottleLimit $given['-Copies'] -AsJob -Parallel {
         $result = [pscustomobject]@{ Name = $_.Name; State = 'unfinished'; Passed = 0; Failed = @(); Text = '' }
         $left = ($using:end - (Get-Date)).TotalMilliseconds
         if ($left -le 0) { return $result }
@@ -341,6 +408,8 @@ function Invoke-Stress {
         }
         $result
     }
+    $null = Wait-Work $job ([datetime]::MaxValue)
+    $results = @(Receive-Job $job)
     $results | ForEach-Object { "== $($_.Name): $($_.State)"; $_.Text } | Set-Content $log
     $unfinished = @($results | Where-Object State -eq 'unfinished').Count
     $failed = @($results.Failed)
@@ -355,7 +424,7 @@ function Invoke-Stress {
     $names = @($failed | Sort-Object -Unique)
     Add-Ledger @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; log = $log }
     if ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
-    Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; log $log"
+    Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; $(Get-MemoryText); log $log"
     exit $exit
 }
 

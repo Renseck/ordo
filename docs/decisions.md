@@ -1933,6 +1933,9 @@ Until P2c is done the console is partial, and `docs/cli.md` and `ordo console --
 keeps its number and its key, and names the commands that do its job. (S19) Since P2-T43 nothing is left to build: the
 list of what was to come and its texts are gone.
 
+P2c has two generated plans: `2026-12-24-p2c-1-guard-rails.md` with P2-T45 and `2026-12-24-p2c-2-console-tabs.md` with
+P2-T34..P2-T43. P2-T45 was committed first, and planrun wants task numbers that rise in commit order.
+
 Rationale: the real terminal and passthrough carry the most risk; they are used before six more tabs are built on
 them.
 
@@ -2251,6 +2254,9 @@ with its uncommitted changes, the command, the result, the time and the failing 
 
 D145 took `-Crash` away and added the stress step, planned red runs and the log of refusals.
 
+Since P3-T1 a planrun scratch clone is one whose parent folder holds `scratch.toml`; before, any clone outside the main
+one passed.
+
 A `PreToolUse` hook, `.claude/hooks/guard.ps1`, blocks the direct calls and names the right one. It looks at the first
 word of each command of a line. It guards against mistakes and is no security boundary. `onFailure` is `block`: with
 the script gone, Claude Code 2.1.322 blocked every shell call (probed 2026-12-22).
@@ -2281,9 +2287,13 @@ Decision, from the retro of P2b (P2-T45):
   trees that this gate started are killed and nothing else, the steps that were running and the tests that libtest had
   reported as running long are named, the ledger gets the entry, and the exit is 4: unfinished, never green. A gate had
   stood still for 74 minutes on one `pwsh`, and nobody saw it. A process whose parent ended before it is not found.
+  Since P3-T1 `cargo` (20 minutes) and `repeat` (10 minutes for all its runs) have the same limit and the same end.
 - `repeat -Expect fail` is a planned red run: it does not count towards SET ASIDE, and it is red when no test fails.
-- `-Crash` is gone. A crash of rustc, clippy-driver or the linker is still written to `crashes.txt`; `-Because` allows
-  the rerun. The crash rule for `planrun generate` stays in `docs/planrun.md`.
+- `-Crash` is gone. A crash of rustc, clippy-driver or the linker is `toolCrash` in the ledger; `-Because` allows the
+  rerun. The crash rule for `planrun generate` stays in `docs/planrun.md`. (P3-T1 took away `crashes.txt`, which held
+  the same.)
+- Every ledger entry of a run holds the lowest free physical memory and commit that were seen while it ran, in MB
+  (P3-T1): a build that dies for want of memory looks like a crash of the compiler.
 - The hook lets a plain list of the WSL distros pass (`wsl -l`, `--list`, `--status`).
 - dev.ps1 writes its refusals to the ledger, and the hook a line per blocked call, its first three words, to
   `target/dev/blocked.jsonl`. When that line cannot be written the call is blocked all the same.
