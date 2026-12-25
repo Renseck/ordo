@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ordo_model::facts::{Leftover, Unreadable};
 use ordo_model::record::{
-    Definition, DefinitionSource, ObligationsRecord, RunKind, RunRecord, RunState,
+    Definition, DefinitionSource, ObligationsRecord, RefreshRef, RunKind, RunRecord, RunState,
 };
 use ordo_store::{Event, ProjectStore};
 use serde_json::Value;
@@ -142,16 +142,15 @@ pub fn bare_record(
     reason: &str,
 ) -> RunRecord {
     let field = |k: &str| created.str_field(k).map(str::to_owned);
+    let value = |k: &str| created.fields.get(k).cloned();
+    let kind = value("kind").and_then(|v| serde_json::from_value(v).ok());
+    let probe = value("probe").and_then(|v| serde_json::from_value(v).ok());
     RunRecord {
         record_schema: RECORD_SCHEMA,
         ordo_version: env!("CARGO_PKG_VERSION").into(),
         run: run.into(),
         project: project.into(),
-        kind: if field("kind").as_deref() == Some("pipeline") {
-            RunKind::Pipeline
-        } else {
-            RunKind::Block
-        },
+        kind: kind.unwrap_or(RunKind::Block),
         title: field("title").unwrap_or_default(),
         state,
         reason: Some(reason.into()),
@@ -184,8 +183,17 @@ pub fn bare_record(
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         cancel: None,
+        refresh: None,
+        probe,
+        choices_run: field("choices_run"),
         release: None,
     }
+}
+
+/// The refresh a run belongs to, as its `approved` event names it (D146).
+pub fn refresh_of(events: &[Event]) -> Option<RefreshRef> {
+    let approved = events.iter().find(|e| e.ev == "approved")?;
+    serde_json::from_value(approved.fields.get("refresh")?.clone()).ok()
 }
 
 /// The reason of a run its operator client did not live to end.
@@ -219,6 +227,7 @@ pub(crate) fn interrupt(
     // D36: what the run's choices commands recorded before it was interrupted.
     (record.approvals, record.choices) = crate::choices::from_events(events);
     record.cancel = crate::requests::from_events(events);
+    record.refresh = refresh_of(events);
     Ok((report, store.write_record(&record)))
 }
 
@@ -269,6 +278,8 @@ fn orphaned(store: &ProjectStore, sub: &str) -> std::io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -385,6 +396,36 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         recover(&store, &config).unwrap_or_else(|e| panic!("{e}"));
         assert!(!handoff.join("r-1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_probe_run_that_was_cut_off_is_recorded_as_one_d146() {
+        let dir = std::env::temp_dir().join(format!("ordo-cut-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        store.create_run("r-1").unwrap_or_else(|e| panic!("{e}"));
+        let probe = json!({ "id": "disk", "value": "alpha", "definition_sha256": "d0" });
+        let refresh = json!({ "id": "f-1", "sha256": "f0" });
+        let created = json!({ "kind": "probe", "probe": probe, "choices_run": "r-0" });
+        for (ev, fields) in [
+            ("created", created),
+            ("approved", json!({ "sha256": "a0", "refresh": refresh })),
+        ] {
+            let line = event(ev, Instant::now(), fields);
+            store
+                .append_event("r-1", &line)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let events = store.events("r-1").unwrap_or_else(|e| panic!("{e}"));
+        let done = interrupt(&store, "p", "r-1", &events, CLIENT_DIED);
+        assert!(done.is_ok_and(|(_, recorded)| recorded.is_ok()));
+        let record = store.read_record("r-1").ok().flatten();
+        let record = serde_json::to_value(record).unwrap_or_default();
+        assert_eq!(record["kind"], "probe");
+        assert_eq!(record["probe"], probe);
+        assert_eq!(record["refresh"], refresh);
+        assert_eq!(record["choices_run"], "r-0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

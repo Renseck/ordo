@@ -773,6 +773,29 @@ fn validate_detects_what_it_reads_d53() {
     assert_eq!(code(&f.run(&["validate", "-"], &bad)), 10);
 }
 
+/// The record of `run`, taken for that of a probe: `show`, `show --json` and the console's Agent
+/// view give what they gave for a pipeline, `was` (D150).
+fn a_probe_withholds_as_much(f: &Fixture, run: &str, was: &str) {
+    let path = f.project_state().join("runs").join(run).join("record.json");
+    let before = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+    let text = common::out(&f.run(&["show", run], ""));
+    assert!(before.contains("seven"), "{before}");
+    let kind = |k: &str| format!("\"kind\": \"{k}\",\n  \"title\"");
+    assert!(before.contains(&kind("pipeline")), "{before}");
+    let probe = before.replacen(&kind("pipeline"), &kind("probe"), 1);
+    std::fs::write(&path, probe).unwrap_or_else(|e| panic!("{e}"));
+    let shown = common::out(&f.run(&["show", run, "--json"], ""));
+    let same = was.replacen("\"kind\":\"pipeline\",\"obl", "\"kind\":\"probe\",\"obl", 1);
+    assert_ne!(same, was);
+    assert_eq!(shown, same);
+    let store = ordo_store::ProjectStore::new(f.project_state());
+    let seen = ordo_store::view::seen(&store, run).unwrap_or_else(|e| panic!("{}", e.message));
+    let agent = ordo_store::view::show_json(run, &seen).to_string();
+    assert_eq!(format!("{agent}\n"), same);
+    assert_eq!(common::out(&f.run(&["show", run], "")), text);
+    std::fs::write(&path, before).unwrap_or_else(|e| panic!("{e}"));
+}
+
 #[test]
 fn before_release_a_pipeline_record_withholds_values_in_every_step() {
     let f = Fixture::new("pwithhold");
@@ -813,6 +836,7 @@ fn before_release_a_pipeline_record_withholds_values_in_every_step() {
         }
     }
     assert!(!common::out(&o).contains("seven"), "{}", common::out(&o));
+    a_probe_withholds_as_much(&f, &run, &common::out(&o));
     let o = f.run(&["show", &run], "");
     let text = common::out(&o);
     assert!(text.contains("step 4 cleanup (finally): passed"), "{text}");

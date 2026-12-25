@@ -105,6 +105,8 @@ pub struct Loaded {
     pub path: String,
     /// The pipeline.
     pub pipeline: Pipeline,
+    /// The file's text, as read.
+    pub text: String,
 }
 
 /// The pipelines of a project and every script file they name.
@@ -154,7 +156,7 @@ fn load_one(
     path: &str,
     defs: &mut Definitions,
     errors: &mut Vec<String>,
-) -> Option<Pipeline> {
+) -> Option<(Pipeline, String)> {
     let text = match read_text(tree, path, defs) {
         Ok(t) => t,
         Err(e) => {
@@ -184,7 +186,7 @@ fn load_one(
             Err(e) => errors.push(format!("{path}: {e}")),
         }
     }
-    Some(pipeline)
+    Some((pipeline, text))
 }
 
 /// Loads every pipeline the project's `pipelines` globs match, and the scripts they name.
@@ -206,7 +208,7 @@ pub fn load(config: &ProjectConfig, tree: &dyn Tree) -> Result<Definitions, Vec<
     paths.sort();
     paths.dedup();
     for path in &paths {
-        let Some(pipeline) = load_one(tree, path, &mut defs, &mut errors) else {
+        let Some((pipeline, text)) = load_one(tree, path, &mut defs, &mut errors) else {
             continue;
         };
         if let Some(other) = defs.pipelines.get(&pipeline.id) {
@@ -221,6 +223,7 @@ pub fn load(config: &ProjectConfig, tree: &dyn Tree) -> Result<Definitions, Vec<
             Loaded {
                 path: path.clone(),
                 pipeline,
+                text,
             },
         );
     }
