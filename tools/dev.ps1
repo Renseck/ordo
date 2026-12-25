@@ -24,6 +24,7 @@ It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the 
 Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs, with the lowest free memory seen
 (physical, and what can still be committed). Exit codes: 0 green, 1 red, 3 refused, 4 unfinished (out of time, which is
 not green).
+The gate, repeat and stress count the keys that a console test had to send again: they pass, and tell of a slow machine.
 #>
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -192,6 +193,9 @@ function Test-ToolCrash([string[]]$Lines) {
     [bool]($Lines -match "$died|LNK1103|LNK1314|internal compiler error")
 }
 
+# How often a console test sent a key again, because the console had dropped it (D141).
+function Get-KeysRepeated([string[]]$Lines) { [regex]::Matches($Lines -join "`n", 'key repeated: ').Count }
+
 function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [switch]$ExpectFail) {
     $lines = @($Runs.Log | ForEach-Object { Get-Content $_ })
     $failed = @($lines | ForEach-Object { if ($_ -match '^test (.+?) \.\.\. FAILED') { $Matches[1] } } | Sort-Object -Unique)
@@ -201,6 +205,7 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [swit
     $exit = $broken ? 1 : 0
     $logs = $Runs.Log -join ' '; $took = [Math]::Round($Seconds)
     $entry = @{ command = $Command; exit = $exit; seconds = $took; failed = $failed; toolCrash = $toolCrash; log = $logs }
+    $entry.keysRepeated = Get-KeysRepeated $lines
     if ($ExpectFail) {
         $exit = $failed ? 0 : 1
         $entry.exit = $exit; $entry.failed = @(); $entry.planned = $failed
@@ -208,6 +213,7 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [swit
     }
     Add-Ledger $entry
     $passed = 0; $lost = 0
+    if ($entry.keysRepeated) { Write-Host "dev: $($entry.keysRepeated) keys of console tests were sent again; look for 'key repeated' in the log" }
     foreach ($line in $lines) {
         if ($line -match '^test result: \w+\. (\d+) passed; (\d+) failed') { $passed += $Matches[1]; $lost += $Matches[2] }
     }
@@ -422,7 +428,9 @@ function Invoke-Stress {
     $exit = $failed ? 1 : $unfinished ? 4 : 0
     $took = [Math]::Round($clock.Elapsed.TotalSeconds)
     $names = @($failed | Sort-Object -Unique)
-    Add-Ledger @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; log = $log }
+    $keys = Get-KeysRepeated $results.Text
+    Add-Ledger @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; keysRepeated = $keys; log = $log }
+    Write-Host "dev: $keys keys of console tests were sent again"
     if ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
     Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; $(Get-MemoryText); log $log"
     exit $exit

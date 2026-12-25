@@ -3,7 +3,10 @@
 
 mod common;
 
-use common::console::{APPROVE, answer, approve, asks, console, enter, hash, pause};
+use common::console::{
+    APPROVE, answer, approve, asks, blank, console, counts, enter, go, hash, pause, press, quit,
+    quit_by,
+};
 use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
 const BLOCK: &str = r#"{"schema": 1, "kind": "block", "title": "TITLE", "executor": "sh", "script": "SCRIPT", "no_gates": "demo"}"#;
@@ -32,8 +35,7 @@ fn it_refuses_before_its_screen_opens_with_the_code_line_mode_has() {
     assert!(second.text().contains("console.lock"));
     let bytes = String::from_utf8_lossy(&second.bytes()).into_owned();
     assert!(!bytes.contains("\x1b[?1049h"), "no screen opened");
-    first.type_bytes(b"q");
-    assert_eq!(first.wait(), 0, "{}", first.text());
+    quit(&mut first);
 
     // A forbidden pattern in the project's own definitions.
     f.edit_project(
@@ -57,8 +59,7 @@ fn a_block_is_taken_and_run_and_the_terminal_comes_back() {
     enter(&mut pty, "say it");
     approve(&mut pty);
     pty.shows(&["ended, exit 0"]);
-    pause();
-    pty.type_bytes(b"3");
+    go(&mut pty, "3 Runs");
     pty.shows(&["[3 Runs]", "succeeded", "from-the-step"]);
     // Smaller than it can be drawn: no key counts. Then back.
     pty.resize(90, 40);
@@ -71,8 +72,7 @@ fn a_block_is_taken_and_run_and_the_terminal_comes_back() {
     pty.shows_that("3 Runs again", |text| {
         text.contains("[3 Runs]") && !text.contains("terminal too small")
     });
-    pty.type_bytes(b"\x03");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    quit_by(&mut pty, b"\x03");
     let end = pty.screen();
     assert!(!end.alternate && end.cursor);
 }
@@ -91,21 +91,25 @@ fn a_paste_answers_one_question_only() {
     } else {
         "00000000"
     };
+    counts(&mut pty, APPROVE);
     pty.type_bytes(format!("{wrong}\ry\r").as_bytes());
     pty.shows(&["that is not the document's hash"]);
+    pause();
     let seen = asks(&pty, APPROVE);
     assert_eq!(seen.matches("not the document's hash").count(), 1, "{seen}");
     // Nor does the question that leaves a take, when the paste goes on after Ctrl-C.
+    counts(&mut pty, APPROVE);
     pty.type_bytes(b"\x03y\r");
     asks(&pty, "leave without approving?");
+    pause();
     let seen = asks(&pty, "leave without approving?");
     assert!(!seen.contains("exit 5"), "{seen}");
-    pty.type_bytes(b"\r");
+    press(&mut pty, b"\r", APPROVE, |text| {
+        blank(text, "leave without approving?")
+    });
     answer(&mut pty, APPROVE, &digits);
     pty.shows(&["ended, exit 0"]);
-    pause();
-    pty.type_bytes(b"q");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    quit(&mut pty);
 }
 
 /// The console, with the approved step of [`TTY`] waiting for the terminal.
@@ -116,19 +120,24 @@ fn waiting(f: &Fixture) -> Pty {
     enter(&mut pty, "keys");
     approve(&mut pty);
     pty.shows(&["step block waits for the terminal"]);
-    pause();
-    pty.type_bytes(b"1");
+    go(&mut pty, "1 Needs you");
     pty.shows(&["[1 Needs you]", "wants the terminal"]);
     assert!(!pty.text().contains("st1>"), "nothing of it started");
     pty
+}
+
+/// Gives the step the terminal.
+fn give(pty: &mut Pty) {
+    press(pty, b"f", "st1>", |text| {
+        text.contains("wants the terminal")
+    });
 }
 
 #[test]
 fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
     let f = Fixture::new("console-tty");
     let mut pty = waiting(&f);
-    pty.type_bytes(b"f");
-    pty.expect("st1>");
+    give(&mut pty);
     let seen = pty.screen();
     assert!(!seen.alternate && seen.cursor, "{}", seen.text());
     assert!(
@@ -155,15 +164,12 @@ fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
     pty.type_bytes(b"q");
     pause();
     assert!(!pty.screen().alternate);
-    pty.type_bytes(b"\r");
-    pty.shows(&["[1 Needs you]"]);
+    press(&mut pty, b"\r", "[1 Needs you]", |_| true);
     assert!(pty.screen().alternate);
-    pause();
-    pty.type_bytes(b"3");
+    go(&mut pty, "3 Runs");
     // The record says so first; the console closes only once the flow has ended.
     pty.shows(&["[3 Runs]", "succeeded", "): exit 0"]);
-    pty.type_bytes(b"q");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    quit(&mut pty);
     assert_eq!(record(&f)["state"], "succeeded");
 }
 
@@ -171,21 +177,14 @@ fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
 fn ctrl_bracket_cancels_a_tty_step_of_the_console() {
     let f = Fixture::new("console-tty-cancel");
     let mut pty = waiting(&f);
-    pty.type_bytes(b"f");
-    pty.expect("st1>");
+    give(&mut pty);
     pty.type_bytes(b"\x1d");
     pty.expect("cancel the run? [y/N]");
-    pause();
-    pty.type_bytes(b"y");
-    pty.expect("Enter returns to the console");
-    pause();
-    pty.type_bytes(b"\r");
-    pty.shows(&["[1 Needs you]"]);
-    pause();
-    pty.type_bytes(b"3");
+    press(&mut pty, b"y", "Enter returns to the console", |_| true);
+    press(&mut pty, b"\r", "[1 Needs you]", |_| true);
+    go(&mut pty, "3 Runs");
     pty.shows(&["[3 Runs]", "cancelled", "): exit 3"]);
-    pty.type_bytes(b"q");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    quit(&mut pty);
     assert_eq!(record(&f)["state"], "cancelled");
 }
 

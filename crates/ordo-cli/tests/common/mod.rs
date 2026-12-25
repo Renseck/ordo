@@ -435,6 +435,18 @@ impl Pty {
         }
     }
 
+    /// Whether the process ends within `limit`; [`Pty::wait`] has its exit code.
+    pub fn ends_within(&mut self, limit: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < until {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
     /// Waits for the exit code (30 s at most).
     pub fn wait(&mut self) -> u32 {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);

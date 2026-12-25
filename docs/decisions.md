@@ -2298,6 +2298,12 @@ Decision, from the retro of P2b (P2-T45):
 - dev.ps1 writes its refusals to the ledger, and the hook a line per blocked call, its first three words, to
   `target/dev/blocked.jsonl`. When that line cannot be written the call is blocked all the same.
 
+- The console's tests send a key together with what proves its effect, and again while the screen is as it was before
+  the key, three times at most (P3-T2). At a question they first type one letter until it shows, and erase it. Before,
+  they waited 600 ms after a question, which a stalled machine outlasted: two gates in a row were red in nine tests,
+  each on one lost key. Every repeat is a line `key repeated: <test>: <what>`; the gate, `repeat` and `stress` count
+  them into the ledger. A repeat is no failure.
+
 What the stress step does not catch: races that only Linux has (CI is the only place for most of those tests), defects
 that need a stall, as D141's did, and races that are rarer than its runs. Green says "not seen".
 
