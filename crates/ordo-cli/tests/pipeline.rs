@@ -991,7 +991,7 @@ fn a_probe_is_refused_wherever_a_pipeline_starts_d52() {
     let f = Fixture::new("pprobe");
     with_pipelines(&f);
     f.put(".ordo/pipelines/look.toml", LOOK);
-    let why = "look: probes run from the console's refresh (P3)";
+    let why = "look: a probe runs only from a refresh, which a human starts: ordo refresh look";
     let entries = |dir: &str| {
         let all = std::fs::read_dir(f.project_state().join(dir));
         all.map_or(0, Iterator::count)

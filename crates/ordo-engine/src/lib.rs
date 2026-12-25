@@ -27,6 +27,11 @@ pub enum Input {
         /// The holder, for the operator.
         holder: String,
     },
+    /// Taking the pipeline locks now could deadlock with other runs (D103).
+    LockOrder {
+        /// Those runs, for the operator.
+        runs: String,
+    },
     /// The locks could not be tried (an I/O error, not a busy lock).
     LocksFailed,
     /// The trees were re-checked at the actual start.

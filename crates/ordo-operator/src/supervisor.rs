@@ -49,6 +49,8 @@ pub enum FlowKind {
     Start(String),
     /// The recovery of this interrupted run.
     Offer(String),
+    /// `ordo refresh`, of whichever probes: one at a time (D157).
+    Refresh,
     /// `ordo release <run>`.
     Release(String),
     /// `ordo dismiss <name>`.
@@ -70,6 +72,7 @@ impl std::fmt::Display for FlowKind {
             FlowKind::Take(sub) => write!(f, "approve {sub}"),
             FlowKind::Start(id) => write!(f, "start {id}"),
             FlowKind::Offer(run) => write!(f, "recovery {run}"),
+            FlowKind::Refresh => write!(f, "refresh"),
             FlowKind::Release(run) => write!(f, "release {run}"),
             FlowKind::Dismiss(name) => write!(f, "dismiss {name}"),
             FlowKind::Prune => write!(f, "prune"),
@@ -146,6 +149,8 @@ pub enum Cause {
     Take(String),
     /// This pipeline's start is not approved or declined yet.
     Start(String),
+    /// A refresh is not approved or declined yet.
+    Refresh,
     /// The input form of this take or start is open.
     Form(String),
     /// A choices command of this take or start is offered or runs.
@@ -168,6 +173,7 @@ impl std::fmt::Display for Cause {
         match self {
             Cause::Take(sub) => write!(f, "{sub} is taken and not answered"),
             Cause::Start(id) => write!(f, "the start of {id} is not answered"),
+            Cause::Refresh => write!(f, "a refresh is not answered"),
             Cause::Form(what) => write!(f, "the input form of {what} is open"),
             Cause::Choices(what) => write!(f, "a choices command of {what} is open"),
             Cause::Run(run) => write!(f, "run {run} has not ended; cancel it first"),
@@ -334,6 +340,15 @@ impl Supervisor {
         let (id, pairs) = (pipeline.to_owned(), pairs.to_vec());
         self.launch(FlowKind::Start(id.clone()), move |s, store, human| {
             approve::start_run(s, store, &id, &pairs, human)
+        })
+    }
+
+    /// Refreshes `probes`, or every probe. From here until its last run ended the executor checks do
+    /// not run again: it is an open flow, which they look for once they are reserved (D111).
+    pub fn refresh(&self, probes: &[String]) -> Result<u64, Fail> {
+        let probes = probes.to_vec();
+        self.launch(FlowKind::Refresh, move |s, store, human| {
+            crate::refresh::flow::run(s, store, &probes, human)
         })
     }
 
@@ -892,16 +907,21 @@ impl Sink for Quietly {
 }
 
 /// Refuses while a take, a start or a recovery is open that uses one of `executors`, or may: before
-/// its approval nothing says which it uses.
+/// its approval nothing says which it uses. An open refresh refuses whichever it uses (D111).
 fn free(desk: &Desk, store: &ProjectStore, executors: &[&str]) -> Result<(), Fail> {
     let open = |f: &&Flow| {
         let runs = matches!(
             f.kind,
-            FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_)
+            FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_) | FlowKind::Refresh
         );
         f.ended.is_none() && runs
     };
-    let of = |f: &Flow| (f.run(), target_of(&f.kind, f.run().as_deref()));
+    let of = |f: &Flow| {
+        // It has more runs than the one it is at.
+        let run = f.run().filter(|_| f.kind != FlowKind::Refresh);
+        let name = target_of(&f.kind, run.as_deref());
+        (run, name)
+    };
     let flows: Vec<_> = desk.read(|s| s.flows.values().filter(open).map(of).collect());
     let uses = |run: Option<&String>| {
         let events = run.and_then(|r| store.events(r).ok()).unwrap_or_default();
@@ -939,7 +959,7 @@ fn refusal(s: &State, kind: &FlowKind) -> Option<Fail> {
     }
     let approved = matches!(
         kind,
-        FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_)
+        FlowKind::Take(_) | FlowKind::Start(_) | FlowKind::Offer(_) | FlowKind::Refresh
     );
     // It would be prepared with a result that is about to be replaced (D111).
     if approved && s.chores.contains(&Chore::Check) {
@@ -980,6 +1000,7 @@ fn target_of(kind: &FlowKind, run: Option<&str>) -> String {
         | FlowKind::Offer(x)
         | FlowKind::Release(x)
         | FlowKind::Dismiss(x) => x,
+        FlowKind::Refresh => "the refresh",
         FlowKind::Prune => "prune",
         FlowKind::Check => "the executor checks",
         FlowKind::Leftovers => "the leftover deletion",
@@ -1098,6 +1119,10 @@ fn cause(f: &Flow) -> Option<Cause> {
     match &f.kind {
         FlowKind::Take(sub) => before(sub, Cause::Take(sub.clone())),
         FlowKind::Start(id) => before(id, Cause::Start(id.clone())),
+        FlowKind::Refresh => match f.phase {
+            Phase::Taken | Phase::Choices | Phase::Approval => Some(Cause::Refresh),
+            _ => Some(Cause::Run(target_of(&f.kind, f.run().as_deref()))),
+        },
         FlowKind::Offer(_) if matches!(f.phase, Phase::Taken | Phase::Approval) => None,
         FlowKind::Offer(run) => Some(Cause::Run(f.run().unwrap_or_else(|| run.clone()))),
         // Once their question is answered they are a chore, which refuses by itself.

@@ -677,13 +677,15 @@ fn forbidden(hits: &[String]) -> Fail {
     Fail::new(Exit::Policy, format!("forbidden: {}", hits.join("; ")))
 }
 
-/// Refuses a probe: it runs from the console's refresh only (D52).
+/// Refuses a probe: it runs from a refresh only (D52).
 pub fn no_probe(pipeline: &Pipeline) -> Result<(), Fail> {
     if pipeline.kind != PipelineKind::Probe {
         return Ok(());
     }
-    let why = "probes run from the console's refresh (P3)";
-    Err(Fail::new(Exit::Invalid, format!("{}: {why}", pipeline.id)))
+    let id = &pipeline.id;
+    let why =
+        format!("{id}: a probe runs only from a refresh, which a human starts: ordo refresh {id}");
+    Err(Fail::new(Exit::Invalid, why))
 }
 
 /// Checks a start request's pipeline and given inputs against the definitions (section 7.4):

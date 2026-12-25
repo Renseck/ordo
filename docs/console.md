@@ -63,6 +63,8 @@ Every place below is built since P2-T43 (D126).
 | `ordo approve <sub-id>` | interactive | 2 Queue · Enter; approval view | the same for one entry |
 | `ordo start <pipeline>` | interactive | 4 Pipelines · Enter | the input form, choices commands, then the approval view |
 | `ordo start --input <k=v>` | interactive | 4 Pipelines · input form | values typed in the form |
+| `ordo refresh` | interactive | none (D153) | its place in the console comes with P3-3: 5 Status |
+| `ordo refresh <probe>` | interactive | none (D153) | the same |
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
@@ -85,9 +87,9 @@ Every place below is built since P2-T43 (D126).
 | Code | Where the CLI returns it | Console place |
 |---|---|---|
 | 0 | done; a succeeded run | 3 Runs · exit |
-| 1 | a failed run | 3 Runs · exit |
+| 1 | a failed run; a refresh with a run that failed or was cancelled, or a probe that was not prepared | 3 Runs · exit |
 | 2 | usage | palette (argument errors); 8 Tools · validate |
-| 3 | a cancelled run | 3 Runs · exit |
+| 3 | a cancelled run; a refresh of which all was cancelled | 3 Runs · exit |
 | 4 | interrupted, `unknown_on_target`, operator client died | 3 Runs · exit |
 | 5 | rejected or withdrawn; after a decline at an approve step (D29); dismiss without a note | 3 Runs · exit; 5 Obligations outcome line |
 | 6 | `wait --timeout` | 3 Runs · agent sees (snapshot line) |
@@ -255,6 +257,8 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
 | the `routed` executor column | D132: due in P4 (spec 14.4) |
+| `ordo refresh` | D153: its place in the console comes with P3-3 |
+| `ordo refresh <probe>` | D153: its place in the console comes with P3-3 |
 | `ordo claude ...`, `ordo status --probes` | D132: due in P4 and P3 |
 
 ## Planned for P3

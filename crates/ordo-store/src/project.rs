@@ -366,6 +366,13 @@ impl ProjectStore {
         write_atomic(&self.tmp(), &path, bytes)
     }
 
+    /// Writes the refresh document that a run was approved with, `refresh.json` (D146): the exact
+    /// bytes whose sha256 the human approved. It is history, never authority.
+    pub fn write_refresh(&self, run: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.run_dir(run).join("refresh.json");
+        write_atomic(&self.tmp(), &path, bytes)
+    }
+
     /// Reads `approval.json`; `Ok(None)` when the run has none.
     pub fn read_approval(&self, run: &str) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.run_dir(run).join("approval.json")) {

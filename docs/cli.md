@@ -23,6 +23,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo help exit-codes` | safe | the exit code table below |
 | `ordo approve [<sub-id>]` | interactive | takes a block or start request, shows the approval view, runs it after the human types the short hash |
 | `ordo start <pipeline> [--input k=v...]` | interactive | starts a pipeline: asks for missing inputs, shows the approval view, runs it after the human types the short hash |
+| `ordo refresh [<probe>...]` | interactive | refreshes the probes that are named, or all of them: one document, one short hash, then one run after another |
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
 | `ordo cancel <id> [--timeout <dur>]` | interactive | asks the operator client that runs `<id>` to cancel it, and waits for the run to end (D107) |
 | `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation are kept |
@@ -195,6 +196,29 @@ point, without asking. `<id>` is a run id, or a submission id once the human too
   still in the queue (`ordo withdraw` removes that one).
 - A request nobody took is removed and journaled in its run at the next operator-client start.
 
+## Refreshing the probes
+
+A probe is a pipeline with `kind = "probe"`. It runs only from `ordo refresh`: `start`, `submit pipeline`, `approve` and
+`validate` refuse one. ordo cannot verify that a probe only reads.
+
+1. The values of each `for_each` are found. A command that lists them asks its own `y/N` first; anything but `y` leaves
+   that probe out, and Ctrl-C declines the whole refresh.
+2. ordo shows every run that would start, folded per probe: a line that all runs of the probe have in common stands once
+   and is marked `=`, and one that differs is marked with the number of its run. What could not be prepared is named
+   with the reason.
+3. The human types the first 8 hex digits of the refresh document's sha256, `v <number>` to see one run in full, or `n`.
+4. The runs go one after another. One that fails does not stop the next. A run does not wait for a busy lock, the lock
+   order or a blackout window: it ends `failed`, reason `lock-busy`, `lock-order` or `blackout`, and says what was in the
+   way. Its clean-up steps do wait.
+
+The exit code is the first that applies: 14, 13, 10, 11 as for `start` (13 also when the history below cannot be
+written: nothing starts then); 12 for a probe that is not defined; 5 when the human declined or left out every probe; 4
+when a run was interrupted or its outcome on the target is unknown; 3 when the whole refresh was cancelled; 1 when a run
+failed or was cancelled, or a probe could not be prepared; 0 when every run succeeded, or no probe is defined.
+
+When the operator client dies during a refresh, nothing goes on by itself. The next start marks every run without an end
+`interrupted` and offers the clean-up of those that had started a step. Refresh again.
+
 ## The history of refreshes
 
 `refreshes.jsonl` in the project's state dir has one line per refresh of the probes. It decides which result of a probe
@@ -262,11 +286,11 @@ can carry earlier steps' values.
 | Code | Meaning |
 |---|---|
 | 0 | done; wait/approve: run succeeded |
-| 1 | wait/approve: run failed |
+| 1 | wait/approve: run failed; refresh: a run failed or was cancelled, or a probe was not prepared |
 | 2 | usage error |
-| 3 | wait/approve: run cancelled |
+| 3 | wait/approve: run cancelled; refresh: all of it was cancelled |
 | 4 | wait/approve: interrupted, unknown_on_target, or the operator client died during the run |
-| 5 | wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); dismiss: no note, nothing dismissed (D90) |
+| 5 | wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); dismiss: no note, nothing dismissed (D90); refresh: declined |
 | 6 | wait: timeout before the condition held |
 | 8 | output withheld (not released) |
 | 10 | invalid definition, config or submission; wait/approve: the block was invalid when taken |

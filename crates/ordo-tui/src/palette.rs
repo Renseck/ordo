@@ -232,6 +232,8 @@ pub const ENTRIES: &[Entry] = &[
         Interactive,
         &[at(Area::InputForm, "", "")],
     ),
+    none("refresh", Interactive, "D153"),
+    none("refresh <probe>", Interactive, "D153"),
     entry(
         "release <run>",
         Interactive,

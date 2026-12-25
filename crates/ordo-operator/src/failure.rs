@@ -64,45 +64,73 @@ impl Session {
         if self.on_failure == OnFailure::End {
             return f(&self.store, human);
         }
-        let fail = match catch_unwind(AssertUnwindSafe(|| f(store, human))) {
-            Ok(Ok(exit)) => return Ok(exit),
-            Ok(Err(fail)) => fail,
-            Err(panic) => Fail::new(Exit::Internal, format!("panic: {}", message(&*panic))),
+        let mut result = match caught(|| f(store, human)) {
+            Ok(exit) => return Ok(exit),
+            Err(fail) => fail,
         };
-        let mut result = fail;
         for run in store.noted() {
-            let events = self.store.events(&run);
-            if events.is_ok_and(|e| runs::ended(&e).is_some()) {
-                continue;
-            }
-            // Told before `ended` is written: the run may be offered for recovery from then on.
-            human.phase(Phase::Repair);
-            let repaired = repair(&self.store, &self.project().config.id, &run);
-            let (exit, what) = match repaired {
-                Ok(lines) => {
-                    for line in lines {
-                        note!(human, "ordo: {line}");
-                    }
-                    let what = format!("interrupted ({INTERNAL_ERROR})");
-                    (Exit::Interrupted, what)
-                }
-                Err(why) => {
-                    let what = format!("not repaired ({why}); the next start tries again");
-                    let mut list = self
-                        .unrepaired
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    list.push(Unrepaired {
-                        run: run.clone(),
-                        why,
-                    });
-                    (Exit::Interrupted, what)
-                }
-            };
-            result = Fail::new(exit, format!("{run}: {what}: {}", result.message));
+            result = self.mended(&run, result, human);
         }
         Err(result)
     }
+
+    /// Runs one run of a refresh. In a client that lives on, a failure of it ends that run alone, and
+    /// the refresh goes on (D157); else the client ends with it.
+    pub(crate) fn contained<H: Human>(
+        &self,
+        human: &mut H,
+        run: &str,
+        f: impl FnOnce(&mut H) -> CmdResult,
+    ) -> CmdResult {
+        if self.on_failure == OnFailure::End {
+            return f(human);
+        }
+        let fail = match caught(|| f(human)) {
+            Ok(exit) => return Ok(exit),
+            Err(fail) => fail,
+        };
+        let fail = self.mended(run, fail, human);
+        note!(human, "ordo: {}", fail.message);
+        Ok(fail.exit)
+    }
+
+    /// Repairs `run` after `fail`, unless it has its end. The failure to go on with.
+    fn mended<H: Human>(&self, run: &str, fail: Fail, human: &mut H) -> Fail {
+        let events = self.store.events(run);
+        if events.is_ok_and(|e| runs::ended(&e).is_some()) {
+            return fail;
+        }
+        // Told before `ended` is written: the run may be offered for recovery from then on.
+        human.phase(Phase::Repair);
+        let what = match repair(&self.store, &self.project().config.id, run) {
+            Ok(lines) => {
+                for line in lines {
+                    note!(human, "ordo: {line}");
+                }
+                format!("interrupted ({INTERNAL_ERROR})")
+            }
+            Err(why) => {
+                let what = format!("not repaired ({why}); the next start tries again");
+                let list = self.unrepaired.lock();
+                list.unwrap_or_else(PoisonError::into_inner)
+                    .push(Unrepaired {
+                        run: run.to_owned(),
+                        why,
+                    });
+                what
+            }
+        };
+        let why = format!("{run}: {what}: {}", fail.message);
+        Fail::new(Exit::Interrupted, why)
+    }
+}
+
+/// Runs `f`; a panic is a failure like another.
+fn caught(f: impl FnOnce() -> CmdResult) -> CmdResult {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+        let why = format!("panic: {}", message(&*panic));
+        Err(Fail::new(Exit::Internal, why))
+    })
 }
 
 pub(crate) fn message(panic: &(dyn Any + Send)) -> &str {
