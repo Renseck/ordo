@@ -308,7 +308,7 @@ impl Human for Agrees {
         let sha = q.subject.sha256.as_deref().unwrap_or_default();
         q.answer(match q.kind {
             Kind::RunHash | Kind::StepHash => Line::Text(sha[..8].to_owned()),
-            Kind::YesNo | Kind::Finally => Line::Text("y".into()),
+            Kind::YesNo | Kind::Cancel | Kind::Finally => Line::Text("y".into()),
             _ => Line::Eof,
         })
     }

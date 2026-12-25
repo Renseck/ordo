@@ -95,7 +95,7 @@ pub(crate) fn answers(asked: &Asked, flow: Option<&FlowView>) -> (Area, &'static
         }
         Kind::RunHash => (Area::Approval, ""),
         Kind::StepHash => (Area::PromptLine, "approve step"),
-        Kind::YesNo => (Area::PromptLine, "yes or no"),
+        Kind::YesNo | Kind::Cancel => (Area::PromptLine, "yes or no"),
         Kind::Finally => (Area::PromptLine, "finally offer"),
         Kind::Note => (Area::PromptLine, "note"),
         Kind::Blackout => (Area::PromptLine, "blackout wait"),
