@@ -569,7 +569,7 @@ Rejected:
 - Letting the human edit agent-given inputs: the request the agent made would no longer be the one approved.
 - Defaults: implicit values.
 
-## D36 Running `choices.command` (amended by D98, D124)
+## D36 Running `choices.command` (amended by D98, D124, D149)
 
 Decision: the input form shows the executor and the script and asks `run choices command for <input>? [y/N]`; the
 answer is recorded as approval `choices:<input>`. Preamble: helpers, `init`, `ORDO_RUN_ID`; no inputs and no gates.
@@ -712,7 +712,7 @@ Rejected:
 
 - Stopping at the first failed finally step: clean-up steps after it would not run.
 
-## D47 Finally steps after a crash (amended by D85, D91, D92, D127)
+## D47 Finally steps after a crash (amended by D85, D91, D92, D127, D156)
 
 Decision: at approval the approval document is stored as history in `runs/<id>/approval.json`. Recovery creates a new
 run with `definition.source = "recovery"` and `recovers: <run>`. Its document is the finally steps from the stored
@@ -778,7 +778,7 @@ Rejected:
 
 - Per-pipeline errors that block only that pipeline: a partial config.
 
-## D52 Probes in P1
+## D52 Probes in P1 (amended by D148)
 
 Decision: probe pipelines are parsed and validated in full, so the schema is stable; `start` refuses `kind = "probe"`
 until P3. (S7.1)
@@ -1324,7 +1324,7 @@ Rejected:
 
 - Keeping the run-time failure for obligation names: inconsistent with D69.
 
-## D91 The scope of a recovery run (amended by D127)
+## D91 The scope of a recovery run (amended by D127, D156)
 
 Decision: every step's `step-ended` event is journaled when the step ends, with its exported vars (D92). A failed
 write is a recorded warning, never dropped silently, and leaves the step counted as in flight. A recovery document
@@ -1556,10 +1556,13 @@ Rejected:
   run waiting for the terminal can hold a pipeline lock that the terminal's holder waits for: a cycle through the
   terminal.
 
-## D105 Leaving an approval view that holds a take
+## D105 Leaving an approval view that holds a take (amended by D146)
 
 Decision: Esc, `q` and Ctrl-C in an approval view that holds a take ask `leave without approving? the run ends
 rejected, declined [y/N]`; `y` declines (`rejected`, `declined`), anything else stays in the view. (S11.5, S17)
+
+Amended for P3: the view of a refresh asks `leave without approving? the refresh is declined; no probe's result changes
+[y/N]`.
 
 Rationale: a take is final (D23); line mode's only ways out of the hash prompt also decline.
 
@@ -1695,7 +1698,7 @@ Rejected:
   the cursor or write outside its text.
 - Stripping instead of showing: the human would not see that the text carried them.
 
-## D111 Running executor checks again (amends D87)
+## D111 Running executor checks again (amends D87, amended by D157)
 
 Decision: `c` in 6 Project runs the checks again after `run the check of <executors> again? [y/N]`; it is refused
 while an active run uses the executor. A record keeps the check result its run was approved under; a new result
@@ -1707,6 +1710,10 @@ result and recorded with another. After the yes the checks are reserved first, a
 flow; when it finds one the reservation goes and no check runs. From the reservation until the checks ended, a take, a
 start and a recovery offer are refused (exit 13): one that began in between would be prepared with the result that is
 about to be thrown away.
+
+Amended for P3: a refresh is such a flow from the choice of its probes until its last run has ended, whichever executors
+it uses, and it is refused while the checks are reserved. Both sides reserve first, then look for the other, and only then
+act; one that finds the other gives its reservation back.
 
 Rationale: a check executes on the executor (D34), so it needs a human action; a result must not change under a run
 that was approved with another.
@@ -1830,7 +1837,7 @@ Rejected:
 
 - The file's mtime, labelled: a filesystem fact shown next to recorded ones.
 
-## D120 `ordo prune` deletes the run's artifact directories (amends D84)
+## D120 `ordo prune` deletes the run's artifact directories (amends D84, amended by D155)
 
 Decision: for each run it offers, `ordo prune` deletes `<console_root>/<run-id>/` of every executor with `[artifacts]`
 in the run's stored `approval.json` (after its sha256 matches the `approved` event), then `runs/<id>/`. The directory
@@ -1951,7 +1958,7 @@ Rejected:
 
 - One plan, or the terminal last: the riskiest part is seen only after every tab exists.
 
-## D127 Recovery offers in the console (amends D47, D91 for the console)
+## D127 Recovery offers in the console (amends D47, D91 for the console, amended by D157)
 
 Decision: the start screen lists the recovery offers and asks nothing. Each offer is an item in 1 Needs you. While one
 is open, taking an entry and starting a pipeline are refused with that reason; everything else works. The document is
@@ -2044,7 +2051,7 @@ Rejected:
 
 - In `kill.rs`: the copy would drift from planrun's for something planrun does not need.
 
-## D132 Items without a console place
+## D132 Items without a console place (amended by D153)
 
 Decision: five rows of `docs/console.md` have no place in the console. Accepted: `ordo cancel --timeout` (the console's
 cancel does not wait for the end), and the two messages `wait` and `submit` print for the agent (the console is the
@@ -2083,7 +2090,7 @@ Rejected:
 
 - Putting the entry back in the queue: a take is final (D23).
 
-## D135 What refuses a close or a project switch (amends D106)
+## D135 What refuses a close or a project switch (amends D106, amended by D157)
 
 Decision: besides a run that is `running`, `blocked` or `waiting_human`, a close and a project switch are refused,
 naming the cause, while any of these is open: a held take, on any tab; an input form; a choices command; an executor
@@ -2324,6 +2331,45 @@ Rejected:
 - Key methods that only the test helpers may call: the call that failed in run 51523443308 was in a helper.
 - A script that checks a report against its envelope: it sees whether a point is named, not whether it was done.
 
+## D146 A refresh is approved as one document
+
+Decision: a refresh is one human action over a selection of probes. Every run is prepared, the refresh document is built,
+and the human types the first 8 hex digits of its sha256. The document is canonical JSON: the refresh id; per run its run
+id, probe, value and the sha256 of its own approval document; and each chosen probe that could not be prepared, with its
+reason code. It does not hold the runs' documents; the view shows them, folded per probe (S16.4). When no run could be
+prepared, no hash is asked. (S11.1, S12.3, S16)
+
+Each run keeps its own document, `approval.json` and `approved` event with its own sha256, so recovery is unchanged. The
+`approved` event and the record also name the refresh, `refresh: { id, sha256 }`, omitted for every other run, so older
+records keep their release hash and `record_schema` stays 1. A copy of the refresh document is stored with every run as
+`refresh.json`. Whoever reads it verifies its sha256 first: against the record, or against the `approved` event when a
+crash left no record. It is history, never authority.
+
+Before a run starts, its document in memory is hashed and compared with its entry in the refresh document in memory; a
+difference ends the run `interrupted`, `internal-error`.
+
+A line in `projects/<project-id>/refreshes.jsonl` tells of every refresh that got as far as its document: `schema`, `id`,
+`at`, `by`, `sha256`, `outcome` (`approved`, `declined`, `nothing-prepared`), `runs` and `not_prepared`. For an approved
+refresh it is written before the first run is created; when it cannot be written nothing starts. It is never pruned.
+
+A declined refresh starts no step and changes no result. It makes no records for the runs that were only prepared. The
+exception is a run that was made to record a choices command (D36): it stays, ends `rejected`, `declined`, and is no
+result.
+
+Reasons in the document, `refresh.json` and `refreshes.jsonl` are codes of a closed set. Details can hold command output:
+only the operator sees them, redacted, and they are in none of these files (hard rules 4 and 8).
+
+Rationale: the human sees all text that will run and approves it in one action. The hash covers exactly the runs that
+were shown.
+
+Rejected:
+
+- One hash per probe: six probes are six hashes.
+- A list of names with y/N: it approves text that was not shown (hard rule 3).
+- A "same" or "changed" mark against an earlier approval: it invites skipping the text.
+- The runs' documents inside the refresh document: the same text twice, and each run's hash pins it already.
+- `rejected` records for every run of a declined refresh: they crowd out real runs and say nothing about the probe.
+
 ## D147 A step's end waits a limited time for its streams
 
 Decision: once the step's own process has ended, or ordo has killed its tree, ordo reads its streams for 5 seconds at
@@ -2378,3 +2424,172 @@ Rejected:
 - No limit, but with a cancel: a run in the background would hang until somebody looks.
 - Failing the step: it did what it had to do, and the outside process is no part of it.
 - A setting per executor: no need for one is known.
+
+## D148 What a probe may contain (amends D52)
+
+Decision: a probe is refused at load, exit 10, when it has an approve step, a tty step, a waivable gate, a finally offer,
+`opens`, `closes`, a `for_each` over a multi choice, an input that `for_each` does not name, or a run step or parser
+script without `timeout`. (S6.8, S16.1)
+
+Rationale: a refresh goes on without a human, and nothing can fill in another input (D35).
+
+Cost: a probe file that validates today can be refused. None can have run as a probe.
+
+Rejected:
+
+- Asking during the refresh: a series of questions, and no refresh without somebody there.
+- Fixed values for other inputs in the pipeline: a default by another name.
+
+## D149 The choices command of a refresh (amends D36 for refreshes)
+
+Decision: each command asks its own y/N after the choice of probes and before the document. `n` leaves the probe out and
+its last result stays. A command that failed, timed out, was cancelled, could not start or gave no values makes the probe
+"not prepared"; in a refresh that was approved, or where nothing could be prepared, that is the newest attempt of the
+probe and of all its values. The run that records the command becomes the run of the first value. Every run of the probe
+has the values in its own document and names the run with the command's record (`choices_run`). (S7.5, S16.3)
+
+Rationale: a command executes, so it needs its own human action (hard rule 3). Without the "not prepared" attempt an old
+good value would show as current although nobody can say whether it still exists.
+
+Rejected:
+
+- `n` ends the whole refresh: one doubtful command blocks every other probe.
+- No commands in `for_each`: a list that only the target knows is then impossible.
+
+## D150 What the agent sees of probes
+
+Decision: `ordo status --probes` withholds what `show` and `wait` withhold, through `ordo-store::view` (D101): of an
+unreleased run the state, the reason, the age and the gates' pass or fail, no infos and no actual values. A probe whose
+infos the agent should see sets `release = "none"`. An agent cannot request a refresh in P3. (S16.2, S16.8)
+
+A run of kind `probe` is withheld like a pipeline run: texts and resolved operands too (D71). The module treats every
+kind that is not a block so.
+
+Rationale: hard rule 4.
+
+Rejected:
+
+- The infos of the newest released run in the same row: two runs read as one.
+- A queued request for a refresh: a new kind of submission; it can be added later without changing the rest.
+
+## D151 A refresh runs one probe at a time and waits for no lock
+
+Decision: the runs go one after another. A main step tries the pipeline, step and executor locks and D103's admission
+once; a refusal ends the run `failed`, `lock-busy` or `lock-order`. A blackout window ends it `failed`, `blackout`,
+without an override. Finally steps wait as in every run. (S11.2, S16.5)
+
+Rationale: one busy lock must not hold up every probe behind it, and a result that waited is old when it arrives. A
+clean-up is not skipped.
+
+Cost: a refresh takes as long as all its runs together. No measurement says yet whether that hurts.
+
+Rejected:
+
+- Waiting as other runs do: one lock holds up the whole page.
+- Several at once: probes compete for the same executor locks, and line mode has one terminal. A maximum can be added
+  without a change to the document.
+
+## D152 A failure stops one run, a cancel stops what the human chooses
+
+Decision: a run that fails, times out or is cancelled does not stop the next one. A cancel asks for this run or the whole
+refresh. Runs that did not start then end `cancelled`, `refresh-cancelled`, each with its record. `ordo cancel` cancels
+one run. (S11.5, S16.6)
+
+Rationale: a page exists to show failures, and one hung probe must not cost the later ones.
+
+Rejected:
+
+- A cancel always stops everything, or the first failure does.
+
+## D153 The status page and `ordo refresh` (amends D132)
+
+Decision: 5 Obligations becomes 5 Status, with the probes on top and the obligations below. Line mode refreshes too:
+`ordo refresh [<probe>...]`, interactive, all probes without a name. `ordo status --probes` gets its place in the console
+there. (S13.1, S13.3, S16.8, S17.3)
+
+P3-2 builds both commands and P3-3 their places in the console. In between the parity rule (section 17.1) is not met for
+`ordo refresh` and `ordo status --probes`. P3 does not end before it is.
+
+Rationale: section 16 wants both on one page, and line mode can do what the console can (D100).
+
+Rejected:
+
+- A tenth tab: obligations in two places and a wider header.
+- A view inside 4 Pipelines: the page that shows trouble is hidden behind another one.
+- Exit 0 whenever the refresh ran: a script cannot see a failed probe.
+
+## D154 The newest attempt is the result
+
+Decision: the newest attempt of a probe and value counts, whatever became of it; an older one stands under it as
+"previous". Attempts are ordered by `refreshes.jsonl`. The age counts from the run's `started` on the wall clock of the
+machine that shows it. A result is stale by age, by a start in the future, by a changed definition, when it did not
+start, when its operator client died or cannot be observed, and when the refresh history cannot be read or does not name
+its refresh. (S16.7)
+
+The history is never repaired by ordo. A damaged file is named with its line, and the human moves it aside. Runs that no
+line names are then older than every run that one does, ordered by run id, and always stale.
+
+Counting from the start is the strict side: a probe reads after its start, so what it read is at most as old as the age
+that is shown. Counting from the end could show an age that is too low.
+
+Rationale: an old good result in first place hides that the last look failed.
+
+Cost: a cancel by mistake takes a good result out of first place until the next refresh. A clock that was set back, with
+the start still in the past, makes a result look younger; ordo cannot see that. A changed comment makes a result stale.
+
+Rejected:
+
+- The newest run that succeeded, or that ended by itself.
+- A monotonic clock: it does not survive a restart.
+- Skipping a line that does not parse: the newest attempt may be in it, and an older one would show as current.
+- `created` as the start: all runs of a refresh are created at its approval.
+
+## D155 What prune keeps of probes (amends D120)
+
+Decision: `ordo prune` never offers the newest attempt that counts by D154 of a probe and value, while the probe is
+defined. "Previous" may be pruned. Runs of probes do not count for `keep_min_runs`. When `refreshes.jsonl` cannot be read,
+has a line that does not parse, or is missing while runs of a refresh exist, no run of a probe is offered; prune says why,
+with the file and the line. (S6.6, S12.5)
+
+Rationale: the newest run need not be the newest attempt that counts: a rejected one can be newer. Many small runs of
+probes must not push out other runs.
+
+Cost: one record per vanished value stays until its probe is removed.
+
+Rejected:
+
+- A file with the last results: a second truth next to the records.
+
+## D156 A run that started no step gets no recovery offer (amends D47, D91)
+
+Decision: an interrupted run without a `step-started` event is not offered for recovery. A run with `recovers` is exempt:
+it is offered in turn, whether it started a step or not. Runs of kind `probe` are offered as pipelines are. All runs of a
+refresh are created at its approval, and recovery ends those that did not finish. (S11.6, S16.9)
+
+Rationale: finally steps run only when a main step was spawned (D46), and `step-started` is synced to disk before the
+spawn, so its absence proves that nothing ran. Without the rule each waiting probe of a crashed refresh gives an offer,
+and each offer refuses every take (D127). A recovery run is different: the run it recovers did start steps and has
+`recovered-by`, so it is not offered again. When the recovery run dies before its first step, only its own offer can
+still bring the clean-up.
+
+Rejected:
+
+- The rule for recovery runs too: the clean-up is lost for good.
+- Creating each run when its turn comes: only one line would tell what never started.
+- Going on after a restart: what is on disk would be authority to execute (hard rule 3).
+
+## D157 What refuses a refresh (amends D127, D135)
+
+Decision: an open recovery offer, running executor checks and another open refresh refuse a refresh. An open refresh
+refuses a close, a project switch and running the checks again (D111). The page itself always opens. (S11.5, S16.2)
+
+An offer can appear while a refresh is open: one of its runs, or another run in the console, ends `internal-error` (D128).
+The runs that were approved before go on, as other active runs do. Only a new refresh is refused until the offer is
+answered. A lock that an unrepaired run still holds is a busy lock: it ends a run of the refresh `lock-busy`.
+
+Rationale: the finally steps that did not run may be a clean-up that a probe depends on. ordo cannot verify that a probe
+only reads.
+
+Rejected:
+
+- Refusing only when the offer and a probe share an executor or a lock: a dependency that nobody declared stays unseen.

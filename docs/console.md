@@ -255,3 +255,20 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
 | the `routed` executor column | D132: due in P4 (spec 14.4) |
 | `ordo claude ...`, `ordo status --probes` | D132: due in P4 and P3 |
+
+## Planned for P3
+
+Spec section 16. A row moves to its table above in the commit that builds it, for the tests compare those tables with the
+code. 5 Obligations becomes 5 Status in all of them (D153).
+
+| Item | Console place | What the console shows or does |
+|---|---|---|
+| `ordo refresh`, `ordo refresh <probe>` (interactive) | 5 Status · r | the choice of probes, the commands' questions, the document, the hash; one line per run |
+| `ordo status --probes`, with `--json` (safe) | 5 Status; J | the same rows from the same code; `A` on a record shows what the agent sees |
+| `record.json`: `refresh`, `probe`, `choices_run` | record view · Summary | the refresh, the probe and its value, the run with the command's record |
+| run reasons `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` | 5 Status; 3 Runs | the word, and the holder or the end of the window |
+| `refreshes.jsonl` that cannot be read | 5 Status; 7 Health | every result stale, with the reason |
+| prompt: a command's y/N in a refresh | 5 Status · refresh | leaves the probe out on anything but `y` |
+| prompt: the hash of a refresh, `v <number>`, `n` | 5 Status · refresh | the folded view; any run in full |
+| prompt: cancel `y`, `a` or nothing | 5 Status · refresh; 3 Runs | this run, or the whole refresh |
+| unreleased runs of probes | 1 Needs you | one line with their number |
