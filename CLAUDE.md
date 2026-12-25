@@ -92,6 +92,9 @@ Known failures:
 - The engine is pure: events in, actions out; processes, files and clocks are behind traits.
 - Tests never touch the real state dir (ORDO_STATE_DIR) or the user's git config. Tests set CLAUDECODE and other env
   only on child processes or through injected env, never on the test runner's process.
+- When something lives on where it used to end (a switch for a close, a repair for a restart), search the decisions,
+  the spec and the code for what relies on that end ("next start", "client ends") and answer each hit in the report.
+- Beside other flows: reserve, then look, then act. A test stops between the steps.
 
 ## Working with Rens
 
