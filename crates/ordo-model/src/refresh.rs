@@ -136,6 +136,171 @@ impl WhyNot {
     }
 }
 
+/// What became of a refresh that got as far as its document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefreshOutcome {
+    /// The human typed the hash; written before the first run is created.
+    Approved,
+    /// The human declined: no result changes.
+    Declined,
+    /// No run could be prepared, so no hash was asked.
+    NothingPrepared,
+}
+
+/// A line of the history, `refreshes.jsonl` (D146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshLine {
+    /// [`REFRESH_SCHEMA`].
+    pub schema: u32,
+    /// The refresh id.
+    pub id: String,
+    /// When.
+    pub at: String,
+    /// Who.
+    pub by: String,
+    /// The sha256 of the document.
+    pub sha256: String,
+    /// What became of it.
+    pub outcome: RefreshOutcome,
+    /// As in the document.
+    pub runs: Vec<RefreshRun>,
+    /// As in the document.
+    pub not_prepared: Vec<NotPrepared>,
+}
+
+/// Why the history cannot be used. The human moves the file aside; ordo never repairs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryError {
+    /// The file.
+    pub path: String,
+    /// The line, 1-based; null when it is not about one line.
+    pub line: Option<u64>,
+    /// What is wrong, without anything from the file.
+    pub problem: String,
+}
+
+impl std::fmt::Display for HistoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(n) => write!(f, "{}, line {n}: {}", self.path, self.problem),
+            None => write!(f, "{}: {}", self.path, self.problem),
+        }
+    }
+}
+
+/// What the newest attempt of a probe and value came to (section 16.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProbeState {
+    /// It succeeded.
+    Succeeded,
+    /// It failed.
+    Failed,
+    /// It was cancelled in a step.
+    Cancelled,
+    /// It was interrupted in a step.
+    Interrupted,
+    /// It was cancelled or interrupted before a step started.
+    NotRun,
+    /// It runs now.
+    Running,
+    /// Its refresh runs, and it has not started.
+    Waiting,
+    /// It did not end and its operator client is gone.
+    ClientDied,
+    /// It did not end, and whether its operator client lives cannot be seen here (D15).
+    ClientUnknown,
+    /// It could not be prepared.
+    NotPrepared,
+    /// An approved refresh names a run that does not exist.
+    NoRecord,
+    /// Its journal or record cannot be read.
+    Unreadable,
+}
+
+impl ProbeState {
+    /// The state for a human.
+    pub fn text(self) -> &'static str {
+        match self {
+            ProbeState::Succeeded => "succeeded",
+            ProbeState::Failed => "failed",
+            ProbeState::Cancelled => "cancelled",
+            ProbeState::Interrupted => "interrupted",
+            ProbeState::NotRun => "not run",
+            ProbeState::Running => "running",
+            ProbeState::Waiting => "waiting",
+            ProbeState::ClientDied => {
+                "the operator client died; the outcome is recorded at the next start"
+            }
+            ProbeState::ClientUnknown => "operator client status unknown",
+            ProbeState::NotPrepared => "not prepared",
+            ProbeState::NoRecord => "no record of this attempt",
+            ProbeState::Unreadable => "its journal or record cannot be read",
+        }
+    }
+}
+
+/// Why a result is stale (section 16.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stale {
+    /// The history cannot be read, or is missing.
+    HistoryUnreadable,
+    /// There is no attempt.
+    NoAttempt,
+    /// No line of the history names its refresh.
+    NotInHistory,
+    /// It did not end and its operator client is gone.
+    ClientDied,
+    /// It did not end and nobody can tell whether its operator client lives.
+    ClientUnknown,
+    /// It did not start.
+    NotStarted,
+    /// It started in the future.
+    FutureStart,
+    /// It is as old as `stale_after`, or older.
+    Age,
+    /// The definition changed since.
+    DefinitionChanged,
+    /// The value is not found any more.
+    NotListed,
+    /// The probe is not defined any more.
+    NotDefined,
+}
+
+impl Stale {
+    /// The reason for a human.
+    pub fn text(self) -> &'static str {
+        match self {
+            Stale::HistoryUnreadable => "the refresh history cannot be read",
+            Stale::NoAttempt => "never refreshed",
+            Stale::NotInHistory => "not in the refresh history",
+            Stale::ClientDied => "its operator client died",
+            Stale::ClientUnknown => "operator client status unknown",
+            Stale::NotStarted => "it did not start",
+            Stale::FutureStart => "dated in the future: check the clock",
+            Stale::Age => "older than stale_after",
+            Stale::DefinitionChanged => "the definition changed since",
+            Stale::NotListed => "no longer listed",
+            Stale::NotDefined => "no longer defined",
+        }
+    }
+}
+
+/// Whether a value is still one of its probe's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Listed {
+    /// It is.
+    Yes,
+    /// It is not.
+    No,
+    /// Only a command can tell, or the values cannot be found.
+    Unknown,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

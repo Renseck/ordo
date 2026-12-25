@@ -167,7 +167,7 @@ projects/<project-id>/
   runs/<run-id>/events.lock    lock file only, held for one append (D138)
   runs/<run-id>/record.json    written at the end of the run
   runs/<run-id>/refresh.json   the refresh document, for a run of a refresh (section 16.4)
-  refreshes.jsonl              one line per refresh, append-only, never pruned (D146)
+  refreshes.jsonl              one line per refresh, append-only, never pruned (D146); refreshes.lock beside it
   runs/<run-id>/steps/<n>/{out.raw, err.raw, index.jsonl}
   obligations/<name>.json
   cancel/<id>.json             cancel requests, removed when read (section 11.5, D107)
@@ -2118,11 +2118,13 @@ The newest attempt of a probe and value is its result. An older one stands under
 | not prepared, in a refresh that was approved or where nothing could be prepared | "not prepared", with the code; for the whole probe it counts for every value |
 | named by a refresh that was approved, without a run folder | "no record of this attempt" |
 
-These are no attempts: a run that ended `rejected`, a run without an `approved` event, everything in a declined refresh,
-and a recovery run (its kind is `pipeline`).
+These are no attempts: a run that ended `rejected`, a run without an `approved` event that no approved refresh names,
+everything in a declined refresh, and a recovery run (its kind is `pipeline`). A run that an approved refresh names is an
+attempt even without that event: a crash while the runs were being created left it, and an older result must not show as
+the newest.
 
 Attempts are ordered by the line of their refresh in `refreshes.jsonl`, never by a clock. A last line without its newline
-is skipped (D138).
+is skipped, and cut off before the next line is appended (D138): it belongs to a refresh that started nothing.
 
 When that file cannot be read, or a line in it does not parse, every result counts as stale and prune offers no run of a
 probe. The page, `status --probes` and `ordo prune` name the file and the line number. ordo never repairs or deletes the
@@ -2132,6 +2134,7 @@ file. The human can move it aside; `docs/cli.md` says how. Then:
   refresh history"), so it never counts as fresh, and one new refresh of its probe puts that right.
 - Such runs are ordered among themselves by run id, which starts with the time of their creation. That order only decides
   which of several stale results is shown first.
+- While a line cannot be read, all attempts are ordered by run id, for the same reason: every result is stale then.
 - A file that is missing while runs with a `refresh` exist is told as missing. It does not read as "no history".
 
 Whether the operator client lives is the observation that `wait` makes (section 13.4), from the same code (D101).
@@ -2141,6 +2144,7 @@ A result is stale when one of these holds; the page names each that does:
 - its age is `stale_after` or more. The age is the time from the run's `started` to now, on the wall clock of the
   machine that shows it. `stale_after` is that of the definition as it is now;
 - it did not start, or there is no attempt;
+- its value is no longer found, or its probe is no longer defined;
 - its start is in the future: "dated in the future: check the clock";
 - its refresh is not in the history;
 - it has not ended and its operator client is gone, or nobody can tell (below);
@@ -2149,8 +2153,9 @@ A result is stale when one of these holds; the page names each that does:
 - the refresh history cannot be read.
 
 A value that the glob no longer finds stands under "no longer listed". For a list from a command, which the page never
-runs, the page says when the value was last seen. A probe that is no longer defined stands under "no longer defined"
-until its runs are pruned. None of these is ever shown as fresh.
+runs, the page says when the value was last seen; when the newest refresh that found values of the probe did not find it,
+it is "no longer listed" too. A probe that is no longer defined stands under "no longer defined" until its runs are
+pruned. None of these is ever shown as fresh.
 
 ### 16.8 The status page (D153)
 

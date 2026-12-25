@@ -198,7 +198,7 @@ point, without asking. `<id>` is a run id, or a submission id once the human too
 ## The history of refreshes
 
 `refreshes.jsonl` in the project's state dir has one line per refresh of the probes. It decides which result of a probe
-is the newest. ordo appends to it and never changes, repairs or deletes it.
+is the newest. ordo appends to it and never repairs or deletes it.
 
 When the file cannot be read, or a line in it does not parse, ordo cannot tell which result is the newest. Every result
 is then stale, and `ordo prune` offers no run of a probe. `ordo status --probes` and `ordo prune` name the file and the
@@ -211,8 +211,8 @@ number of the line. To get out of that:
 
 The results from before that are in no line of the new file. They count as older than every new result and are always
 stale; the refresh puts right each probe that it covers. As long as runs of a refresh exist without the file, ordo says
-that the history is missing. An unfinished last line, without its newline, is what a crash leaves; ordo skips it and
-nothing needs to be done.
+that the history is missing. An unfinished last line, without its newline, is what a crash leaves. It belongs to a
+refresh that ran nothing. ordo skips it and cuts it off before it writes the next line; nothing needs to be done.
 
 ## Release
 

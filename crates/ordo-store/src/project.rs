@@ -302,20 +302,8 @@ impl ProjectStore {
     /// `events.lock` from its look at the last line to its own newline, so a line without a
     /// newline is never one that is still being written.
     pub fn append_event(&self, run: &str, event: &Event) -> io::Result<()> {
-        let mut line = serde_json::to_vec(event).map_err(io::Error::other)?;
-        line.push(b'\n');
         let dir = self.run_dir(run);
-        let mut lock = std::fs::OpenOptions::new();
-        lock.write(true).create(true).truncate(false);
-        // Held until it is dropped.
-        let lock = lock.open(dir.join("events.lock"))?;
-        cut_torn_line(&dir.join("events.jsonl"), lock.lock())?;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("events.jsonl"))?;
-        f.write_all(&line)?;
-        f.sync_data()
+        append_line(&dir.join("events.jsonl"), &dir.join("events.lock"), event)
     }
 
     /// A run's journal. A last line without its newline (torn by a crash) is skipped; a complete
@@ -458,6 +446,24 @@ pub enum CheckRootError {
     /// `project.json` could not be read or written.
     #[error("project.json: {0}")]
     Io(#[from] io::Error),
+}
+
+/// Appends `line` to the file at `path` and flushes it to disk, under the lock at `lock`; a last
+/// line without its newline is cut off first (D138).
+pub(crate) fn append_line(path: &Path, lock: &Path, line: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(line).map_err(io::Error::other)?;
+    line.push(b'\n');
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(false);
+    // Held until it is dropped.
+    let lock = open.open(lock)?;
+    cut_torn_line(path, lock.lock())?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    f.write_all(&line)?;
+    f.sync_data()
 }
 
 /// Cuts a last line without its newline off the journal. Where the file system has no locks
