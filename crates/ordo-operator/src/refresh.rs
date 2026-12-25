@@ -2,6 +2,7 @@
 //! are prepared first; the human reads the view of all of them and types one hash (D146).
 
 mod fold;
+pub mod results;
 
 use ordo_exec::process::sha256_hex;
 use ordo_exec::visible::field;
