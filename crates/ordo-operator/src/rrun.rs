@@ -44,8 +44,9 @@ pub struct Candidates {
     pub errors: Vec<String>,
 }
 
-/// The interrupted runs to offer: runs of pipelines and probes ended `interrupted` by crash recovery or by
-/// the repair of a failed run (D128), not offered before.
+/// The interrupted runs to offer: runs of pipelines and probes ended `interrupted` by crash
+/// recovery or by the repair of a failed run (D128), which started a step and were not offered
+/// before (D156).
 pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
     let mut out = Candidates::default();
     let runs = match store.runs() {
@@ -68,13 +69,19 @@ pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
     out
 }
 
+/// Whether the clean-up of a run is still owed. Its finally steps run only when a main step was
+/// spawned (D46), and `step-started` is on disk before the spawn. A recovery run is owed it
+/// always: the run it recovers did start steps, and is not offered again (D156).
 fn offerable(events: &[Event]) -> bool {
-    let kind = events.first().and_then(|e| e.str_field("kind"));
+    let created = events.first();
+    let kind = created.and_then(|e| e.str_field("kind"));
+    let recovers = created.is_some_and(|e| e.str_field("recovers").is_some());
+    let owed = recovers || events.iter().any(|e| e.ev == "step-started");
     let has_finally = matches!(kind, Some("pipeline" | "probe"));
     let reason = runs::ended(events).and_then(|e| e.str_field("reason"));
     let interrupted = matches!(reason, Some(runs::CLIENT_DIED | runs::INTERNAL_ERROR));
     let offered = events.iter().any(|e| e.ev == RECOVERED_BY);
-    has_finally && interrupted && !offered
+    has_finally && owed && interrupted && !offered
 }
 
 /// What became of a candidate.
@@ -507,7 +514,9 @@ mod tests {
             format!("{v}\n")
         };
         let ended = line("ended", json!({ "reason": "operator-client-died" }));
-        let created = line("created", json!({ "kind": "pipeline" }));
+        let started = line("step-started", json!({ "n": 1 }));
+        let created_only = line("created", json!({ "kind": "pipeline", "recovers": null }));
+        let created = format!("{created_only}{started}");
         write("r-1", &format!("{created}{ended}"));
         let failed = line("ended", json!({ "reason": "internal-error" }));
         write("r-4", &format!("{created}{failed}"));
@@ -517,10 +526,15 @@ mod tests {
             &format!("{}{ended}", line("created", json!({ "kind": "block" }))),
         );
         let probe = line("created", json!({ "kind": "probe" }));
-        write("r-5", &format!("{probe}{ended}"));
+        write("r-5", &format!("{probe}{started}{ended}"));
+        // One that started nothing has nothing to clean up, unless it is itself a recovery.
+        write("r-6", &format!("{created_only}{ended}"));
+        write("r-7", &format!("{probe}{ended}"));
+        let recovery = json!({ "kind": "pipeline", "recovers": "r-0" });
+        write("r-8", &format!("{}{ended}", line("created", recovery)));
         let c = candidates(&store);
         let found: Vec<_> = c.found.iter().map(|c| c.run.as_str()).collect();
-        assert_eq!(found, ["r-1", "r-4", "r-5"]);
+        assert_eq!(found, ["r-1", "r-4", "r-5", "r-8"]);
         assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
         assert!(c.errors[0].starts_with("r-2: no recovery offered: journal unreadable"));
         let runs = dir.join("runs");

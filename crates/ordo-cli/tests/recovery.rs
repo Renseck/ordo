@@ -11,6 +11,7 @@ const PIPE: &str = r#"schema = 1
 id = "crash"
 kind = "pipeline"
 title = "crash"
+locks = ["host:crash"]
 [[stages]]
 id = "only"
   [[stages.steps]]
@@ -61,15 +62,20 @@ fn run_ids(f: &Fixture) -> Vec<String> {
     runs
 }
 
-/// Starts `crash`, kills the operator client while `hang` runs, and lets the loop end. Returns
-/// the interrupted run's id.
-fn crash(f: &Fixture) -> String {
+/// Defines the pipeline `crash`.
+fn define(f: &Fixture) {
     f.edit_project(
         "name = \"Example\"\n",
         "name = \"Example\"\npipelines = [\".ordo/pipelines/*.toml\"]\n",
     );
     let stop = f.root.join("stop").to_string_lossy().replace('\\', "/");
     f.put(".ordo/pipelines/crash.toml", &PIPE.replace("STOP", &stop));
+}
+
+/// Starts `crash`, kills the operator client while `hang` runs, and lets the loop end. Returns
+/// the interrupted run's id.
+fn crash(f: &Fixture) -> String {
+    define(f);
     let mut pty = f.pty(&["start", "crash"]);
     let text = pty.expect("approve: type the first 8 hex digits");
     pty.type_line(&document_hash(&text)[..8]);
@@ -280,4 +286,70 @@ fn a_recovery_run_that_dies_is_itself_recovered_with_the_vars_d47_d91() {
     let text = again.expect("the queue is empty");
     assert!(!text.contains("RECOVERY"), "{text}");
     assert_eq!(again.wait(), 0);
+}
+
+/// Holds the pipeline's lock, so a run of it is approved and starts nothing. A client that was
+/// killed can have it for a moment still.
+fn hold(f: &Fixture) -> ordo_store::locks::HeldLocks {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match ordo_store::locks::acquire_all(&f.project_state(), &["host:crash".to_owned()]) {
+            Ok(held) => return held,
+            Err(e) => assert!(std::time::Instant::now() < end, "{e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_recovery_run_that_died_before_its_first_step_is_offered_in_turn_d156() {
+    let f = Fixture::new("recwaits");
+    let crashed = crash(&f);
+    stop(&f, "all");
+    let held = hold(&f);
+    let mut pty = f.pty(&["approve"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("blocked: lock host:crash");
+    pty.kill();
+    drop(held);
+    let second: Vec<String> = run_ids(&f).into_iter().filter(|r| r != &crashed).collect();
+    assert_eq!(second.len(), 1, "{second:?}");
+    let journal = f.project_state().join("runs").join(&second[0]);
+    let journal = std::fs::read_to_string(journal.join("events.jsonl"));
+    let journal = journal.unwrap_or_else(|e| panic!("{e}"));
+    assert!(journal.contains("\"approved\"") && !journal.contains("step-started"));
+
+    // The run it recovers is not offered again, so only its own offer brings the clean-up.
+    let mut pty = f.pty(&["approve"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    let offered = format!("RECOVERY of interrupted run {}", second[0]);
+    assert!(text.contains(&offered), "{text}");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("the queue is empty");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert!(pty.text().contains("hang got seven"), "{}", pty.text());
+}
+
+#[test]
+fn a_run_that_started_no_step_is_not_offered_d156() {
+    let f = Fixture::new("recnone");
+    define(&f);
+    let held = hold(&f);
+    let mut pty = f.pty(&["start", "crash"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("blocked: lock host:crash");
+    pty.kill();
+    drop(held);
+    let run = run_ids(&f).remove(0);
+    let mut pty = f.pty(&["approve"]);
+    let text = pty.expect("the queue is empty");
+    assert!(
+        text.contains(&format!("{run}: marked interrupted")),
+        "{text}"
+    );
+    assert!(!text.contains("RECOVERY"), "{text}");
+    assert_eq!(pty.wait(), 0);
+    assert_eq!(status(&f, &run)["reason"], "operator-client-died");
 }
