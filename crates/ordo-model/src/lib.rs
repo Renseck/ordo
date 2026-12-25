@@ -10,6 +10,7 @@ pub mod names;
 pub mod pipeline;
 pub mod project;
 pub mod record;
+pub mod refresh;
 pub mod submission;
 pub mod user;
 pub mod view;
