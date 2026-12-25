@@ -64,7 +64,7 @@ pub fn created_fields(p: &PPrepared) -> Value {
     if let Some(probe) = &p.probe {
         crate::pipeline::merge(&mut fields, json!({ "probe": probe }));
     }
-    if let Some(run) = &p.choices_run {
+    if let Some(run) = p.choices_run() {
         crate::pipeline::merge(&mut fields, json!({ "choices_run": run }));
     }
     fields
@@ -999,6 +999,10 @@ pub fn execute(
         let of = json!({ "refresh": refresh, "probe": p.probe });
         crate::pipeline::merge(&mut approved, of);
     }
+    // D149: the run of a command had no value yet when it was created.
+    if let (Some(_), Some(run)) = (&p.refresh, p.choices_run()) {
+        crate::pipeline::merge(&mut approved, json!({ "choices_run": run }));
+    }
     d.journal("approved", approved)
         .map_err(internal("journal"))?;
     // D91: the interrupted run names its recovery run only now, with the approval stored: a
@@ -1199,7 +1203,7 @@ fn finish(
         cancel: human.cancel_of(&p.run_id).map(|c| c.record),
         refresh: p.refresh.clone(),
         probe: p.probe.clone(),
-        choices_run: p.choices_run.clone(),
+        choices_run: p.choices_run().cloned(),
         release: None,
     };
     d.store.write_record(&record).map_err(internal("record"))?;

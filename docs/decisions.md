@@ -2445,8 +2445,9 @@ Rejected:
 Decision: each command asks its own y/N after the choice of probes and before the document. `n` leaves the probe out and
 its last result stays. A command that failed, timed out, was cancelled, could not start or gave no values makes the probe
 "not prepared"; in a refresh that was approved, or where nothing could be prepared, that is the newest attempt of the
-probe and of all its values. The run that records the command becomes the run of the first value. Every run of the probe
-has the values in its own document and names the run with the command's record (`choices_run`). (S7.5, S16.3)
+probe and of all its values. The run that records the command becomes the run of the first value that can be prepared.
+Every run of the probe has the values in its own document and names the run with the command's record (`choices_run`).
+(S7.5, S16.3)
 
 Rationale: a command executes, so it needs its own human action (hard rule 3). Without the "not prepared" attempt an old
 good value would show as current although nobody can say whether it still exists.

@@ -2,18 +2,24 @@
 //! are prepared first; the human reads the view of all of them and types one hash (D146).
 
 mod fold;
+pub mod prepare;
+#[cfg(test)]
+mod prepare_tests;
 pub mod results;
 
 use ordo_exec::process::sha256_hex;
 use ordo_exec::visible::field;
 use ordo_model::record::RefreshRef;
-use ordo_model::refresh::{NotPrepared, REFRESH_SCHEMA, RefreshDocument, RefreshRun};
+use ordo_model::refresh::{
+    NotPrepared, REFRESH_SCHEMA, RefreshDocument, RefreshLine, RefreshOutcome, RefreshRun,
+};
 
 use crate::ctx::Project;
 use crate::human::Sink;
 use crate::out::say;
 use crate::pipeline::{self, PPrepared};
 use crate::refresh::fold::{Numbered, fold};
+use crate::runs::now;
 
 /// What the page, the view and the agent's command say of every probe (D10).
 pub const NOT_VERIFIED: &str = "ordo cannot verify that a probe only reads";
@@ -98,6 +104,20 @@ impl Refresh {
             text,
             sha256,
         })
+    }
+
+    /// Its line in the history: the document's content, without any detail (D146).
+    pub fn line(&self, outcome: RefreshOutcome, by: String) -> RefreshLine {
+        RefreshLine {
+            schema: REFRESH_SCHEMA,
+            id: self.id.clone(),
+            at: now(),
+            by,
+            sha256: self.sha256.clone(),
+            outcome,
+            runs: self.document.runs.clone(),
+            not_prepared: self.document.not_prepared.clone(),
+        }
     }
 
     /// Shows the whole refresh, made from the prepared documents in memory (spec 16.4).

@@ -2,7 +2,7 @@
 //! input form, after its own `y`, from definitions that passed the policy. The run exists from
 //! the take, so the command's rc, output and values are recorded even when the run is declined.
 
-use crate::human::{Human, Phase, Subject, operator, yes};
+use crate::human::{Human, Kind, Line, Phase, Subject, ask, operator};
 use crate::out::say;
 use crate::requests::Cancelled;
 use std::path::PathBuf;
@@ -14,6 +14,7 @@ use ordo_exec::stream::StepStreams;
 use ordo_exec::template::Template;
 use ordo_model::pipeline::ChoicesCommand;
 use ordo_model::record::{Approval, CheckState, ChoicesRecord, RunState};
+use ordo_model::refresh::WhyNot;
 use ordo_store::locks::LockError;
 use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
@@ -73,14 +74,96 @@ pub enum FormEnd {
     },
 }
 
-impl From<crate::pipeline::Refused> for FormEnd {
-    fn from(r: crate::pipeline::Refused) -> FormEnd {
-        FormEnd::Refused {
+/// Why a choices command gave no values. The input form and a refresh each make of it what they
+/// need ([`Halt::form`], [`Halt::why_not`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Halt {
+    /// The human did not want it run.
+    Declined,
+    /// Ctrl-C or the end of the input at its question.
+    Left,
+    /// It was cancelled while it ran (D124).
+    Cancelled,
+    /// Its executor is in this blackout window.
+    Blackout(String),
+    /// This lock of its executor is busy.
+    Busy(String),
+    /// It ended without values: the record's reason, and what to tell the human.
+    Ended(&'static str, String),
+    /// A gate on its executor refused it (D98): how the run ends in the form.
+    Refused {
+        /// The run's end state.
+        state: RunState,
+        /// The run's reason.
+        reason: String,
+        /// The exit code.
+        exit: Exit,
+        /// What to tell the human.
+        message: String,
+    },
+    /// It could not be started or recorded.
+    Invalid(String),
+}
+
+impl From<crate::pipeline::Refused> for Halt {
+    fn from(r: crate::pipeline::Refused) -> Halt {
+        Halt::Refused {
             state: RunState::Rejected,
             reason: r.reason,
             exit: r.exit,
             message: r.message,
         }
+    }
+}
+
+impl Halt {
+    /// How it ends the input form of input `name`.
+    fn form(self, name: &str) -> FormEnd {
+        let invalid = |m: String| FormEnd::Invalid(format!("inputs.{name}: choices command: {m}"));
+        match self {
+            // D124: a cancelled command declines the form.
+            Halt::Declined | Halt::Left | Halt::Cancelled | Halt::Blackout(_) => FormEnd::Declined,
+            Halt::Busy(lock) => invalid(format!("lock {lock} is busy")),
+            Halt::Ended(_, m) | Halt::Invalid(m) => invalid(m),
+            Halt::Refused {
+                state,
+                reason,
+                exit,
+                message,
+            } => FormEnd::Refused {
+                state,
+                reason,
+                exit,
+                message,
+            },
+        }
+    }
+
+    /// Why it leaves a probe of a refresh not prepared (spec 16.4): the code, and the details for
+    /// the operator.
+    pub fn why_not(self) -> (WhyNot, String) {
+        match self {
+            Halt::Declined | Halt::Left | Halt::Cancelled => {
+                (WhyNot::ChoicesCancelled, "it was cancelled".into())
+            }
+            Halt::Blackout(window) => (WhyNot::Blackout, window),
+            Halt::Busy(lock) => (WhyNot::LockBusy, format!("lock {lock} is busy")),
+            Halt::Ended(code, m) => (ended_as(code), m),
+            Halt::Refused {
+                reason, message, ..
+            } => (WhyNot::of(&reason), message),
+            Halt::Invalid(m) => (WhyNot::PrepareFailed, m),
+        }
+    }
+}
+
+/// The code of a command that ended with this reason in its record.
+fn ended_as(reason: &str) -> WhyNot {
+    match reason {
+        "timeout" => WhyNot::ChoicesTimeout,
+        "value-redacted" | "value-dash" | "duplicate" => WhyNot::ChoicesInvalid,
+        STREAM_LEFT_OPEN => WhyNot::StreamLeftOpen,
+        _ => WhyNot::ChoicesFailed,
     }
 }
 
@@ -165,15 +248,33 @@ pub fn run(
     checks: &Checks,
 ) -> Result<Vec<String>, FormEnd> {
     human.phase(Phase::Choices);
-    let values = run_in(project, store, pre, name, cmd, human, checks);
+    let values = run_in(project, store, pre, name, cmd, human, checks, true);
     human.phase(Phase::Form);
+    values.map_err(|h| h.form(name))
+}
+
+/// The same for the `for_each` of a probe in a refresh (D149): in a blackout window no override is
+/// offered.
+pub fn for_refresh(
+    project: &Project,
+    store: &ProjectStore,
+    pre: &mut PreRun,
+    name: &str,
+    cmd: &ChoicesCommand,
+    human: &mut dyn Human,
+    checks: &Checks,
+) -> Result<Vec<String>, Halt> {
+    human.phase(Phase::Choices);
+    let values = run_in(project, store, pre, name, cmd, human, checks, false);
+    human.phase(Phase::Taken);
     values
 }
 
 /// Runs the choices command of input `name` (D36, D98): gates its executor like a run (the
 /// check result, the tree's HEAD and dirty policy), shows it, asks `y`, tries the executor's
 /// locks, re-checks the tree, runs it, and returns its values. Every outcome is journaled in
-/// the run.
+/// the run. `override_offered`: whether a note can override a blackout window.
+#[allow(clippy::too_many_arguments)]
 fn run_in(
     project: &Project,
     store: &ProjectStore,
@@ -182,8 +283,9 @@ fn run_in(
     cmd: &ChoicesCommand,
     human: &mut dyn Human,
     checks: &Checks,
-) -> Result<Vec<String>, FormEnd> {
-    let invalid = |m: String| FormEnd::Invalid(format!("inputs.{name}: choices command: {m}"));
+    override_offered: bool,
+) -> Result<Vec<String>, Halt> {
+    let invalid = Halt::Invalid;
     let executor = project
         .config
         .executors
@@ -218,7 +320,7 @@ fn run_in(
     );
     say!(human, "{}", check.line(&cmd.executor));
     if check.state == CheckState::Failed {
-        return Err(FormEnd::Refused {
+        return Err(Halt::Refused {
             state: RunState::Rejected,
             reason: crate::echeck::REFUSED.to_owned(),
             exit: Exit::Policy,
@@ -246,15 +348,18 @@ fn run_in(
         cmd.timeout
     );
     human.view(false);
-    if !yes(
-        human,
-        &Subject::run(&pre.run_id),
-        &format!("run choices command for {name}? [y/N] "),
-    ) {
-        return Err(FormEnd::Declined);
+    let prompt = format!("run choices command for {name}? [y/N] ");
+    match ask(human, Kind::YesNo, &Subject::run(&pre.run_id), &prompt) {
+        Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => {}
+        Line::Text(_) | Line::Requested => return Err(Halt::Declined),
+        Line::Interrupt | Line::Eof | Line::Left => return Err(Halt::Left),
     }
     approve(store, pre, name, &doc).map_err(|f| invalid(f.message))?;
     // D88: the command is checked against its executor's locks like a run step.
+    let window = crate::blackout::check(&project.config, &executor.locks, None);
+    if let (Some(hit), false) = (window, override_offered) {
+        return Err(Halt::Blackout(crate::blackout::told(&hit)));
+    }
     let by = operator();
     match crate::blackout::for_choices(
         &project.config,
@@ -265,7 +370,7 @@ fn run_in(
         human,
     ) {
         None => {}
-        Some(Err(())) => return Err(FormEnd::Declined),
+        Some(Err(())) => return Err(Halt::Declined),
         Some(Ok(approval)) => {
             let fields = json!({ "override": approval });
             store
@@ -279,7 +384,7 @@ fn run_in(
     }
     let held = match Locks::acquire(store.dir(), &executor.locks) {
         Ok(h) => h,
-        Err(LockError::Busy(lock)) => return Err(invalid(format!("lock {lock} is busy"))),
+        Err(LockError::Busy(lock)) => return Err(Halt::Busy(lock)),
         Err(e) => return Err(invalid(e.to_string())),
     };
     // D98: the tree again, with the locks held, right before the spawn (D30).
@@ -288,7 +393,7 @@ fn run_in(
     let _ = store.append_event(&pre.run_id, &event("tree-checked", pre.start, fields));
     if changed {
         held.release();
-        return Err(FormEnd::Refused {
+        return Err(Halt::Refused {
             state: RunState::Failed,
             reason: TREE_CHANGED.to_owned(),
             exit: Exit::Failed,
@@ -300,11 +405,7 @@ fn run_in(
     }
     let result = execute(project, store, pre, name, cmd, text, human);
     held.release();
-    result.map_err(|e| match e {
-        // D124: a cancelled command declines the form.
-        Stopped::Cancelled => FormEnd::Declined,
-        Stopped::Failed(m) => invalid(m),
-    })
+    result
 }
 
 /// Stores the command's document as `approval.json` before it runs and journals its approval
@@ -330,20 +431,6 @@ fn approve(store: &ProjectStore, pre: &mut PreRun, name: &str, doc: &str) -> Res
     Ok(())
 }
 
-/// Why a choices command gave no values.
-enum Stopped {
-    /// The human cancelled it (D124).
-    Cancelled,
-    /// It failed, or its output is refused.
-    Failed(String),
-}
-
-impl From<String> for Stopped {
-    fn from(message: String) -> Stopped {
-        Stopped::Failed(message)
-    }
-}
-
 fn execute(
     project: &Project,
     store: &ProjectStore,
@@ -352,13 +439,13 @@ fn execute(
     cmd: &ChoicesCommand,
     text: String,
     human: &mut dyn Human,
-) -> Result<Vec<String>, Stopped> {
+) -> Result<Vec<String>, Halt> {
     let e = &project.config.executors[&cmd.executor];
-    let timeout = ordo_config::check::parse_duration(&cmd.timeout)?;
-    let rules = crate::driver::redact_rules(&project.config).map_err(|f| f.message)?;
+    let timeout = ordo_config::check::parse_duration(&cmd.timeout).map_err(Halt::Invalid)?;
+    let rules = crate::driver::redact_rules(&project.config);
+    let rules = rules.map_err(|f| Halt::Invalid(f.message))?;
     let dir = store.run_dir(&pre.run_id).join("choices").join(name);
-    let mut streams =
-        StepStreams::stderr_only(&dir, "err.raw", rules).map_err(|e| e.kind().to_string())?;
+    let mut streams = StepStreams::stderr_only(&dir, "err.raw", rules).map_err(io_failed)?;
     let lookup = |k: &str| var(k);
     let program = ordo_exec::env::resolve_program(
         &e.program,
@@ -407,12 +494,16 @@ fn execute(
     let fields = json!({ "input": name, "record": record });
     store
         .append_event(&pre.run_id, &event(RAN, pre.start, fields))
-        .map_err(|e| e.kind().to_string())?;
+        .map_err(io_failed)?;
     pre.records.push(record);
-    values.map_err(|(_, m)| match ran.end {
-        End::Cancelled => Stopped::Cancelled,
-        _ => Stopped::Failed(m),
+    values.map_err(|(code, m)| match ran.end {
+        End::Cancelled => Halt::Cancelled,
+        _ => Halt::Ended(code, m),
     })
+}
+
+fn io_failed(e: std::io::Error) -> Halt {
+    Halt::Invalid(e.kind().to_string())
 }
 
 /// The values of a finished command (D36, D89): rc 0, all of its output there (D147), empty lines

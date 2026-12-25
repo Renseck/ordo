@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::ctx::{self, Project};
 use crate::pipeline::definition_sha256;
-use crate::runs::{ended, refresh_of};
+use crate::runs::{ended, probe_of, refresh_of};
 
 /// A run of a probe, as its journal and record have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,8 +169,7 @@ fn probe_run(store: &ProjectStore, run: &str) -> Result<Option<ProbeRun>, String
     if kind != Some(RunKind::Probe) {
         return Ok(None);
     }
-    let probe = field("probe").and_then(|v| serde_json::from_value(v).ok());
-    let probe: ProbeRef = probe.ok_or("journal: it does not name its probe")?;
+    let probe = probe_of(&events).ok_or("journal: it does not name its probe")?;
     let end = ended(&events);
     let state = end.map(|e| {
         let state = e.str_field("state").unwrap_or_default();
