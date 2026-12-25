@@ -504,3 +504,15 @@ pub fn approve(f: &Fixture, id: &str) -> u32 {
     pty.type_line(&document_hash(&text)[..8]);
     pty.wait()
 }
+
+/// Script lines that start a process with a session of its own and the script's streams, which
+/// ordo's kill does not find (spec 9.5): it holds them for 20 s, longer than ordo waits (D147).
+#[cfg(target_os = "linux")]
+pub fn holds_the_streams(f: &Fixture, tag: &str) -> String {
+    let mark = f.root.join(format!("holds-{tag}"));
+    let mark = mark.display();
+    format!(
+        "PATH=/usr/bin:/bin:$PATH\nsetsid sh -c 'echo $$ > \"{mark}\"; exec sleep 20' &\n\
+         while [ ! -s \"{mark}\" ]; do :; done"
+    )
+}

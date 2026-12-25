@@ -904,3 +904,89 @@ fn nothing_with_an_approval_starts_while_the_checks_are_reserved_d111() {
     c.approve(taken);
     assert_eq!(c.end(taken).exit, Exit::Ok);
 }
+
+/// A pipeline with a sensitive file.
+const SECRET: &str = "schema = 1\nid = \"secret\"\nkind = \"pipeline\"\ntitle = \"a secret file\"\n\
+    [[stages]]\nid = \"only\"\n[[stages.steps]]\nid = \"make\"\ntype = \"run\"\nexecutor = \"sh\"\n\
+    script = 'echo x > \"$ORDO_ARTIFACT_KEY\"'\nno_gates = \"demo\"\n\
+    produces = [{ name = \"key\", path = \"key.bin\", sensitive = true }]\n";
+
+/// Runs `secret`, and has its sensitive file as one that could not be deleted.
+fn leftover(c: &Console) -> std::path::PathBuf {
+    let flow = ok(c.s.start("secret", &[]));
+    c.approve(flow);
+    assert_eq!(c.end(flow).exit, Exit::Ok);
+    let run = c.run(flow);
+    let file = c.f.root.join("art").join(&run).join("key.bin");
+    assert!(!file.exists(), "the run deletes it");
+    std::fs::write(&file, "x").unwrap_or_else(|e| panic!("{e}"));
+    let failed = serde_json::json!({ "n": 1, "name": "key", "deleted": false,
+        "detail": "PermissionDenied" });
+    let event = crate::runs::event("artifact-deleted", Instant::now(), failed);
+    let store = c.f.store();
+    store
+        .append_event(&run, &event)
+        .unwrap_or_else(|e| panic!("{e}"));
+    file
+}
+
+fn with_leftover(tag: &str) -> Option<(Console, std::path::PathBuf)> {
+    let c = Console::new(tag)?;
+    c.f.put("pipelines/secret.toml", SECRET);
+    ok(c.s.start_up());
+    let file = leftover(&c);
+    Some((c, file))
+}
+
+#[test]
+fn a_file_that_is_left_after_the_answer_refuses_the_retry_d112() {
+    let Some((c, first)) = with_leftover("left-late") else {
+        return;
+    };
+    let stops = Stops::new(&c);
+    let retry = ok(c.s.retry_leftovers());
+    c.say(retry, true, "y");
+    stops.wait(Point::Answered);
+    let second = leftover(&c);
+    stops.go_on();
+    // Reserved first, and only then looked: what came until here is seen.
+    stops.wait(Point::Reserved);
+    stops.go_on();
+    let end = c.end(retry);
+    assert_eq!(end.exit, Exit::State);
+    let why = end.message.unwrap_or_default();
+    assert!(
+        why.contains("changed since the question; nothing was tried"),
+        "{why}"
+    );
+    assert!(first.exists() && second.exists());
+    // The refusal gave the reservation back.
+    let again = ok(c.s.retry_leftovers());
+    c.say(again, true, "y");
+    for point in [Point::Answered, Point::Reserved, Point::Compared] {
+        stops.wait(point);
+        stops.go_on();
+    }
+    assert_eq!(c.end(again).exit, Exit::Ok);
+    assert!(!first.exists() && !second.exists());
+}
+
+#[test]
+fn the_retry_deletes_the_files_of_its_question_only_d112() {
+    let Some((c, first)) = with_leftover("left-only") else {
+        return;
+    };
+    let stops = Stops::new(&c);
+    let retry = ok(c.s.retry_leftovers());
+    c.say(retry, true, "y");
+    for point in [Point::Answered, Point::Reserved] {
+        stops.wait(point);
+        stops.go_on();
+    }
+    stops.wait(Point::Compared);
+    let second = leftover(&c);
+    stops.go_on();
+    assert_eq!(c.end(retry).exit, Exit::Ok);
+    assert!(!first.exists());
+    assert!(second.exists(), "nobody was asked about it");
+}

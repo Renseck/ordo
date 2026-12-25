@@ -17,7 +17,7 @@ use std::time::Instant;
 use ordo_config::check::{lints, parse_duration};
 use ordo_engine::{Action, BlockRun, Cause, FailedGate, Input, StepEnd};
 use ordo_exec::env::{child_env, resolve_program};
-use ordo_exec::process::{Control, End, StepRun, StepSpec, run_step, sha256_hex};
+use ordo_exec::process::{Control, End, STREAM_LEFT_OPEN, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
 use ordo_gate::compare::Resolve;
@@ -570,6 +570,13 @@ fn run_in(
         });
         note!(human, "ordo: {m}");
     }
+    if let Some(what) = &run.left_open {
+        warnings.push(Warning {
+            code: STREAM_LEFT_OPEN.into(),
+            detail: what.clone(),
+        });
+        note!(human, "ordo: {STREAM_LEFT_OPEN}: {what}");
+    }
     for (code, name) in eval.bad_value.iter().chain(&eval.set_failure) {
         warnings.push(Warning {
             code: (*code).into(),
@@ -680,7 +687,8 @@ impl ParserDone {
 /// Runs the `k`-th parser script of a step through the step's executor, on pipes, never in a
 /// PTY (spec 10.7, D45): stdout is held in memory only and parsed; stderr is stored, redacted,
 /// in `parser-<k>.err.raw`; a non-zero rc, a timeout, a failed hand-off or spawn is a parser
-/// error. Returns the rules, with this script's redaction counts added.
+/// error, and so is a stream that stays open: its gates decide on all of its stdout (D147). Returns
+/// the rules, with this script's redaction counts added.
 fn run_parser_script(
     job: &Job,
     p: &ParserSpec,
@@ -695,16 +703,22 @@ fn run_parser_script(
     let mut streams = StepStreams::parser(dir, k, rules).map_err(internal("parser streams"))?;
     let mut control = StepControl::new(human, job.run_id, false);
     let run = run_step(&spec, &mut streams, &mut control);
-    let result = match &run.end {
-        End::Exited if run.rc == Some(0) => parsers::run_script_parser(p.parser, streams.stdout()),
-        End::Exited => Err(ParserError(format!(
+    let result = match (&run.end, &run.left_open) {
+        (End::Exited, Some(what)) if run.rc == Some(0) => Err(ParserError(format!(
+            "{STREAM_LEFT_OPEN}: {}: {what}",
+            p.parser.as_str()
+        ))),
+        (End::Exited, None) if run.rc == Some(0) => {
+            parsers::run_script_parser(p.parser, streams.stdout())
+        }
+        (End::Exited, _) => Err(ParserError(format!(
             "the parser script exited with {}",
             run.rc.map_or("no code".into(), |c| c.to_string())
         ))),
-        End::Timeout => Err(ParserError("the parser script timed out".into())),
-        End::Cancelled => Err(ParserError("the parser script was cancelled".into())),
-        End::Handoff(m) => Err(ParserError(format!("hand-off: {m}"))),
-        End::Spawn(m) => Err(ParserError(format!("spawn: {m}"))),
+        (End::Timeout, _) => Err(ParserError("the parser script timed out".into())),
+        (End::Cancelled, _) => Err(ParserError("the parser script was cancelled".into())),
+        (End::Handoff(m), _) => Err(ParserError(format!("hand-off: {m}"))),
+        (End::Spawn(m), _) => Err(ParserError(format!("spawn: {m}"))),
     };
     let stderr = streams.outputs().err;
     let done = ParserDone {

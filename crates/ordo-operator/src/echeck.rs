@@ -338,6 +338,7 @@ fn run_locked(e: &Executor, check: &[String], timeout: Duration, rules: &mut Rul
         ),
         FixedEnd::Timeout => (CheckState::Failed, None, Some("timeout".into())),
         FixedEnd::Spawn(why) => (CheckState::Failed, None, Some(why)),
+        FixedEnd::LeftOpen(why) => (CheckState::Failed, Some(0), Some(why)),
     };
     CheckResult {
         state,

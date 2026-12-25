@@ -150,3 +150,40 @@ fn after_a_failed_rc_the_parser_script_does_not_run_d42() {
     assert_eq!(step["gates"][0]["reason"], "parser-not-run");
     assert!(step["artifacts"].as_array().is_some_and(Vec::is_empty));
 }
+
+/// D147: a step keeps its result and gets a warning; a parser script's gates need all of its stdout.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stream_left_open_warns_for_a_step_and_fails_a_parser_script_d147() {
+    let f = Fixture::new("pscript-held");
+    let holds = |tag: &str| common::holds_the_streams(&f, tag);
+    setup(&f, &holds("step"), &holds("parser"));
+    let (rc, text) = start(&f);
+    assert_eq!(rc, 1, "{text}");
+    let r = record(&f);
+    let step = &r["steps"][0];
+    assert_eq!(step["rc"], 0, "{r}");
+    let warned = |w: &serde_json::Value| w["code"] == "stream-left-open";
+    let warnings = step["warnings"].as_array().cloned().unwrap_or_default();
+    let warning = warnings
+        .iter()
+        .find(|w| warned(w))
+        .cloned()
+        .unwrap_or_default();
+    let detail = warning["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("stdout and stderr still open 5 s after"),
+        "{r}"
+    );
+    let p = &step["parsers"][0];
+    assert_eq!(
+        (&p["outcome"], &p["rc"]),
+        (&"parser-error".into(), &0.into()),
+        "{r}"
+    );
+    let why = p["error"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with("stream-left-open: terraform-plan: stdout and stderr"),
+        "{why}"
+    );
+}

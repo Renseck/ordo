@@ -263,10 +263,12 @@ pub(crate) type AtPoint = Box<dyn FnMut(Point) + Send>;
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
-    /// The checks again: the human said yes.
+    /// The checks or the leftover files again: the human said yes.
     Answered,
-    /// The checks again: nothing that uses them can start any more.
+    /// The same: the chore is reserved, and what it relies on was not looked for yet.
     Reserved,
+    /// The leftover files: they still are the ones of the question, and nothing is deleted yet.
+    Compared,
     /// The project switch: no run is unrepaired, and nothing is closed yet.
     Repaired,
 }

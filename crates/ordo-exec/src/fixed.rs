@@ -6,10 +6,11 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use crate::kill::Tree;
+use crate::stream::Stream;
+use crate::tail::{self, LIMIT, LOOK, Queue, STREAM_LEFT_OPEN};
 
 /// A fixed argv to run.
 #[derive(Debug, Clone)]
@@ -33,6 +34,9 @@ pub enum FixedEnd {
     Timeout,
     /// The spawn failed: the program and the error.
     Spawn(String),
+    /// It exited 0, but a process outside its tree still held a stream, so what was read of it may
+    /// not be all (D147): the code and which stream, never output.
+    LeftOpen(String),
 }
 
 /// The result of [`run_fixed`].
@@ -68,14 +72,6 @@ pub fn argv(prefix: Option<&[String]>, workdir: Option<&str>, command: &[String]
         .collect()
 }
 
-fn collect(mut pipe: impl Read + Send + 'static, tx: mpsc::Sender<(bool, Vec<u8>)>, err: bool) {
-    std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let _ = pipe.read_to_end(&mut all);
-        let _ = tx.send((err, all));
-    });
-}
-
 /// Runs `cmd` to its end or its timeout; the tree is killed on timeout and once the process
 /// itself has exited (descendants holding the pipes).
 pub fn run_fixed(cmd: &Fixed) -> FixedRun {
@@ -84,57 +80,61 @@ pub fn run_fixed(cmd: &Fixed) -> FixedRun {
         .args(&cmd.args)
         .env_clear()
         .envs(cmd.env.iter().cloned());
-    let (mut tree, pipes) = match Tree::spawn(&mut command, false) {
-        Ok(t) => t,
-        Err(e) => {
-            return FixedRun {
-                end: FixedEnd::Spawn(format!("{}: {e}", cmd.program.display())),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            };
-        }
-    };
-    let (tx, rx) = mpsc::channel();
-    collect(pipes.stdout, tx.clone(), false);
-    collect(pipes.stderr, tx, true);
-    let deadline = Instant::now() + cmd.timeout;
-    let mut out = FixedRun {
-        end: FixedEnd::Exited(None),
+    match Tree::spawn(&mut command, false) {
+        Ok((tree, pipes)) => attend(tree, pipes.stdout, pipes.stderr, cmd.timeout, LIMIT),
+        Err(e) => FixedRun {
+            end: FixedEnd::Spawn(format!("{}: {e}", cmd.program.display())),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    }
+}
+
+/// Collects what the process writes until it has ended or its time is up, and then for `limit`
+/// at most what is still to come (D147).
+fn attend(
+    mut tree: Tree,
+    stdout: impl Read + Send + 'static,
+    stderr: impl Read + Send + 'static,
+    timeout: Duration,
+    limit: Duration,
+) -> FixedRun {
+    let (mut queue, [out, err]) = Queue::new([Stream::Out, Stream::Err]);
+    tail::read(stdout, out);
+    tail::read(stderr, err);
+    let deadline = Instant::now() + timeout;
+    let mut run = FixedRun {
+        end: FixedEnd::Timeout,
         stdout: Vec::new(),
         stderr: Vec::new(),
     };
-    let mut open = 2;
-    let mut timed_out = false;
-    let mut exited = false;
-    while open > 0 {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok((true, bytes)) => {
-                out.stderr = bytes;
-                open -= 1;
-            }
-            Ok((false, bytes)) => {
-                out.stdout = bytes;
-                open -= 1;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        if !exited && tree.exited().unwrap_or(false) {
-            exited = true;
-            let _ = tree.kill();
-        }
-        if !exited && !timed_out && Instant::now() >= deadline {
-            timed_out = true;
-            let _ = tree.kill();
-        }
-    }
-    let status = tree.wait();
-    out.end = if timed_out {
-        FixedEnd::Timeout
-    } else {
-        FixedEnd::Exited(status.ok().and_then(|s| s.code()))
+    let mut keep = |stream, bytes: &[u8]| match stream {
+        Stream::Err => run.stderr.extend_from_slice(bytes),
+        _ => run.stdout.extend_from_slice(bytes),
     };
-    out
+    let timed_out = loop {
+        if let Some((stream, bytes)) = queue.look(LOOK) {
+            keep(stream, &bytes);
+        }
+        if tail::over(tree.exited(), queue.closed()) {
+            break false;
+        }
+        if Instant::now() >= deadline {
+            break true;
+        }
+    };
+    let _ = tree.kill();
+    let left_open = queue.ended(limit).drain(keep);
+    // No limit, as for a step.
+    let code = tree.wait().ok().and_then(|s| s.code());
+    if timed_out {
+        return run;
+    }
+    run.end = match left_open {
+        Some(what) if code == Some(0) => FixedEnd::LeftOpen(format!("{STREAM_LEFT_OPEN}: {what}")),
+        _ => FixedEnd::Exited(code),
+    };
+    run
 }
 
 #[cfg(test)]
@@ -188,5 +188,38 @@ mod tests {
             ["wsl.exe", "--cd", "/w x", "test", "/w x {script}"]
         );
         assert_eq!(argv(None, None, &cmd), ["test", "{workdir} {script}"]);
+    }
+
+    #[test]
+    fn a_fixed_command_whose_stream_stays_open_is_no_success_d147() {
+        let Some(sh) = for_test(Shell::Sh) else {
+            return;
+        };
+        let run = |script: &str| {
+            let lookup = |k: &str| std::env::var(k).ok();
+            let mut command = Command::new(&sh);
+            command.args(["-c", script]).env_clear();
+            command.envs(crate::env::child_env(None, &lookup));
+            let (tree, pipes) = Tree::spawn(&mut command, false).unwrap_or_else(|e| panic!("{e}"));
+            // Held by the test itself: a process outside the tree.
+            let (held, end) = std::io::pipe().unwrap_or_else(|e| panic!("{e}"));
+            let out = pipes.stdout.chain(held);
+            let limit = Duration::from_secs(1);
+            let run = attend(tree, out, pipes.stderr, Duration::from_secs(30), limit);
+            drop(end);
+            run
+        };
+        let left = run("echo read");
+        let FixedEnd::LeftOpen(why) = &left.end else {
+            panic!("{:?}", left.end);
+        };
+        assert!(
+            why.starts_with("stream-left-open: stdout still open 1 s"),
+            "{why}"
+        );
+        assert!(!left.passed());
+        assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "read");
+        // A failure of its own keeps its reason.
+        assert_eq!(run("exit 3").end, FixedEnd::Exited(Some(3)));
     }
 }

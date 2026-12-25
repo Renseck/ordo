@@ -3,7 +3,7 @@
 //! the operator's terminal when the step is in the foreground.
 
 use std::io::{Read, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use ordo_model::Handoff;
@@ -12,6 +12,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use crate::kill::{Adopted, Reserved};
 use crate::process::{Control, End, StepRun, StepSpec, write_handoff};
 use crate::stream::{StepStreams, Stream};
+use crate::tail::{self, Feed, LIMIT, Queue};
 
 /// The PTY's width: wide enough that ConPTY does not wrap a gate line (V2).
 pub const COLUMNS: u16 = 32767;
@@ -85,40 +86,44 @@ impl Queries {
     }
 }
 
-enum Msg {
-    Chunk(Vec<u8>),
-    Eof,
-}
+/// The writing end of the pseudo-terminal.
+type Writer = Box<dyn Write + Send>;
 
-fn reader(mut pipe: Box<dyn Read + Send>, tx: mpsc::Sender<Msg>) {
+/// Reads the terminal to its end on a thread of its own, also when nobody listens any more: on
+/// Windows closing the pseudo-terminal can wait until its output is read. `kept` is dropped after
+/// that end, with the writer that [`Live::close`] put into it.
+fn reader(mut pipe: Box<dyn Read + Send>, feed: Feed, kept: Receiver<Writer>) {
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 8192];
-        loop {
-            match pipe.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    // Read on when nobody listens (a panic): on Windows closing the
-                    // pseudo-terminal waits until its output is read.
-                    let _ = tx.send(Msg::Chunk(buf[..n].to_vec()));
-                }
-            }
+        while let Ok(n @ 1..) = pipe.read(&mut buf) {
+            let _ = feed.chunk(&buf[..n]);
         }
-        let _ = tx.send(Msg::Eof);
+        feed.end();
+        drop(kept);
     });
 }
 
 /// The live PTY: master, writer and the adopted tree.
 struct Live {
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Option<Writer>,
+    keep: Sender<Writer>,
     tree: Adopted,
     child: Box<dyn portable_pty::Child + Send + Sync>,
 }
 
 impl Live {
-    /// Closes the pseudo-terminal so the reader sees end of file.
+    /// Closes the pseudo-terminal so the reader sees end of file. On Unix the reader sees it once
+    /// no process has the terminal open, and the writer goes to the reader's thread: dropped, it
+    /// types a newline and an end of file, which a process outside the tree that still has the
+    /// terminal would read and the terminal would echo into the record (D147).
     fn close(&mut self) {
-        self.writer = None;
+        let writer = self.writer.take();
+        if cfg!(unix)
+            && let Some(writer) = writer
+        {
+            let _ = self.keep.send(writer);
+        }
         self.master = None;
     }
 }
@@ -149,7 +154,7 @@ pub fn run_pty_step(
     control: &mut dyn Control,
     screen: Option<&mut dyn Screen>,
 ) -> StepRun {
-    let mut run = run(spec, streams, control, screen);
+    let mut run = run(spec, streams, control, screen, LIMIT);
     run.end.redact(streams.rules_mut());
     run
 }
@@ -159,32 +164,53 @@ fn run(
     streams: &mut StepStreams,
     control: &mut dyn Control,
     mut screen: Option<&mut dyn Screen>,
+    limit: Duration,
 ) -> StepRun {
-    let not_run = |end, hash| StepRun {
-        rc: None,
-        killed: false,
-        end,
-        handoff_sha256: hash,
-    };
     if spec.handoff != Handoff::File {
-        return not_run(
-            End::Handoff("tty steps need the file hand-off".into()),
-            None,
-        );
+        let why = End::Handoff("tty steps need the file hand-off".into());
+        return StepRun::not_run(why, None);
     }
     let (guard, script, hash) = match write_handoff(spec) {
         Ok(h) => h,
-        Err(e) => return not_run(End::Handoff(e), None),
+        Err(e) => return StepRun::not_run(End::Handoff(e), None),
     };
-    let (mut live, rx) = match spawn(spec, &script) {
+    let (mut live, mut queue) = match spawn(spec, &script) {
         Ok(l) => l,
-        Err(e) => return not_run(End::Spawn(e), Some(hash)),
+        Err(e) => return StepRun::not_run(End::Spawn(e), Some(hash)),
     };
-    let (killed, end) = pump(&mut live, &rx, streams, control, &mut screen, spec.timeout);
+    let mut queries = Queries::default();
+    let end = pump(
+        &mut live,
+        &mut queue,
+        &mut queries,
+        streams,
+        control,
+        &mut screen,
+        spec.timeout,
+    );
+    // The tree goes, for descendants would keep the PTY open, and the PTY closes, so the reader
+    // drains and ends.
+    let _ = live.tree.kill();
+    live.close();
+    let left_open = queue.ended(limit).drain(|_, bytes| {
+        take(
+            bytes,
+            &mut live,
+            &mut queries,
+            streams,
+            control,
+            &mut screen,
+        );
+    });
+    if let Some(s) = screen.as_mut() {
+        s.show(&queries.rest());
+    }
     let _ = streams.finish(&control.now());
     live.tree.release();
+    // No limit, as for a pipe step.
     let status = live.child.wait();
     drop(guard);
+    let killed = end != End::Exited;
     let rc = match status {
         Ok(s) if !killed && s.signal().is_none() => i32::try_from(s.exit_code()).ok(),
         _ => None,
@@ -194,10 +220,11 @@ fn run(
         killed,
         end,
         handoff_sha256: Some(hash),
+        left_open,
     }
 }
 
-fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String> {
+fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Queue), String> {
     let size = PtySize {
         rows: ROWS,
         cols: COLUMNS,
@@ -250,15 +277,17 @@ fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Receiver<Msg>), String>
         let _ = child.wait();
         return Err(format!("process tree: the child's early descendants: {e}"));
     }
-    let (tx, rx) = mpsc::channel();
-    reader(read, tx);
+    let (queue, [feed]) = Queue::new([Stream::Pty]);
+    let (keep, kept) = mpsc::channel();
+    reader(read, feed, kept);
     let live = Live {
         master: Some(pair.master),
         writer: Some(writer),
+        keep,
         tree,
         child,
     };
-    Ok((live, rx))
+    Ok((live, queue))
 }
 
 /// The operating system's part of portable-pty's spawn error. On Windows it stands behind the
@@ -282,39 +311,37 @@ fn answer(live: &mut Live, count: usize) {
     let _ = w.flush();
 }
 
+/// Stores a chunk, answers its cursor queries and shows the rest.
+fn take(
+    bytes: &[u8],
+    live: &mut Live,
+    queries: &mut Queries,
+    streams: &mut StepStreams,
+    control: &mut dyn Control,
+    screen: &mut Option<&mut dyn Screen>,
+) {
+    let _ = streams.chunk(Stream::Pty, bytes, &control.now());
+    let (shown, count) = queries.scan(bytes);
+    answer(live, count);
+    if let Some(s) = screen.as_mut() {
+        s.show(&shown);
+    }
+}
+
+/// Streams until the step's own process has ended or ordo is to stop it.
 fn pump(
     live: &mut Live,
-    rx: &Receiver<Msg>,
+    queue: &mut Queue,
+    queries: &mut Queries,
     streams: &mut StepStreams,
     control: &mut dyn Control,
     screen: &mut Option<&mut dyn Screen>,
     timeout: Option<Duration>,
-) -> (bool, End) {
+) -> End {
     let deadline = timeout.map(|t| Instant::now() + t);
-    let mut queries = Queries::default();
-    let mut ended = false;
-    let mut killed = false;
-    let mut end = End::Exited;
     loop {
-        match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(Msg::Chunk(bytes)) => {
-                let _ = streams.chunk(Stream::Pty, &bytes, &control.now());
-                let (shown, count) = queries.scan(&bytes);
-                answer(live, count);
-                if let Some(s) = screen.as_mut() {
-                    s.show(&shown);
-                }
-            }
-            Ok(Msg::Eof) | Err(RecvTimeoutError::Disconnected) => {
-                if let Some(s) = screen.as_mut() {
-                    s.show(&queries.rest());
-                }
-                break;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        if ended {
-            continue;
+        if let Some((_, bytes)) = queue.look(Duration::from_millis(20)) {
+            take(&bytes, live, queries, streams, control, screen);
         }
         if let (Some(s), Some(w)) = (screen.as_mut(), live.writer.as_mut())
             && let Some(keys) = s.keys()
@@ -322,29 +349,16 @@ fn pump(
             let _ = w.write_all(&keys);
             let _ = w.flush();
         }
-        let stop = if live.tree.exited().unwrap_or(false) {
-            Some(None)
-        } else if deadline.is_some_and(|d| Instant::now() >= d) {
-            Some(Some(End::Timeout))
-        } else if control.cancel_requested()
-            || screen.as_mut().is_some_and(|s| s.cancel_requested())
-        {
-            Some(Some(End::Cancelled))
-        } else {
-            None
-        };
-        let Some(why) = stop else { continue };
-        // The step's own process exited, or ordo stops it: the tree goes (descendants would
-        // keep the PTY open) and the PTY closes so the reader drains and ends.
-        let _ = live.tree.kill();
-        if let Some(why) = why {
-            killed = true;
-            end = why;
+        if tail::over(live.tree.exited(), queue.closed()) {
+            return End::Exited;
         }
-        live.close();
-        ended = true;
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return End::Timeout;
+        }
+        if control.cancel_requested() || screen.as_mut().is_some_and(|s| s.cancel_requested()) {
+            return End::Cancelled;
+        }
     }
-    (killed, end)
 }
 
 #[cfg(test)]
@@ -358,6 +372,8 @@ mod tests {
     use super::{DSR, Queries, Screen, run_pty_step};
     use crate::env::child_env;
     use crate::normalise::normalise;
+    #[cfg(target_os = "linux")]
+    use crate::process::StepRun;
     use crate::process::{Control, End, StepSpec};
     use crate::redact::Rules;
     use crate::shells::{self, Shell};
@@ -665,6 +681,137 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let run = run_pty_step(&s, &mut streams, &mut Never, None);
         assert!(matches!(run.end, End::Handoff(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Starts a process that has a session of its own and the step's terminal, and tells its pid.
+    /// It is outside the step's process group, so the kill at the step's end does not find it.
+    #[cfg(target_os = "linux")]
+    fn outside(dir: &Path, does: &str) -> String {
+        let pid = dir.join("outside.pid");
+        let pid = pid.display();
+        format!(
+            "setsid sh -c 'echo $$ > \"{pid}\"; {does}' &\n\
+             while [ ! -s '{pid}' ]; do :; done\necho step\nexit 3\n"
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_linux(tag: &str, does: &str, limit: Duration) -> (StepRun, u32, Vec<u8>) {
+        let sh = shells::for_test(Shell::Sh).unwrap_or_else(|| panic!("no sh"));
+        let dir = temp(tag);
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut s = spec(&sh, &dir, &outside(&dir, does));
+        s.env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let run = super::run(&s, &mut streams, &mut Never, None, limit);
+        let pid = std::fs::read_to_string(dir.join("outside.pid")).unwrap_or_default();
+        let raw = std::fs::read(dir.join("step").join("out.raw")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        (run, pid.trim().parse().unwrap_or_default(), raw)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tty_step_stores_what_an_outside_process_says_within_the_limit_d147() {
+        let (run, _, raw) = run_linux("held", "sleep 1; echo late", Duration::from_secs(30));
+        assert_eq!((run.rc, run.left_open), (Some(3), None));
+        // The terminal of the step types no newline of its own into it.
+        assert_eq!(String::from_utf8_lossy(&raw), "step\r\nlate\r\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tty_step_ends_though_an_outside_process_keeps_the_terminal_d147() {
+        let does = "while :; do sleep 1; done";
+        let (run, pid, raw) = run_linux("kept", does, Duration::from_secs(1));
+        assert!(crate::kill::alive(pid), "it held the terminal to the end");
+        let kill = format!("kill -9 {pid}");
+        let _ = std::process::Command::new("sh")
+            .args(["-c", &kill])
+            .status();
+        assert_eq!((run.rc, run.killed, run.end), (Some(3), false, End::Exited));
+        let why = run.left_open.unwrap_or_default();
+        assert!(
+            why.starts_with("the terminal still open 1 s after"),
+            "{why}"
+        );
+        assert_eq!(String::from_utf8_lossy(&raw), "step\r\n");
+    }
+
+    /// V48: a process outside the step's tree attaches itself to the step's pseudo-terminal, as
+    /// any program can by the pid of one that has it, and does not go when the console closes.
+    #[cfg(windows)]
+    #[test]
+    fn a_tty_step_ends_though_an_outside_process_has_its_console_d147() {
+        let (Some(sh), Some(pwsh)) = (shells::for_test(Shell::Sh), shells::for_test(Shell::Pwsh))
+        else {
+            return;
+        };
+        let dir = temp("attached");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| dir.join(name).to_string_lossy().replace('\\', "/");
+        let attach = r#"$d = $args[0]
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class K {
+    public delegate bool Handler(uint kind);
+    [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+    [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(Handler h, bool add);
+    static Handler stays = kind => { System.Threading.Thread.Sleep(60000); return true; };
+    public static bool Take(uint pid) {
+        FreeConsole();
+        return AttachConsole(pid) && SetConsoleCtrlHandler(stays, true);
+    }
+}
+'@
+while (-not (Test-Path "$d/pid") -or -not (Get-Content "$d/pid")) { Start-Sleep -Milliseconds 50 }
+Set-Content "$d/attached.new" ([K]::Take([uint32](Get-Content "$d/pid")))
+Move-Item "$d/attached.new" "$d/attached"
+Start-Sleep 60
+"#;
+        std::fs::write(dir.join("attach.ps1"), attach).unwrap_or_else(|e| panic!("{e}"));
+        let mut outside = std::process::Command::new(pwsh)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                &at("attach.ps1"),
+                &at(""),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let text = format!(
+            "read w < /proc/$$/winpid\necho $w > '{}'\nwhile [ ! -e '{}' ]; do :; done\necho step\nexit 3\n",
+            at("pid"),
+            at("attached")
+        );
+        let mut streams = StepStreams::create(&dir.join("step"), Rules::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let started = std::time::Instant::now();
+        let limit = Duration::from_secs(1);
+        let run = super::run(
+            &spec(&sh, &dir, &text),
+            &mut streams,
+            &mut Never,
+            None,
+            limit,
+        );
+        let took = started.elapsed();
+        let lives = matches!(outside.try_wait(), Ok(None));
+        let _ = outside.kill();
+        let _ = outside.wait();
+        let said = std::fs::read_to_string(dir.join("attached")).unwrap_or_default();
+        assert_eq!(said.trim(), "True", "it never had the console");
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        assert_eq!((run.rc, run.killed, run.end), (Some(3), false, End::Exited));
+        // Closing the console ends one that does not hold out; this one asks for time.
+        assert!(run.left_open.is_some() || !lives);
+        assert_eq!(lines(&dir), ["step"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

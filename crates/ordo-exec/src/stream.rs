@@ -23,6 +23,15 @@ pub enum Stream {
 }
 
 impl Stream {
+    /// Its name in a warning.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Stream::Out => "stdout",
+            Stream::Err => "stderr",
+            Stream::Pty => "the terminal",
+        }
+    }
+
     fn tag(self) -> &'static str {
         match self {
             Stream::Out => "out",
@@ -70,6 +79,8 @@ pub struct StepStreams {
     index: Option<File>,
     rules: Rules,
     stdout: Vec<u8>,
+    /// Nothing is stored any more: the files are what their hashes say.
+    finished: bool,
 }
 
 impl StepStreams {
@@ -83,6 +94,7 @@ impl StepStreams {
             index: Some(File::create(dir.join("index.jsonl"))?),
             rules,
             stdout: Vec::new(),
+            finished: false,
         })
     }
 
@@ -103,6 +115,7 @@ impl StepStreams {
             index: None,
             rules,
             stdout: Vec::new(),
+            finished: false,
         })
     }
 
@@ -111,8 +124,12 @@ impl StepStreams {
         &self.dir
     }
 
-    /// Takes a chunk: kept in memory (stdout and pty), buffered per line, redacted, written.
+    /// Takes a chunk: kept in memory (stdout and pty), buffered per line, redacted, written. After
+    /// [`StepStreams::finish`] it is an error, and nothing is kept.
     pub fn chunk(&mut self, stream: Stream, bytes: &[u8], at: &str) -> io::Result<()> {
+        if self.finished {
+            return Err(io::Error::other("the step's streams are finished"));
+        }
         if stream != Stream::Err {
             self.stdout.extend_from_slice(bytes);
         }
@@ -126,8 +143,9 @@ impl StepStreams {
         Ok(())
     }
 
-    /// Flushes the partial last lines at end of stream.
+    /// Flushes the partial last lines at end of stream; nothing is taken after it.
     pub fn finish(&mut self, at: &str) -> io::Result<()> {
+        self.finished = true;
         for stream in [Stream::Out, Stream::Err] {
             let rest = self.target(stream).and_then(|t| t.buffer.finish());
             if let Some(rest) = rest {
@@ -223,6 +241,8 @@ mod tests {
         s.chunk(Stream::Out, b"ial", "t3")
             .unwrap_or_else(|e| panic!("{e}"));
         s.finish("t4").unwrap_or_else(|e| panic!("{e}"));
+        // D147: a chunk that comes too late changes nothing.
+        assert!(s.chunk(Stream::Out, b"late\n", "t5").is_err());
         let out = std::fs::read(dir.join("out.raw")).unwrap_or_default();
         assert_eq!(out, b"a [REDACTED:k]\npartial");
         assert_eq!(s.stdout(), b"a KEY-1\npartial");

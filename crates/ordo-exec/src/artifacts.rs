@@ -229,7 +229,7 @@ pub fn run_hash_command(cmd: &HashCommand) -> Result<String, HashError> {
             code.map_or("a signal".into(), |c| c.to_string())
         ))),
         FixedEnd::Timeout => Err(HashError("hash_command timed out".into())),
-        FixedEnd::Spawn(e) => Err(HashError(format!("hash_command: {e}"))),
+        FixedEnd::Spawn(e) | FixedEnd::LeftOpen(e) => Err(HashError(format!("hash_command: {e}"))),
     }
 }
 
@@ -466,7 +466,7 @@ fn run_rm(rm: &RmCommand, path: &str) -> Result<(), String> {
             code.map_or("a signal".into(), |c| c.to_string())
         )),
         FixedEnd::Timeout => Err("rm timed out".into()),
-        FixedEnd::Spawn(e) => Err(format!("rm: {e}")),
+        FixedEnd::Spawn(e) | FixedEnd::LeftOpen(e) => Err(format!("rm: {e}")),
     }
 }
 

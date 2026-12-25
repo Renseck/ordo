@@ -20,7 +20,7 @@ use ordo_model::facts::{
     Obligations, OpenObligation, OperatorClient, PipelineFacts, Pipelines, RunRow, Runs, SCHEMA,
     ShellFacts, Status, StoreFacts, TreeKind, Unreadable,
 };
-use ordo_model::pipeline::{InputValue, Pipeline, StartRequest};
+use ordo_model::pipeline::{InputValue, Pipeline, PipelineKind, StartRequest};
 use ordo_model::project::{Blackout, Executor, Handoff};
 use ordo_model::record::{ApprovalLint, RunState, Warning};
 use ordo_store::locks::console_lock_free;
@@ -677,8 +677,17 @@ fn forbidden(hits: &[String]) -> Fail {
     Fail::new(Exit::Policy, format!("forbidden: {}", hits.join("; ")))
 }
 
+/// Refuses a probe: it runs from the console's refresh only (D52).
+pub fn no_probe(pipeline: &Pipeline) -> Result<(), Fail> {
+    if pipeline.kind != PipelineKind::Probe {
+        return Ok(());
+    }
+    let why = "probes run from the console's refresh (P3)";
+    Err(Fail::new(Exit::Invalid, format!("{}: {why}", pipeline.id)))
+}
+
 /// Checks a start request's pipeline and given inputs against the definitions (section 7.4):
-/// input names, types, string patterns and glob choices; exit 10 otherwise.
+/// no probe, input names, types, string patterns and glob choices; exit 10 otherwise.
 pub fn checked_start<'a>(
     project: &'a Project,
     id: &str,
@@ -689,6 +698,7 @@ pub fn checked_start<'a>(
         .pipelines
         .get(id)
         .ok_or_else(|| Fail::new(Exit::Invalid, format!("pipeline {id} is not defined")))?;
+    no_probe(&loaded.pipeline)?;
     let tree = ctx::definitions_tree(project)?;
     let choices =
         discover(&loaded.pipeline, tree.as_ref()).map_err(|e| Fail::new(Exit::Invalid, e))?;

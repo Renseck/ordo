@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use ordo_exec::artifacts::Deletion;
-use ordo_model::facts::Unverified;
+use ordo_model::facts::{Leftover, Unverified};
 use ordo_model::pipeline::RunStep;
 use ordo_model::project::Executor;
 use ordo_store::{Event, ProjectStore};
@@ -178,6 +178,19 @@ fn describe(d: &Deletion) -> String {
 /// `deleted: false` is tried again under the run's approved targets; each attempt is journaled.
 /// A run whose targets cannot be verified is reported, nothing of it deleted.
 pub fn retry_leftovers(store: &ProjectStore) -> std::io::Result<Vec<String>> {
+    retry(store, None)
+}
+
+/// The same for `these` files only: a run that lives has files of its own, and one that starts
+/// meanwhile gets some (D112).
+pub(crate) fn retry_these(
+    store: &ProjectStore,
+    these: &[Leftover],
+) -> std::io::Result<Vec<String>> {
+    retry(store, Some(these))
+}
+
+fn retry(store: &ProjectStore, only: Option<&[Leftover]>) -> std::io::Result<Vec<String>> {
     let mut report = Vec::new();
     let start = Instant::now();
     for run in store.runs()? {
@@ -199,7 +212,8 @@ pub fn retry_leftovers(store: &ProjectStore) -> std::io::Result<Vec<String>> {
                 continue;
             }
         };
-        let left = runs::leftovers(&run, record.as_ref(), &events);
+        let mut left = runs::leftovers(&run, record.as_ref(), &events);
+        left.retain(|l| only.is_none_or(|these| these.contains(l)));
         if left.is_empty() {
             continue;
         }
