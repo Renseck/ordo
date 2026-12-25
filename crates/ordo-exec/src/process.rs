@@ -5,7 +5,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use ordo_model::Handoff;
@@ -15,6 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::kill::Tree;
 use crate::redact::Rules;
 use crate::stream::{StepStreams, Stream};
+use crate::tail::{self, LIMIT, LOOK, Queue};
+
+pub use crate::tail::STREAM_LEFT_OPEN;
 
 /// The sha256 of `bytes` in lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -99,6 +101,22 @@ pub struct StepRun {
     pub end: End,
     /// The hand-off file's sha256 (file hand-off).
     pub handoff_sha256: Option<String>,
+    /// Which streams a process outside the tree still held when ordo stopped waiting for them, in
+    /// words without any output ([`STREAM_LEFT_OPEN`], D147).
+    pub left_open: Option<String>,
+}
+
+impl StepRun {
+    /// Nothing ran.
+    pub(crate) fn not_run(end: End, handoff_sha256: Option<String>) -> StepRun {
+        StepRun {
+            rc: None,
+            killed: false,
+            end,
+            handoff_sha256,
+            left_open: None,
+        }
+    }
 }
 
 /// What the run loop asks its caller while the process runs.
@@ -176,49 +194,34 @@ pub(crate) fn write_handoff(spec: &StepSpec) -> Result<(HandoffDir, String, Stri
     Ok((guard, join_ns(&file.dir, &[&spec.run_id, &name]), written))
 }
 
-enum Msg {
-    Chunk(Stream, Vec<u8>),
-    Eof,
-}
-
-fn reader(mut pipe: impl Read + Send + 'static, stream: Stream, tx: Sender<Msg>) {
-    std::thread::spawn(move || {
-        let mut buf = vec![0u8; 8192];
-        loop {
-            match pipe.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if tx.send(Msg::Chunk(stream, buf[..n].to_vec())).is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-        let _ = tx.send(Msg::Eof);
-    });
-}
-
 /// Runs the step to its end: hand-off, spawn, stream into `streams`, timeout and cancel. The
 /// hand-off file is removed on every exit path. Why a step did not run is redacted here, once,
 /// for the record, the parser error and the screen alike (D139).
 pub fn run_step(spec: &StepSpec, streams: &mut StepStreams, control: &mut dyn Control) -> StepRun {
-    let mut run = run(spec, streams, control);
+    let mut run = match start(spec) {
+        Ok(started) => started.attend(streams, control, spec.timeout, LIMIT),
+        Err(not_run) => not_run,
+    };
     run.end.redact(streams.rules_mut());
     run
 }
 
-fn run(spec: &StepSpec, streams: &mut StepStreams, control: &mut dyn Control) -> StepRun {
-    let not_run = |end| StepRun {
-        rc: None,
-        killed: false,
-        end,
-        handoff_sha256: None,
-    };
+/// A step's process, and what it writes to.
+pub(crate) struct Started {
+    guard: Option<HandoffDir>,
+    handoff_sha256: Option<String>,
+    pub(crate) tree: Tree,
+    pub(crate) stdout: Box<dyn Read + Send>,
+    pub(crate) stderr: Box<dyn Read + Send>,
+}
+
+/// The hand-off and the spawn; the error is the run that did not happen.
+pub(crate) fn start(spec: &StepSpec) -> Result<Started, StepRun> {
     let (guard, script, handoff_sha256) = match spec.handoff {
         Handoff::Stdin => (None, String::new(), None),
         Handoff::File => match write_handoff(spec) {
             Ok((g, s, h)) => (Some(g), s, Some(h)),
-            Err(e) => return not_run(End::Handoff(e)),
+            Err(e) => return Err(StepRun::not_run(End::Handoff(e), None)),
         },
     };
     let args: Vec<String> = spec
@@ -235,84 +238,93 @@ fn run(spec: &StepSpec, streams: &mut StepStreams, control: &mut dyn Control) ->
         command.current_dir(cwd);
     }
     let stdin = spec.handoff == Handoff::Stdin;
-    let (mut tree, pipes) = match Tree::spawn(&mut command, stdin) {
+    let (tree, pipes) = match Tree::spawn(&mut command, stdin) {
         Ok(t) => t,
         Err(e) => {
-            let mut run = not_run(End::Spawn(format!("{}: {e}", spec.program.display())));
-            run.handoff_sha256 = handoff_sha256;
-            return run;
+            let why = End::Spawn(format!("{}: {e}", spec.program.display()));
+            return Err(StepRun::not_run(why, handoff_sha256));
         }
     };
-    let (tx, rx) = mpsc::channel();
-    reader(pipes.stdout, Stream::Out, tx.clone());
-    reader(pipes.stderr, Stream::Err, tx);
     if let Some(mut input) = pipes.stdin {
         let text = spec.text.clone().into_bytes();
         std::thread::spawn(move || {
             let _ = input.write_all(&text);
         });
     }
-    let (killed, end) = pump(&mut tree, &rx, streams, control, spec.timeout);
-    let _ = streams.finish(&control.now());
-    let status = tree.wait();
-    drop(guard);
-    let rc = if killed {
-        None
-    } else {
-        status.ok().and_then(|s| s.code())
-    };
-    StepRun {
-        rc,
-        killed,
-        end,
+    Ok(Started {
+        guard,
         handoff_sha256,
+        tree,
+        stdout: Box::new(pipes.stdout),
+        stderr: Box::new(pipes.stderr),
+    })
+}
+
+impl Started {
+    /// Streams what the process writes until it has ended or ordo killed it, and then for `limit`
+    /// at most what is still to come (D147).
+    pub(crate) fn attend(
+        self,
+        streams: &mut StepStreams,
+        control: &mut dyn Control,
+        timeout: Option<Duration>,
+        limit: Duration,
+    ) -> StepRun {
+        // On a panic the tree goes first, and the hand-off directory after it (D128).
+        let guard = self.guard;
+        let mut tree = self.tree;
+        let (mut queue, [out, err]) = Queue::new([Stream::Out, Stream::Err]);
+        tail::read(self.stdout, out);
+        tail::read(self.stderr, err);
+        let end = pump(&mut tree, &mut queue, streams, control, timeout);
+        let left_open = queue.ended(limit).drain(|stream, bytes| {
+            take(stream, bytes, streams, control);
+        });
+        let _ = streams.finish(&control.now());
+        // No limit: a process that outlived the kill still uses what is released after this.
+        let status = tree.wait();
+        drop(guard);
+        let killed = end != End::Exited;
+        let rc = status.ok().and_then(|s| s.code());
+        StepRun {
+            rc: rc.filter(|_| !killed),
+            killed,
+            end,
+            handoff_sha256: self.handoff_sha256,
+            left_open,
+        }
     }
 }
 
+fn take(stream: Stream, bytes: &[u8], streams: &mut StepStreams, control: &mut dyn Control) {
+    control.output(stream, bytes);
+    let _ = streams.chunk(stream, bytes, &control.now());
+}
+
+/// Streams until the process has ended or is stopped, and kills its tree: descendants that keep
+/// the pipes open go with it.
 fn pump(
     tree: &mut Tree,
-    rx: &Receiver<Msg>,
+    queue: &mut Queue,
     streams: &mut StepStreams,
     control: &mut dyn Control,
     timeout: Option<Duration>,
-) -> (bool, End) {
+) -> End {
     let deadline = timeout.map(|t| Instant::now() + t);
-    let mut open = 2;
-    let mut exited = false;
-    let mut killed = false;
-    let mut end = End::Exited;
-    while open > 0 {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Msg::Chunk(stream, bytes)) => {
-                control.output(stream, &bytes);
-                let _ = streams.chunk(stream, &bytes, &control.now());
-            }
-            Ok(Msg::Eof) => open -= 1,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+    let end = loop {
+        if let Some((stream, bytes)) = queue.look(LOOK) {
+            take(stream, &bytes, streams, control);
         }
-        if !exited && tree.exited().unwrap_or(false) {
-            exited = true;
-            // Descendants that keep the pipes open are killed with the tree once the step's
-            // own process has exited.
-            let _ = tree.kill();
+        if tail::over(tree.exited(), queue.closed()) {
+            break End::Exited;
         }
-        if exited || killed {
-            continue;
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break End::Timeout;
         }
-        let expired = deadline.is_some_and(|d| Instant::now() >= d);
-        let stop = if expired {
-            Some(End::Timeout)
-        } else if control.cancel_requested() {
-            Some(End::Cancelled)
-        } else {
-            None
-        };
-        if let Some(why) = stop {
-            let _ = tree.kill();
-            killed = true;
-            end = why;
+        if control.cancel_requested() {
+            break End::Cancelled;
         }
-    }
-    (killed, end)
+    };
+    let _ = tree.kill();
+    end
 }

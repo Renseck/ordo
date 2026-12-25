@@ -783,6 +783,10 @@ Rejected:
 Decision: probe pipelines are parsed and validated in full, so the schema is stable; `start` refuses `kind = "probe"`
 until P3. (S7.1)
 
+Amended in P3-T3: nothing had refused them. Now `ordo start`, `ordo submit pipeline`, `ordo validate` of a start request
+and the take of one that is queued already do, before any form, command or lock: exit 10, "probes run from the
+console's refresh (P3)". The take ends the run `rejected`, `invalid`.
+
 Rationale: the schema must not change when P3 adds probe execution.
 
 Rejected: none considered.
@@ -1720,6 +1724,10 @@ through the same code, targets and journal events as the start-up retry (D85). (
 Amended in P2-T37: it is refused while one of the files is of a run that is under way in this console, which deletes its
 own; and when the files are no longer the ones that the question counted, nothing is tried (exit 13).
 
+Amended in P3-T3: after the answer the retry is reserved first, then the files are compared, then they are deleted, as
+the checks do (D111). Only the files of the question are deleted. The retry used to walk every run again, so it could
+delete a file that a run had made since.
+
 Rationale: a leftover would otherwise wait for the next operator-client start.
 
 Rejected:
@@ -2297,7 +2305,6 @@ Decision, from the retro of P2b (P2-T45):
 - The hook lets a plain list of the WSL distros pass (`wsl -l`, `--list`, `--status`).
 - dev.ps1 writes its refusals to the ledger, and the hook a line per blocked call, its first three words, to
   `target/dev/blocked.jsonl`. When that line cannot be written the call is blocked all the same.
-
 - The console's tests send a key together with what proves its effect, and again while the screen is as it was before
   the key, three times at most (P3-T2). At a question they first type one letter until it shows, and erase it. Before,
   they waited 600 ms after a question, which a stalled machine outlasted: two gates in a row were red in nine tests,
@@ -2316,3 +2323,58 @@ Rejected:
 - The stress step in CI: 15 rounds took 18 and 26 minutes, and were green with a race in the tree.
 - Key methods that only the test helpers may call: the call that failed in run 51523443308 was in a helper.
 - A script that checks a report against its envelope: it sees whether a point is named, not whether it was done.
+
+## D147 A step's end waits a limited time for its streams
+
+Decision: once the step's own process has ended, or ordo has killed its tree, ordo reads its streams for 5 seconds at
+most. (S9.2, S9.5, S10.7)
+
+The 5 seconds are looks, not the clock. Each look at what the readers delivered counts for the time since the look
+before it, and for 50 ms at most. When ordo or the whole machine stands still or sleeps, that counts as one look. So
+after a stall between the step's end and the first look, the reader still has the whole time to read what the step left
+in the pipe. What the readers had delivered when ordo saw the end costs nothing: all of it is stored, however long
+redaction and the disk need for it.
+
+When a stream is still open after that, a process outside the tree holds it:
+
+- A step gets the warning `stream-left-open`. Its rc and its gates stay as they are.
+- A parser script is a parser error with that code, and its gates fail as for any parser error: they decide on its
+  stdout, which must be complete.
+- A choices command, an executor check, a `hash_command` and an `rm` fail with that code: their output is a list or a
+  hash, or their success is what counts.
+- A command that failed by itself, timed out or was cancelled keeps that reason.
+
+The texts name the stream, the parser and the limit, never output.
+
+Only the thread that runs the step writes to the stored streams. It finishes them when the wait ends, and a chunk after
+that is an error that stores nothing, so the hashes stay true. A reader that is left behind keeps its thread and its
+handle until the outside process lets go or the operator client exits. A pipe's reader ends at its next chunk. A
+terminal's reader reads on and drops what it reads, because closing a pseudo-terminal can wait for that on Windows. On
+Unix the terminal's writer is dropped after the reader's end: dropped earlier, it types a newline and an end of file
+into a terminal that somebody still uses, and the echo reaches the record.
+
+The timeout and the cancel of a step now hold until its process ends. They used to end with its streams, so a step that
+closed both and ran on could not be stopped.
+
+Why this is no implicit default (D34, D99): those timeouts would limit the work of a command, and only its author knows
+how long that takes. This one limits no work of the step, only the wait after its end. The warning states it, and
+`docs/cli.md` names it.
+
+What has no limit still: when the kill fails and the process lives on, `tree.wait()` and, for a terminal,
+`child.wait()` wait for it. That is unchanged on purpose. What follows them releases the locks and deletes the hand-off
+file, which a living process may still use (D128).
+
+Rationale: a process outside the tree that held a stream kept the run, its locks and the console waiting for ever. No
+timeout and no cancel ended it.
+
+Limits: the outside process lives on after the step's locks are released, as before; the warning shows it. A process
+that writes without a pause into the stream takes part of the 5 seconds from what the step left in the pipe; a pipe
+holds little enough for that. The hardened git module waits without a limit too (O17).
+
+Rejected:
+
+- The clock, or a time stamp per chunk: a stall after the step's end is then taken from the time to read, and output of
+  the step itself is dropped. That was D141's defect.
+- No limit, but with a cancel: a run in the background would hang until somebody looks.
+- Failing the step: it did what it had to do, and the outside process is no part of it.
+- A setting per executor: no need for one is known.

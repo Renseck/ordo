@@ -945,3 +945,59 @@ fn a_lock_error_ends_the_run_failed_with_its_reason_and_finally_steps_follow() {
     assert_eq!(done(0), ("failed".into(), "lock-failed".into()), "{r}");
     assert_eq!(done(1).0, "passed", "{r}");
 }
+
+const LOOK: &str = r#"schema = 1
+id = "look"
+kind = "probe"
+title = "a probe"
+stale_after = "1h"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "a"
+  type = "run"
+  executor = "sh"
+  script = "echo looked"
+  no_gates = "demo"
+"#;
+
+#[test]
+fn a_probe_is_refused_wherever_a_pipeline_starts_d52() {
+    let f = Fixture::new("pprobe");
+    with_pipelines(&f);
+    f.put(".ordo/pipelines/look.toml", LOOK);
+    let why = "look: probes run from the console's refresh (P3)";
+    let entries = |dir: &str| {
+        let all = std::fs::read_dir(f.project_state().join(dir));
+        all.map_or(0, Iterator::count)
+    };
+    let mut pty = f.pty(&["start", "look"]);
+    assert_eq!(pty.wait(), 10, "{}", pty.text());
+    assert!(pty.text().contains(why), "{}", pty.text());
+    let o = f.run(&["submit", "pipeline", "look"], "");
+    assert_eq!(code(&o), 10, "{}", common::out(&o));
+    assert!(common::err(&o).contains(why), "{}", common::err(&o));
+    let request = r#"{"schema":1,"kind":"start","pipeline":"look","inputs":{}}"#;
+    assert_eq!(code(&f.run(&["validate", "-"], request)), 10);
+    assert_eq!((entries("runs"), entries("queue")), (0, 0));
+
+    // A request that is in the queue already, as an older ordo could have written it.
+    let o = f.run(&["submit", "pipeline", "gatefirst"], "");
+    assert_eq!(code(&o), 0, "{}", common::err(&o));
+    let id = common::out(&o).trim().to_owned();
+    let queued = f.project_state().join("queue").join(format!("{id}.json"));
+    let text = std::fs::read_to_string(&queued).unwrap_or_else(|e| panic!("{e}"));
+    assert!(text.contains("\"gatefirst\""), "{text}");
+    let text = text.replace("\"gatefirst\"", "\"look\"");
+    std::fs::write(&queued, text).unwrap_or_else(|e| panic!("{e}"));
+    let mut pty = f.pty(&["approve", &id]);
+    assert_eq!(pty.wait(), 10, "{}", pty.text());
+    assert!(pty.text().contains(why), "{}", pty.text());
+    let r = record(&f);
+    assert_eq!(
+        (&r["state"], &r["reason"]),
+        (&"rejected".into(), &"invalid".into())
+    );
+    assert_eq!(r["steps"], serde_json::json!([]), "{r}");
+    assert_eq!(code(&f.run(&["wait", &id, "--json"], "")), 10);
+}

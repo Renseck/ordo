@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ordo_exec::env::child_env;
-use ordo_exec::process::{End, StepSpec, run_step, sha256_hex};
+use ordo_exec::process::{End, STREAM_LEFT_OPEN, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::stream::StepStreams;
 use ordo_exec::template::Template;
 use ordo_model::pipeline::ChoicesCommand;
@@ -393,7 +393,7 @@ fn execute(
     let stderr = streams.outputs().err;
     let mut rules = streams.into_rules();
     let output: Vec<String> = lines.iter().map(|l| rules.value(l)).collect();
-    let values = values_of(&ran.end, ran.rc, &lines, &output);
+    let values = values_of(&ran, &lines, &output);
     let record = ChoicesRecord {
         input: name.to_owned(),
         executor: cmd.executor.clone(),
@@ -415,21 +415,24 @@ fn execute(
     })
 }
 
-/// The values of a finished command (D36, D89): rc 0, empty lines skipped, no duplicate, no
-/// `-`, and no value the redaction rules change (it would reach the approval document).
+/// The values of a finished command (D36, D89): rc 0, all of its output there (D147), empty lines
+/// skipped, no duplicate, no `-`, and no value the redaction rules change (it would reach the
+/// approval document).
 fn values_of(
-    end: &End,
-    rc: Option<i32>,
+    ran: &StepRun,
     lines: &[String],
     redacted: &[String],
 ) -> Result<Vec<String>, (&'static str, String)> {
-    match end {
-        End::Exited if rc == Some(0) => {}
-        End::Exited => return Err(("rc", format!("exited with {rc:?}"))),
+    match &ran.end {
+        End::Exited if ran.rc == Some(0) => {}
+        End::Exited => return Err(("rc", format!("exited with {:?}", ran.rc))),
         End::Timeout => return Err(("timeout", "timed out".into())),
         End::Cancelled => return Err(("cancelled", "cancelled".into())),
         End::Handoff(m) => return Err(("handoff", m.clone())),
         End::Spawn(m) => return Err(("spawn", m.clone())),
+    }
+    if let Some(what) = &ran.left_open {
+        return Err((STREAM_LEFT_OPEN, format!("{STREAM_LEFT_OPEN}: {what}")));
     }
     let mut values: Vec<String> = Vec::new();
     for (line, red) in lines.iter().zip(redacted) {
@@ -465,4 +468,31 @@ pub fn needs_ref(project: &Project, pipeline: &ordo_model::pipeline::Pipeline) -
             "a pipeline with a choices.command input needs definitions from a ref (D33)",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_that_may_not_be_all_are_no_values_d147() {
+        let mut ran = StepRun {
+            rc: Some(0),
+            killed: false,
+            end: End::Exited,
+            handoff_sha256: None,
+            left_open: None,
+        };
+        let lines = ["one".to_owned()];
+        assert_eq!(values_of(&ran, &lines, &lines), Ok(vec!["one".to_owned()]));
+        ran.left_open = Some("stdout still open".into());
+        let (code, why) = values_of(&ran, &lines, &lines).err().unwrap_or_default();
+        assert_eq!(
+            (code, why.as_str()),
+            ("stream-left-open", "stream-left-open: stdout still open")
+        );
+        // A failure of its own keeps its reason.
+        ran.rc = Some(3);
+        assert!(values_of(&ran, &lines, &lines).is_err_and(|(code, _)| code == "rc"));
+    }
 }

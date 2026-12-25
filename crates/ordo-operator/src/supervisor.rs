@@ -436,13 +436,19 @@ impl Supervisor {
                 say!(human, "nothing was tried");
                 return Ok(Exit::Ok);
             }
+            #[cfg(test)]
+            desk.reached(Point::Answered);
+            let _busy = busy(&desk, Chore::LeftoverRetry)?;
+            #[cfg(test)]
+            desk.reached(Point::Reserved);
             // The question was about these files, and no others.
             if left(&desk, s.store(), &mut Quietly)? != files {
                 let why = "the files that are left changed since the question; nothing was tried";
                 return Err(Fail::new(Exit::State, why));
             }
-            let _busy = busy(&desk, Chore::LeftoverRetry)?;
-            let report = crate::recovery::retry_leftovers(s.store());
+            #[cfg(test)]
+            desk.reached(Point::Compared);
+            let report = crate::recovery::retry_these(s.store(), &files);
             for line in report.map_err(internal("the leftover files"))? {
                 say!(human, "{line}");
             }

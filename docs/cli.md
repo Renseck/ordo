@@ -163,7 +163,13 @@ Run reasons added in P1b: `policy-executor-check`, `policy-definitions` (exit 11
 `artifact-dir-failed` (the run's artifact directory, D84; exit 1, no step runs); `finally-cancelled` (exit 3). Step
 reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). Warning codes on a
 step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
-could not be written; the step still passes), `journal-failed` (D91).
+could not be written; the step still passes), `journal-failed` (D91), `stream-left-open` (D147).
+
+`stream-left-open`: when a step's process has ended, ordo reads its output for 5 seconds at most. A process that the
+step left behind outside its tree (on Linux with `setsid`) can hold the output longer: what it writes later is not in
+the record, and the step's rc and gates stay as they are. A parser script fails with that code (`parser-error`), and so
+do a choices command, an executor check, a `hash_command` and an `rm`. Give such a process its own output (`> file 2>&1
+< /dev/null`).
 
 Run reasons of an `interrupted` run, both exit 4: `operator-client-died` (marked at the next operator-client start) and
 `internal-error` (the run failed inside a console that lives on, which repaired it, D128).

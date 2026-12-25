@@ -17,6 +17,7 @@ pub mod pty;
 pub mod redact;
 pub mod shells;
 pub mod stream;
+mod tail;
 pub mod template;
 pub mod visible;
 

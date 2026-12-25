@@ -148,6 +148,7 @@ pub(crate) fn start_run<H: Human>(
         .pipelines
         .get(id)
         .ok_or_else(|| Fail::new(Exit::NotFound, format!("pipeline {id} is not defined")))?;
+    crate::facts::no_probe(&loaded.pipeline)?;
     let given = collect_pairs(&loaded.pipeline, pairs).map_err(invalid)?;
     let tree = ctx::definitions_tree(&project)?;
     let choices = discover(&loaded.pipeline, tree.as_ref()).map_err(invalid)?;
@@ -498,6 +499,7 @@ fn take_start(s: &mut Op, sub: &str, bytes: &[u8]) -> CmdResult {
                 .pipelines
                 .get(&r.pipeline)
                 .ok_or_else(|| format!("pipeline {} is not defined", r.pipeline))?;
+            crate::facts::no_probe(&loaded.pipeline).map_err(|f| f.message)?;
             let tree = ctx::definitions_tree(project).map_err(|f| f.message)?;
             let choices = discover(&loaded.pipeline, tree.as_ref())?;
             let given =

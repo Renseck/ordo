@@ -443,3 +443,31 @@ fn agent_reads_never_show_journaled_vars_or_choices_output_before_release_fix4()
     .unwrap_or_else(|e| panic!("{e}"));
     agent_reads_withhold(&f, &run, &["OUTLINE-42", "ERRLINE-42"]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_choices_command_whose_stream_stays_open_gives_no_values_d147() {
+    let f = Fixture::new("choices-held");
+    setup(&f, 0, false);
+    let holds = common::holds_the_streams(&f, "choices");
+    let holds = serde_json::Value::from(format!("printf 'beta\\n'\n{holds}")).to_string();
+    let was = "\"printf 'beta\\\\nalpha\\\\n\\\\n'\\nexit RC\"";
+    assert!(PIPE.contains(was));
+    f.put(".ordo/pipelines/cmd.toml", &PIPE.replace(was, &holds));
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    f.commit_all();
+    let mut pty = f.pty(&["start", "cmd"]);
+    pty.expect("run choices command for target? [y/N]");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 10, "{}", pty.text());
+    let r = record(&f);
+    let c = &r["choices"][0];
+    assert_eq!(
+        (&c["rc"], &c["reason"]),
+        (&0.into(), &"stream-left-open".into()),
+        "{r}"
+    );
+}

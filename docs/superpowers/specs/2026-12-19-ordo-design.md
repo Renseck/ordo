@@ -754,6 +754,11 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 
 - Pipes (default): stdout and stderr each on a reader thread. Chunks go to the engine with a monotonic timestamp and
   a stream tag. The stored order across streams is approximate.
+- The end of the streams (D147): after the end of the step's own process, or after the kill, ordo reads on for 5 seconds
+  at most, counted in looks, so time in which ordo stood still does not count. What the step wrote before its end is
+  stored. A stream that a process outside the tree still holds then gives the step the warning `stream-left-open`; for a
+  parser script it is a parser error, and a choices command or a fixed command (executor check, `hash_command`, `rm`)
+  fails with it. What comes later is not stored.
 - PTY (`tty = true`): via portable-pty; ConPTY on Windows, a Unix PTY on Linux. One merged stream. The PTY size is
   set to 32767 columns to keep ConPTY from wrapping gate lines (I) (V2). The record marks the stream `conpty` or
   `unix-pty`; ConPTY output is the stream as ConPTY rendered it, not the child's bytes (I) (V1).
@@ -847,7 +852,10 @@ Cursor addressing across lines is not resolved. The normaliser version is record
   (pipe and PTY steps alike), so a step cannot leave local background processes running (`cmd &`, a daemon it
   started). Escape on Linux: a descendant that starts a session of its own (`setsid`, a double-forking daemon) leaves
   the process group and is not killed; on Windows the job allows no breakaway. Processes a step starts on a remote
-  host through its executor are unaffected.
+  host through its executor are unaffected. A process that escaped and holds a stream keeps the step waiting for 5
+  seconds at most (D147, section 9.2). When the kill failed and the step's own process lives on, ordo waits for it
+  without a limit, for what it uses is released after that.
+- Timeout and cancel hold until the step's process has ended, also when it closed its streams (D147).
 - Timeout (`timeout`, no default): on expiry kill, outcome `failed` (local) or `unknown_on_target` (remote). A
   polling script bounds its own loop; the timeout is the backstop above it. A timeout that does not parse at run time
   (the load checks refuse it first) is an internal error, never "no timeout".
@@ -1102,7 +1110,7 @@ Parser scripts. A parser that needs a command (`terraform-plan`) declares a scri
 runs through the step's executor exactly like a run step: the same hand-off, the preamble with `init`, the
 environment allowlist, the step's locks. It runs after the step's own script passed rc. Differences from a run step:
 its stdout is held in memory only, never streamed, stored or shown; its stderr is recorded and redacted; its rc is
-recorded, and a non-zero rc is a parser error. The parser script text is part of the approved text and the record.
+recorded, and a non-zero rc is a parser error, as is a stream that stays open (`stream-left-open`, D147). The parser script text is part of the approved text and the record.
 Artifacts named by the parser (`artifact = "<name>"`) appear in its preamble as `ORDO_ARTIFACT_<NAME>`, the path in
 the executor namespace.
 
@@ -2260,6 +2268,8 @@ admission, section 11.2).
 O16: detecting a moved gitlink (e.g. `--ignore-submodules=dirty`), once a probe shows that it runs no git inside the
 submodule and writes nothing (D61).
 
+O17: the hardened git module waits without a limit for git and for its streams (section 9.6, D147).
+
 ## 22. VERIFY list
 
 | # | Item | Section |
@@ -2311,6 +2321,7 @@ submodule and writes nothing (D61).
 | V45 | a liveness probe of `console.lock` that never holds it | 4.4, 17 |
 | V46 | a PTY child on Linux when a signal arrives between the fork and its pid in the process-group table | 9.1 |
 | V47 | Ctrl-] in VS Code's terminal with `terminal.integrated.allowChords = false` (D24) | 9.2 |
+| V48 | closing the pseudo-terminal on Windows while an outside process is attached to it | 9.2 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
