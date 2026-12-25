@@ -974,6 +974,21 @@ pub(crate) fn run(
     run_in(project, store, p, table, entered, approved, human)
 }
 
+/// Ends a run that [`approve`] put on disk and whose turn does not come: `cancelled`, with its record.
+pub(crate) fn never_started(
+    project: &Project,
+    store: &ProjectStore,
+    p: &PPrepared,
+    table: &Admission,
+    approved: Approved,
+    reason: &'static str,
+    human: &mut dyn Human,
+) -> CmdResult {
+    let d = driver(project, store, p, table, &approved, human);
+    let state = RunState::Cancelled;
+    finish(&d, state, Some(reason), approved.created_at, human)
+}
+
 fn enter<'a>(table: &'a Admission, p: &PPrepared) -> Entered<'a> {
     let steps = p.steps.iter().map(|s| step_own_locks(p, s));
     table.enter(Claim::new(&p.run_id, &p.run_locks, steps))

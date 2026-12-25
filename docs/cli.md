@@ -211,6 +211,10 @@ A probe is a pipeline with `kind = "probe"`. It runs only from `ordo refresh`: `
    order or a blackout window: it ends `failed`, reason `lock-busy`, `lock-order` or `blackout`, and says what was in the
    way. Its clean-up steps do wait.
 
+Ctrl-C asks `cancel <run> (y), the whole refresh (a), or nothing [N]`. After `y` the next run starts. After `a` every run
+that did not start ends `cancelled`, reason `refresh-cancelled`. `ordo cancel <run>` from another terminal cancels that
+one run, also one that waits for its turn.
+
 The exit code is the first that applies: 14, 13, 10, 11 as for `start` (13 also when the history below cannot be
 written: nothing starts then); 12 for a probe that is not defined; 5 when the human declined or left out every probe; 4
 when a run was interrupted or its outcome on the target is unknown; 3 when the whole refresh was cancelled; 1 when a run

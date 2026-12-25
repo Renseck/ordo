@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ordo_model::facts::OperatorClient;
-use ordo_model::record::{RunRecord, RunState};
+use ordo_model::record::{CancelSource, RunRecord, RunState};
 use ordo_model::refresh::{ProbeState, RefreshDocument, RefreshOutcome, Stale};
 use ordo_store::ProjectStore;
 use ordo_store::locks::acquire_all;
@@ -11,8 +11,9 @@ use serde_json::Value;
 use super::*;
 use crate::admission::Claim;
 use crate::exit::{Exit, Fail};
-use crate::human::{Kind, Line, Question};
+use crate::human::{Interrupt, Kind, Line, Question};
 use crate::prun::NOT_WAITED;
+use crate::refresh::flow::CANCELLED;
 use crate::refresh::results::{self, ProbeResult};
 use crate::requests::Attended;
 use crate::session::Session;
@@ -512,4 +513,182 @@ fn nothing_to_approve_and_nothing_to_refresh_say_so() {
     assert_eq!(lines[0].outcome, RefreshOutcome::NothingPrepared);
     let (end, _) = refresh(&s, &["other"], Says::yes());
     assert_eq!(end.map_err(|f| f.exit), Err(Exit::NotFound));
+}
+
+/// Three probes. `one` runs until it is killed or `stop` exists, in its step or in its finally step.
+fn three(tag: &str, in_finally: bool) -> Option<(Fixture, Session)> {
+    let f = Fixture::new(tag)?;
+    let stop = f.slashes(&f.root.join("stop"));
+    let hang = format!("while [ ! -e '{stop}' ]; do :; done");
+    for id in ["one", "two", "three"] {
+        probe(&f, id, "", "");
+    }
+    let path = f.root.join("repo/.ordo/pipelines/one.toml");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let said = if in_finally {
+        "echo tidied one"
+    } else {
+        "echo looked at one"
+    };
+    assert!(text.contains(said));
+    f.put(
+        "pipelines/one.toml",
+        &text.replace(said, &format!("{said}; {hang}")),
+    );
+    let s = f.session();
+    Some((f, s))
+}
+
+/// Presses Ctrl-C once `seen` was said, and gives `answer` to what is asked then. Tells the prompt.
+fn presses(
+    seen: &'static str,
+    answer: impl Fn() -> &'static str + Send + 'static,
+) -> (Says, std::sync::mpsc::Receiver<String>) {
+    let (tell, asked) = std::sync::mpsc::channel();
+    let pressed = Arc::new(AtomicBool::new(false));
+    let press = Arc::clone(&pressed);
+    let mut human = Says::new(move |q: &Question| {
+        if q.kind != Kind::Cancel {
+            return agreed(q);
+        }
+        let _ = tell.send(q.prompt.clone());
+        Line::Text(answer().to_owned())
+    });
+    human.live = Box::new(move |text| {
+        if text.contains(seen) {
+            pressed.store(true, Ordering::SeqCst);
+        }
+    });
+    human.press = Box::new(move || match press.swap(false, Ordering::SeqCst) {
+        true => Interrupt::Pressed,
+        false => Interrupt::No,
+    });
+    (human, asked)
+}
+
+#[test]
+fn a_cancel_is_for_one_run_or_for_the_whole_refresh_d152() {
+    let ran = (RunState::Succeeded, None, 1);
+    let cancelled = (RunState::Cancelled, Some("cancelled"), 1);
+    let not_started = (RunState::Cancelled, Some(CANCELLED), 0);
+    // `one` is the first run, `three` the second.
+    for (answer, exits, one, rest) in [
+        ("y", Exit::Failed, cancelled, ran),
+        ("a", Exit::Cancelled, cancelled, not_started),
+        ("", Exit::Ok, ran, ran),
+    ] {
+        let Some((f, s)) = three(&format!("cancel-{answer}"), false) else {
+            return;
+        };
+        let stop = f.root.join("stop");
+        let (human, asked) = presses("looked at one", move || {
+            if answer.is_empty() {
+                std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
+            }
+            answer
+        });
+        let (end, shown) = refresh(&s, &[], human);
+        assert_eq!(exit(end), exits, "{answer:?}: {shown}");
+        let all = records(s.store());
+        let prompt = asked.try_iter().collect::<Vec<_>>();
+        let want = format!(
+            "\r\ncancel {} (y), the whole refresh (a), or nothing [N] ",
+            all["one"].run
+        );
+        assert_eq!(prompt, [want], "{answer:?}");
+        assert_eq!(end_of(&all["one"]), one, "{answer:?}");
+        for id in ["two", "three"] {
+            assert_eq!(end_of(&all[id]), rest, "{answer:?}: {id}");
+            let by = all[id].cancel.as_ref().map(|c| c.source);
+            let want = (rest == not_started).then_some(CancelSource::Console);
+            assert_eq!(by, want, "{answer:?}: {id}");
+        }
+        if answer == "a" {
+            assert_eq!(f.events(&all["two"].run), ["created", "approved", "ended"]);
+            assert_eq!(all["two"].started, None);
+        }
+    }
+}
+
+#[test]
+fn a_cancel_in_the_finally_phase_names_the_step_d152() {
+    let Some((_f, s)) = three("cancel-finally", true) else {
+        return;
+    };
+    let (human, asked) = presses("tidied one", || "a");
+    let (end, shown) = refresh(&s, &[], human);
+    assert_eq!(exit(end), Exit::Cancelled, "{shown}");
+    let all = records(s.store());
+    let prompt = asked.try_iter().collect::<String>();
+    let want = format!(
+        "{} is in its finally phase; cancel its finally step tidy (2) (y), the whole refresh (a), or nothing [N] ",
+        all["one"].run
+    );
+    assert_eq!(prompt.trim_start(), want);
+    let one = (RunState::Cancelled, Some("finally-cancelled"), 1);
+    assert_eq!(end_of(&all["one"]), one);
+    assert_eq!(
+        end_of(&all["three"]),
+        (RunState::Cancelled, Some(CANCELLED), 0)
+    );
+}
+
+#[test]
+fn a_request_cancels_the_run_that_runs_or_one_that_waits_and_no_other_d152() {
+    let Some((f, s)) = three("cancel-request", false) else {
+        return;
+    };
+    let store = f.store();
+    let mut human = Says::yes();
+    // Once `one` is in its step, as `ordo cancel` in other terminals: for it, and for `two`.
+    human.live = Box::new(move |text| {
+        if !text.contains("looked at one") {
+            return;
+        }
+        let lines = store.refreshes().ok().flatten().unwrap_or_default();
+        for r in lines[0].runs.iter().filter(|r| r.probe != "three") {
+            let request = ordo_store::cancel::Request {
+                schema: ordo_store::cancel::SCHEMA,
+                id: r.run.clone(),
+                at: crate::runs::now(),
+                by: "someone".into(),
+                pid: 1,
+                tty: None,
+                step: None,
+            };
+            store
+                .request_cancel(&request)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    });
+    let (end, shown) = refresh(&s, &[], human);
+    assert_eq!(exit(end), Exit::Failed, "{shown}");
+    let all = records(s.store());
+    let cancelled = |steps| (RunState::Cancelled, Some("cancelled"), steps);
+    assert_eq!(end_of(&all["one"]), cancelled(1));
+    assert_eq!(end_of(&all["two"]), cancelled(0));
+    assert_eq!(end_of(&all["three"]), (RunState::Succeeded, None, 1));
+    for id in ["one", "two"] {
+        let by = all[id].cancel.as_ref().map(|c| c.source);
+        assert_eq!(by, Some(CancelSource::Request), "{id}");
+    }
+}
+
+#[test]
+fn the_run_of_a_command_that_was_cancelled_before_its_turn_did_not_start_d154() {
+    let Some((_f, s, _)) = commanded("command-cancelled") else {
+        return;
+    };
+    let (human, _asked) = presses("looked at first", || "a");
+    let (end, shown) = refresh(&s, &[], human);
+    assert_eq!(exit(end), Exit::Cancelled, "{shown}");
+    let [a, b] = on_the_page(s.store(), &s.project());
+    let run = a.newest.as_ref().and_then(|n| n.run.clone());
+    let (command, own) = checked(s.store(), &run.unwrap_or_default());
+    assert_eq!((command.len(), own.len()), (1, 0));
+    for r in [&a, &b] {
+        let not_started = vec![Stale::NotStarted];
+        let want = (ProbeState::NotRun, Some(CANCELLED), false, not_started);
+        assert_eq!(read(r), want);
+    }
 }

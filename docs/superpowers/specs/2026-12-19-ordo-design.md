@@ -2110,7 +2110,8 @@ Any single run can be opened in full before the hash is typed. There is no mark 
 - `y` cancels the run as section 11.5 says; the next one starts.
 - `a` cancels it in the same way, and every run that did not start ends `cancelled`, reason `refresh-cancelled`, with
   its own record.
-- `ordo cancel <run>` from another terminal does `y`, also for a run that has not started. There is no request for the
+- `ordo cancel <run>` from another terminal does `y`, also for a run that has not started: that one ends `cancelled`,
+  reason `cancelled`, without a step, when its turn comes. There is no request for the
   whole refresh.
 
 ### 16.7 Which result counts (D154)

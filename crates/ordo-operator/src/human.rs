@@ -87,6 +87,8 @@ pub enum Kind {
     StepHash,
     /// Yes or no.
     YesNo,
+    /// What to cancel of a refresh: this run, all of it, or nothing (D152).
+    Cancel,
     /// A finally offer, yes or no: a cancel request never answers it (D107).
     Finally,
     /// A note; empty means no.
@@ -226,6 +228,15 @@ pub trait Human: Sink {
         let _ = run;
     }
 
+    /// In a refresh: what to ask when `run` is to be cancelled, which offers the whole refresh too.
+    fn cancel_in_refresh(&self, run: &str) -> Option<String> {
+        let _ = run;
+        None
+    }
+
+    /// Notes that the human cancelled the whole refresh: no other run of it starts (D152).
+    fn cancel_refresh(&mut self) {}
+
     /// How `run` was cancelled, if it was.
     fn cancel_of(&self, run: &str) -> Option<Cancelled> {
         let _ = run;
@@ -298,10 +309,23 @@ pub fn ask_yes(human: &mut dyn Human, prompt: &str) -> bool {
     yes(human, &Subject::none(), prompt)
 }
 
-/// After Ctrl-C: whether to cancel `run`. A request that arrives meanwhile is a yes.
+/// After Ctrl-C: whether to cancel `run`. A request that arrives meanwhile is a yes. In a refresh the
+/// question is another one, and `a` cancels the runs that did not start too (D152).
 pub(crate) fn confirm_cancel(human: &mut dyn Human, run: &str, prompt: &str) -> bool {
-    match ask(human, Kind::YesNo, &Subject::run(run), prompt) {
+    let whole = human.cancel_in_refresh(run);
+    let (kind, prompt) = match &whole {
+        // On a line of its own when a step's output may be on this one.
+        Some(q) if prompt.starts_with("\r\n") => (Kind::Cancel, format!("\r\n{q}")),
+        Some(q) => (Kind::Cancel, q.clone()),
+        None => (Kind::YesNo, prompt.to_owned()),
+    };
+    match ask(human, kind, &Subject::run(run), &prompt) {
         Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes") => {
+            human.cancelled(run);
+            true
+        }
+        Line::Text(t) if whole.is_some() && t.trim() == "a" => {
+            human.cancel_refresh();
             human.cancelled(run);
             true
         }

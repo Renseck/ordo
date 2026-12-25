@@ -298,6 +298,7 @@ fn asks(flow: &FlowView, asked: &Asked, runs: &RunList) -> Item {
         (Kind::YesNo, _, Phase::Choices) => "choices command",
         (Kind::YesNo, FlowKind::Release(_), _) => "release",
         (Kind::YesNo, ..) => "yes or no",
+        (Kind::Cancel, ..) => "cancel",
     };
     let name = name(flow);
     let mut detail = Lines::default();
