@@ -39,7 +39,7 @@ use crate::session::Session;
 use crate::trees::{print_trees, tree_kind};
 
 /// Line mode's start: every step of [`Session`] in one go, then the offers, one after another.
-fn session<H: Human>(
+pub(crate) fn session<H: Human>(
     flag: Option<&std::path::Path>,
     out: &mut dyn Sink,
     human: impl FnOnce() -> H,

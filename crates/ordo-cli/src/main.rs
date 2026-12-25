@@ -206,6 +206,13 @@ enum Command {
         #[arg(long = "input")]
         inputs: Vec<String>,
     },
+    /// Refresh the probes: shows every run in one document, and runs them one after another once the
+    /// human types its hash.
+    #[command(after_help = "Agent: interactive")]
+    Refresh {
+        /// The probes; without one, all of them.
+        probes: Vec<String>,
+    },
     /// Release a run's full record to the agent.
     #[command(after_help = "Agent: interactive")]
     Release {
@@ -282,6 +289,7 @@ fn main() -> ExitCode {
         Command::Help { topic } => help(topic.as_deref()),
         Command::Approve { id } => line::approve(project, id.as_deref()),
         Command::Start { pipeline, inputs } => line::start(project, &pipeline, &inputs),
+        Command::Refresh { probes } => line::refresh(project, &probes),
         Command::Release { run } => line::release(project, &run),
         Command::Cancel { id, timeout } => line::cancel(project, &id, timeout.as_deref()),
         Command::Prune => line::prune(project),

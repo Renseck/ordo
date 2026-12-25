@@ -1638,6 +1638,9 @@ main phase ended), written when the run arrives at a finally step, before that s
   the journal has them. `approved` repeats both beside `refresh: { id, sha256 }` (D146). The `created` of a run that is
   made to record a command has no `value` and no `choices_run`: nothing is known yet.
 
+- `not-waited` has the fields of `blocked`. A run of a refresh writes it instead, when a busy lock, the lock order or a
+  blackout window ends its main phase (section 16.5): it never was `blocked`.
+
 - A last line without its newline is one that a crash or a full disk cut short. Readers skip it; the next append cuts it
   off first (D138).
 
@@ -2014,7 +2017,9 @@ In order:
 4. Every probe and value is prepared as a run, with a run id and an approval document of its own.
 5. The human sees the refresh document (section 16.4) and types the first 8 hex digits of its sha256 (D146), or
    declines.
-6. One line is appended to `refreshes.jsonl`. When that fails, nothing starts (exit 13).
+6. One line is appended to `refreshes.jsonl`. When that fails, nothing starts (exit 13); the run of a choices command
+   ends `rejected`, `internal-error`. A declined refresh, and one where nothing could be prepared, get their line here
+   too, and exit 13 without it.
 7. Every run is created: its `created` and `approved` events, `approval.json` and `refresh.json`. Only then does the
    first one start.
 8. The runs go one after another (section 16.5).
@@ -2090,7 +2095,9 @@ Any single run can be opened in full before the hash is typed. There is no mark 
 - Finally steps wait for their locks and for a blackout window as they do in every run, because a clean-up is not
   skipped. The human can override or cancel there.
 - Before a run starts, its document in memory is hashed and compared with its entry in the refresh document in memory. A
-  difference ends the run `interrupted`, reason `internal-error`.
+  difference ends the run `interrupted`, reason `internal-error`, and the next one starts.
+- An error inside ordo during a run ends that run alone in a client that lives on: it is repaired as D128 says, and the
+  next one starts. In line mode the client ends with it, and the next start recovers the rest.
 - The tree re-checks (D30) and the check for a blackout (D88) stay per run and per step.
 - A run that fails, times out or is cancelled does not stop the next one (D152). Neither does a recovery offer that
   appears meanwhile (D128): the runs were approved before it, and only a new refresh is refused (D157). A lock that an

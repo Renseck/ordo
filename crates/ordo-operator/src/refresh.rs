@@ -1,6 +1,9 @@
 //! A refresh of the probes (spec section 16): one human action over a selection of them. Its runs
 //! are prepared first; the human reads the view of all of them and types one hash (D146).
 
+pub(crate) mod flow;
+#[cfg(test)]
+mod flow_tests;
 mod fold;
 pub mod prepare;
 #[cfg(test)]
@@ -18,6 +21,7 @@ use crate::ctx::Project;
 use crate::human::Sink;
 use crate::out::say;
 use crate::pipeline::{self, PPrepared};
+pub use crate::refresh::flow::refresh;
 use crate::refresh::fold::{Numbered, fold};
 use crate::runs::now;
 

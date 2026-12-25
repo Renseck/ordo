@@ -102,6 +102,9 @@ pub struct Run {
     terminal: bool,
     spawned: bool,
     result: Option<(RunState, &'static str)>,
+    /// Whether the main phase waits for a busy lock, a refused order or a blackout window; else
+    /// it fails (D151). The finally steps always wait.
+    main_waits: bool,
 }
 
 impl Run {
@@ -125,7 +128,15 @@ impl Run {
             terminal: false,
             spawned: false,
             result: None,
+            main_waits: true,
         }
+    }
+
+    /// A run of a refresh (D151): one that is held up fails, so the next one starts.
+    pub fn refreshed(plan: Plan) -> Run {
+        let mut run = Run::new(plan);
+        run.main_waits = false;
+        run
     }
 
     /// A recovery run (spec 11.6, D47): only finally steps, run because the interrupted run
@@ -140,6 +151,11 @@ impl Run {
     /// The run's state.
     pub fn state(&self) -> RunState {
         self.state
+    }
+
+    /// Whether the run waits for what holds it up where it is now.
+    pub fn waits(&self) -> bool {
+        self.main_waits || self.sub != Sub::RunLocks && self.in_finally()
     }
 
     /// The global index of the step in progress (main steps first, then finally steps).
@@ -464,19 +480,40 @@ impl Run {
         self.check_blackout()
     }
 
-    /// The locks could not be tried: the run fails before its pipeline locks, the main phase
+    /// The run goes on without the locks: it fails before its pipeline locks, the main phase
     /// fails at a main step's, and a finally step fails at its own; the later ones go on.
-    fn locks_failed(&mut self) -> Vec<Action> {
-        const REASON: &str = "lock-failed";
+    fn without_locks(&mut self, reason: &'static str) -> Vec<Action> {
         if self.sub == Sub::RunLocks {
-            self.result = Some((RunState::Failed, REASON));
+            self.result = Some((RunState::Failed, reason));
             return self.finish();
         }
         if !self.in_finally() {
-            return self.stop_main(RunState::Failed, REASON);
+            return self.stop_main(RunState::Failed, reason);
         }
-        self.set(StepOutcome::Failed, Some(REASON));
+        self.set(StepOutcome::Failed, Some(reason));
         self.begin(self.current + 1)
+    }
+
+    /// The locks are not to be had now: the run waits for them, or goes on without (D151).
+    fn held_up(&mut self, holder: &str, reason: &'static str) -> Vec<Action> {
+        if !self.waits() {
+            return self.without_locks(reason);
+        }
+        self.state = RunState::Blocked;
+        vec![Action::WaitForLocks {
+            holder: holder.to_owned(),
+        }]
+    }
+
+    fn blackout(&mut self, until: &str) -> Vec<Action> {
+        if !self.waits() {
+            let stop = self.stop_main(RunState::Failed, "blackout");
+            return self.give_back(stop);
+        }
+        self.state = RunState::Blocked;
+        self.give_back(vec![Action::WaitForBlackout {
+            until: until.to_owned(),
+        }])
     }
 
     /// Takes one input; returns the actions to perform in order.
@@ -492,16 +529,16 @@ impl Run {
             (S::AwaitingStart | S::Blocked | S::Running, Input::LocksBusy { holder })
                 if locking =>
             {
-                self.state = S::Blocked;
-                vec![Action::WaitForLocks {
-                    holder: holder.clone(),
-                }]
+                self.held_up(holder, "lock-busy")
+            }
+            (S::AwaitingStart | S::Blocked | S::Running, Input::LockOrder { runs }) if locking => {
+                self.held_up(runs, "lock-order")
             }
             (S::AwaitingStart | S::Blocked | S::Running, Input::LocksAcquired) if locking => {
                 self.locks_acquired()
             }
             (S::AwaitingStart | S::Blocked | S::Running, Input::LocksFailed) if locking => {
-                self.locks_failed()
+                self.without_locks("lock-failed")
             }
             (S::Running | S::Blocked, Input::BlackoutClear) if self.sub == Sub::Blackout => {
                 self.state = S::Running;
@@ -513,10 +550,7 @@ impl Run {
                 }]
             }
             (S::Running, Input::BlackoutBlocked { until }) if self.sub == Sub::Blackout => {
-                self.state = S::Blocked;
-                self.give_back(vec![Action::WaitForBlackout {
-                    until: until.clone(),
-                }])
+                self.blackout(until)
             }
             (S::WaitingHuman, Input::TerminalGranted) if self.sub == Sub::Terminal => {
                 self.state = S::Running;
@@ -1176,6 +1210,65 @@ pub(crate) mod tests {
         assert_eq!(r.reason(2), Some("lock-failed"));
         assert_eq!(r.outcome(3), Some(StepOutcome::Passed));
         assert!(!a.contains(&Action::ReleaseStepLocks), "{a:?}");
+    }
+
+    #[test]
+    fn a_run_of_a_refresh_waits_for_nothing_before_its_finally_steps_d151() {
+        let busy = || Input::LocksBusy { holder: "l".into() };
+        let order = || Input::LockOrder { runs: "r".into() };
+        let blackout = || Input::BlackoutBlocked { until: "x".into() };
+        let failed = |reason| Action::End {
+            state: S::Failed,
+            reason: Some(reason),
+        };
+        let run = || Run::refreshed(plan(&[LOCKED], &[(true, true)]));
+        for (input, reason) in [(busy(), "lock-busy"), (order(), "lock-order")] {
+            let mut r = run();
+            let a = feed(&mut r, vec![Input::Approved, input]);
+            assert_eq!(a, [Action::AcquireLocks, failed(reason)]);
+            assert_eq!(
+                r.outcome(1),
+                None,
+                "no finally step without the run's locks"
+            );
+        }
+        let mut r = run();
+        let a = feed(&mut r, vec![Input::Approved, Input::LocksAcquired, busy()]);
+        assert_eq!(a[2..], [Action::ReleaseLocks, failed("lock-busy")]);
+        // The step's locks are given back too.
+        let mut r = run();
+        for i in [Input::Approved, Input::LocksAcquired, Input::LocksAcquired] {
+            r.input(i).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let a = r.input(blackout()).unwrap_or_default();
+        let last = [
+            Action::ReleaseStepLocks,
+            Action::ReleaseLocks,
+            failed("blackout"),
+        ];
+        assert_eq!(a, last);
+
+        // Its finally step waits for both.
+        let mut r = run();
+        let ran = vec![
+            Input::Approved,
+            Input::LocksAcquired,
+            Input::LocksAcquired,
+            checked(),
+            exited(true, &[]),
+        ];
+        feed(&mut r, ran);
+        let a = r.input(busy()).unwrap_or_default();
+        assert!(matches!(a[..], [Action::WaitForLocks { .. }]), "{a:?}");
+        r.input(Input::LocksAcquired)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let a = r.input(blackout()).unwrap_or_default();
+        assert!(matches!(a[..], [Action::WaitForBlackout { .. }]), "{a:?}");
+        // Every other run waits for a refused order as for a busy lock.
+        let mut r = Run::new(plan(&[RUN], &[]));
+        r.input(Input::Approved).unwrap_or_else(|e| panic!("{e}"));
+        let a = r.input(order()).unwrap_or_default();
+        assert!(matches!(a[..], [Action::WaitForLocks { .. }]), "{a:?}");
     }
 
     #[test]
