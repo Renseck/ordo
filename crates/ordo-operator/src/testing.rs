@@ -325,3 +325,67 @@ impl Human for Agrees {
         None
     }
 }
+
+/// Answers with what a closure says.
+pub struct Says {
+    /// The text it was shown.
+    pub shown: String,
+    /// The answer to a question.
+    pub answer: Box<dyn FnMut(&Question) -> Line + Send>,
+    /// What it wants while nothing is asked.
+    pub press: Box<dyn FnMut() -> Interrupt + Send>,
+    /// Gets the output of its steps.
+    pub live: Live,
+}
+
+impl Says {
+    /// Answers with `answer`, and wants nothing else.
+    pub fn new(answer: impl FnMut(&Question) -> Line + Send + 'static) -> Says {
+        Says {
+            shown: String::new(),
+            answer: Box::new(answer),
+            press: Box::new(|| Interrupt::No),
+            live: Box::new(|_| {}),
+        }
+    }
+
+    /// Agrees with everything.
+    pub fn yes() -> Says {
+        Says::new(agreed)
+    }
+}
+
+/// The hash of the document, or `y`.
+pub fn agreed(q: &Question) -> Line {
+    match &q.subject.sha256 {
+        Some(sha) => Line::Text(sha[..8].to_owned()),
+        None => Line::Text("y".into()),
+    }
+}
+
+impl Sink for Says {
+    fn out(&mut self, text: &str) {
+        self.shown.push_str(text);
+    }
+    fn err(&mut self, text: &str) {
+        self.shown.push_str(text);
+    }
+}
+
+impl Human for Says {
+    fn ask(&mut self, q: &Question, _: &mut dyn FnMut() -> bool) -> Answer {
+        q.answer((self.answer)(q))
+    }
+    fn interrupted(&mut self) -> Interrupt {
+        (self.press)()
+    }
+    fn live(&mut self, _: Stream, text: &str) {
+        (self.live)(text);
+    }
+    fn enter_passthrough(&mut self, _: &str) {}
+    fn leave_passthrough(&mut self, _: Option<i32>) {}
+    fn write_passthrough(&mut self, _: &[u8]) {}
+    fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}

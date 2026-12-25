@@ -203,13 +203,35 @@ pub struct PPrepared {
     pub pre: Option<crate::choices::PreRun>,
     /// What a run of a probe probes; `None` for a pipeline and for every recovery run.
     pub probe: Option<ProbeRef>,
-    /// For a probe whose values came from a command: the run that holds its record (D149).
-    pub choices_run: Option<String>,
+    /// For a probe whose values came from a command: where from (D149).
+    pub from: Option<FromCommand>,
     /// The refresh it belongs to, once its document is made (D146).
     pub refresh: Option<RefreshRef>,
 }
 
+/// The values of a probe that a command gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FromCommand {
+    /// The run that holds the command's record.
+    pub run: String,
+    /// The input.
+    pub input: String,
+    /// All of them.
+    pub values: Vec<String>,
+}
+
 impl PPrepared {
+    /// Notes where the probe's values came from, which is part of the document.
+    pub fn values_from(&mut self, from: FromCommand, project: &Project) {
+        self.from = Some(from);
+        self.doc_sha256 = sha256_hex(document(self, project).to_string().as_bytes());
+    }
+
+    /// The run that holds the record of the command that gave the probe its values.
+    pub fn choices_run(&self) -> Option<&String> {
+        self.from.as_ref().map(|f| &f.run)
+    }
+
     /// What the run is recorded as.
     pub fn kind(&self) -> RunKind {
         match self.probe {
@@ -641,7 +663,7 @@ pub fn prepare(
         recovery: None,
         pre,
         probe,
-        choices_run: None,
+        from: None,
         refresh: None,
     };
     p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
@@ -779,6 +801,10 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
             .map(|c| json!({ "input": c.input, "values": c.values }))
             .collect()
     });
+    // D149: every run of the probe has them, also one that does not hold the command's record.
+    let from = p.from.as_ref();
+    let from = from.map(|f| vec![json!({ "input": f.input, "values": f.values })]);
+    let choices = from.or(choices);
     let mut doc = json!({
         "kind": p.kind(),
         "recovery": recovery,
@@ -802,7 +828,7 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
     if let Some(probe) = &p.probe {
         merge(&mut doc, json!({ "probe": probe }));
     }
-    if let Some(run) = &p.choices_run {
+    if let Some(run) = p.choices_run() {
         merge(&mut doc, json!({ "choices_run": run }));
     }
     doc
@@ -853,6 +879,11 @@ pub fn show(p: &PPrepared, project: &Project, human: &mut dyn Sink) {
             ""
         };
         say!(human, "input {name} = {value:?}{fixed}");
+    }
+    if let Some(f) = &p.from {
+        let all: Vec<String> = f.values.iter().map(|v| field(v)).collect();
+        let (input, run, all) = (&f.input, &f.run, all.join(", "));
+        say!(human, "values of {input}, from its command in {run}: {all}");
     }
     for (name, e) in &p.executors {
         let program = e.program.as_ref().map_or_else(

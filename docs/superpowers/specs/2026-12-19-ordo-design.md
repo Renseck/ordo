@@ -1635,8 +1635,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 
 - P3 adds, for a run of a probe, `probe: { id, value, definition_sha256 }` and, when a command gave the values,
   `choices_run`, both in `created`: a run that was refused early can be traced, and the record that recovery writes from
-  the journal has them. `approved` repeats `probe` beside `refresh: { id, sha256 }` (D146). In the `created` of a run
-  that is made to record a command `value` is absent: it is not known yet.
+  the journal has them. `approved` repeats both beside `refresh: { id, sha256 }` (D146). The `created` of a run that is
+  made to record a command has no `value` and no `choices_run`: nothing is known yet.
 
 - A last line without its newline is one that a crash or a full disk cut short. Readers skip it; the next append cuts it
   off first (D138).
@@ -2026,14 +2026,17 @@ The order is that of the document: by probe id, then by value, both in byte orde
 A `for_each` over `choices.command` keeps the rules of section 7.5, with these differences:
 
 - One question per probe, in order of probe id, before the document. `n` leaves the probe out, as if the human had not
-  chosen it: its last result stays. Ctrl-C at the question declines the whole refresh.
+  chosen it: its last result stays. So does a cancel request for the command's run. Ctrl-C or the end of the input at the
+  question declines the whole refresh.
 - A command that was approved and failed, timed out, was cancelled or gave no values makes the probe "not prepared"
   (section 16.4). So does one that could not start: its executor's check or tree, a busy lock, a blackout window. No
   override is offered. The other probes go on.
 - The run that records the command is created when the command is offered (D36). When there are values it becomes the
-  run of the first value. Otherwise, and when the refresh is declined, it ends `rejected` and is no result.
+  run of the first value that can be prepared. Otherwise, and when the refresh is declined, it ends `rejected` and is no
+  result; its reason is the code of section 16.4, or `declined`.
 - Every run of the probe has the command's values in its own approval document, and `choices_run` in it names the run
-  that holds the command's record. The first value's run names itself.
+  that holds the command's record. That run names itself. The view shows the values and the run beside each approval.
+- A failed tree, HEAD, policy or executor check holds for every value, so it is told once, for the whole probe.
 
 ### 16.4 The refresh document and its view (D146)
 
@@ -2054,12 +2057,12 @@ Canonical JSON:
   |---|---|
   | `no-values` | the glob or the command gave no value |
   | `choices-failed`, `choices-timeout`, `choices-cancelled` | how the command ended |
-  | `choices-invalid` | a duplicate, a `-`, or a value that a redaction rule changes |
+  | `choices-invalid` | a duplicate, a `-`, or a value that a redaction rule changes, from a command or a glob |
   | `stream-left-open` | the command's output was not complete (D147) |
   | `lock-busy`, `blackout` | the command's executor lock |
   | `policy-definitions`, `policy-head`, `policy-dirty`, `policy-dirty-check-failed`, `policy-filter`, `policy-executor-check` | as for a run |
   | `invalid` | a lock name or a value that cannot be used |
-  | `prepare-failed` | anything else |
+  | `prepare-failed` | anything else, such as a tree that changed between the command's question and its start |
 
 - The details of a reason, such as the duplicate value, git's message or stderr, are shown to the operator only. They
   are redacted before they are shown, and they are in none of the refresh's files. What the command wrote is in its own

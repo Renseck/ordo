@@ -165,6 +165,14 @@ impl ProjectStore {
         free_id('r', &mut || random_hex(2), &mut free)
     }
 
+    /// An id for a new refresh, which no line of the history has.
+    pub fn new_refresh_id(&self) -> io::Result<String> {
+        let known = std::fs::read(self.refreshes_path()).unwrap_or_default();
+        let known = String::from_utf8_lossy(&known);
+        let mut free = |id: &str| Ok(!known.contains(id));
+        free_id('f', &mut || random_hex(2), &mut free)
+    }
+
     /// Writes a submission into the queue.
     pub fn enqueue(&self, id: &str, bytes: &[u8]) -> io::Result<()> {
         write_atomic(&self.tmp(), &self.queue_path(id, ""), bytes)
