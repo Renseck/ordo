@@ -1,7 +1,6 @@
 //! Tests of answering: the input form, choices commands, the approval hash, pastes.
 
 use ordo_operator::human::Phase;
-use ordo_operator::supervisor::FlowView;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::input::Input;
@@ -196,10 +195,16 @@ fn a_running_choices_command_can_be_cancelled_d124() {
     o.until("run choices command for target? [y/N] >");
     o.typed("y");
     o.key(KeyCode::Enter);
-    // The question is gone before the flow says what it is at.
-    let runs = |f: &FlowView| f.id == flow && f.phase == Phase::Choices;
+    // The question is gone before the flow has taken its answer, and the flow then withdraws what
+    // was asked about it meanwhile. The journal has the check that comes after that.
+    let run = |o: &Operated| o.s.flows().iter().find(|f| f.id == flow)?.run.clone();
+    let runs = |o: &Operated| {
+        let run = run(o)?;
+        let events = o.f.store().events(&run).ok()?;
+        Some(events.iter().any(|e| e.ev == "tree-checked"))
+    };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !o.s.questions().is_empty() || !o.s.flows().iter().any(runs) {
+    while runs(&o) != Some(true) {
         assert!(std::time::Instant::now() < end, "it never runs");
         std::thread::yield_now();
     }

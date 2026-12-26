@@ -2496,9 +2496,9 @@ D144, D145).
 P2's exit criteria hold after P2c.
 
 P3 is one phase with this spec's section 16 and three plans, task numbers continuous (`P3-T<n>`): P3-1 (repairs,
-P3-T1..P3-T3), P3-2 (the operator library and line mode, P3-T4..P3-T13) and P3-3 (the console, retention and the exit,
-P3-T14..P3-T18). In commit order; a command that is built before its place in the console
-stands in the palette without one, with D153 as the reason, until P3-T14 and P3-T15. The parity rule (17.1) is not met
+P3-T1..P3-T3), P3-2 (the operator library and line mode, P3-T4..P3-T16) and P3-3 (the console, retention and the exit,
+P3-T17..P3-T22). In commit order; a command that is built before its place in the console
+stands in the palette without one, with D153 as the reason, until P3-T20 and P3-T21. The parity rule (17.1) is not met
 for those two until then, and P3 does not end before it is:
 
 | Task | Contents | Proof |
@@ -2513,11 +2513,15 @@ for those two until then, and P3 does not end before it is:
 | P3-T11 | the runs of a refresh (16.5) and `ordo refresh` (13.1); the refusal of a probe names it (D52) | a busy pipeline, step and executor lock, a lock-order refusal and a blackout each end one run and the next starts; a line that cannot be written starts nothing; a changed document in memory ends its run; a kill halfway, then a new start; the checks and a refresh refuse each other, with a stop between the steps |
 | P3-T12 | the cancel of a refresh (16.6) | `y`, `a`, a request for a running and for a waiting run, the finally phase |
 | P3-T13 | `ordo status --probes` (16.8) | released, unreleased, stale for each reason, a vanished value; a kill halfway and then the page, before the next start; nothing of an unreleased run but what `show` gives |
-| P3-T14 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
-| P3-T15 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
-| P3-T16 | 1 Needs you: one line for the unreleased runs of probes | many probe runs do not push out another item |
-| P3-T17 | retention (D155) | a damaged and a missing history keep every run of a probe, and prune says why; the attempt that counts stays when a newer rejected run exists; `keep_min_runs` does not count probe runs |
-| P3-T18 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
+| P3-T14 | a console test sends its key for as long as it waits (D145) | a suspended console, longer than three keys last |
+| P3-T15 | a run without a tree check of its own starts with its step (16.7) | a tree check that came after the step, of a clean-up, is not the start of the run |
+| P3-T16 | an empty refresh history is told, not read as none (16.7) | an empty file next to refresh runs makes every result stale |
+| P3-T17 | a console test that waits in vain tells what stands still (D145); the numbers here | a suspended console, a suspended console host and a stopped reader differ in the text |
+| P3-T18 | retention (D155) | a damaged, a missing and an empty history keep every run of a probe, and prune says why; the attempt that counts stays when a newer rejected run exists; `keep_min_runs` does not count probe runs |
+| P3-T19 | 1 Needs you: one line for the unreleased runs of probes | many probe runs do not push out another item |
+| P3-T20 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
+| P3-T21 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
+| P3-T22 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
 
