@@ -2364,8 +2364,8 @@ Input (V37): the console acts on `KeyEventKind::Press` only (the release of the 
 event) and ignores `FocusGained` and `FocusLost`. A paste can arrive as one event or as single key presses, so no key
 rule may depend on telling them apart. Input that arrived before a question was shown never answers it: from the moment
 another question gets the keys, and from every answer on, input is dropped until the console looked for input for 100 ms
-and found none; time in which it did not look does not count (D141). A paste into the question that is shown works, up
-to its first line break.
+and found none; time in which it did not look does not count, and nothing is drawn between its looks (D141). A paste
+into the question that is shown works, up to its first line break.
 
 Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that
 flow asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question
@@ -2503,7 +2503,8 @@ P2's exit criteria hold after P2c.
 
 P3 is one phase with this spec's section 16 and three plans, task numbers continuous (`P3-T<n>`): P3-1 (repairs,
 P3-T1..P3-T3), P3-2 (the operator library and line mode, P3-T4..P3-T16) and P3-3 (the console, retention and the exit,
-P3-T17..P3-T22). In commit order; a command that is built before its place in the console
+P3-T17..P3-T25). In commit order, which is not the order of the numbers at one place: P3-T23, P3-T24 and P3-T25 came
+from two red CI runs and stand after P3-T20 and before P3-T21. A command that is built before its place in the console
 stands in the palette without one, with D153 as the reason, until P3-T20 and P3-T21. The parity rule (17.1) is not met
 for those two until then, and P3 does not end before it is:
 
@@ -2526,6 +2527,7 @@ for those two until then, and P3 does not end before it is:
 | P3-T18 | retention (D155) | a damaged, a missing and an empty history keep every run of a probe, and prune says why; the attempt that counts stays when a newer rejected run exists; `keep_min_runs` does not count probe runs |
 | P3-T19 | 1 Needs you: one line for the unreleased runs of probes | many probe runs do not push out another item |
 | P3-T20 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
+| P3-T23 | the quiet moment ends before the next drawing (D141) | a script of input with something to draw at every look: no drawing between the two empty looks, and the key after them counts |
 | P3-T21 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
 | P3-T22 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 
