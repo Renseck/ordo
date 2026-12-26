@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 
 use super::{Fixture, Pty};
 
-/// How often a key is sent at most.
-const SENDS: usize = 3;
-
 /// How long the effect of a key may take before it is sent again.
 const EFFECT: Duration = Duration::from_secs(3);
+
+/// How often a key is sent at most: until a wait of 30 s, as every other one has, is over. A
+/// console that stood still in a quiet moment drops all the keys that came meanwhile (D141).
+const SENDS: usize = 10;
 
 /// The console, past its start screen.
 pub fn console(f: &Fixture) -> Pty {
@@ -41,30 +42,48 @@ pub fn press(pty: &mut Pty, bytes: &[u8], shown: &str, as_before: impl Fn(&str) 
 }
 
 /// Sends `bytes` until the screen is as `done` wants it, which `what` names: again only while the
-/// screen is `as_before`, and [`SENDS`] times at most.
+/// screen is `as_before`. Returns how often.
 pub fn press_until(
     pty: &mut Pty,
     bytes: &[u8],
     what: &str,
     done: impl Fn(&str) -> bool,
     as_before: impl Fn(&str) -> bool,
-) {
+) -> usize {
+    let done = |pty: &Pty| done(&pty.screen().text());
+    let as_before = |pty: &Pty| as_before(&pty.screen().text());
+    send(pty, bytes, what, done, as_before)
+}
+
+/// Sends `bytes` every [`EFFECT`], [`SENDS`] times at most, until `done`. Once the screen is not
+/// `as_before` it only waits. It fails when all of that time is over.
+fn send(
+    pty: &mut Pty,
+    bytes: &[u8],
+    what: &str,
+    done: impl Fn(&Pty) -> bool,
+    as_before: impl Fn(&Pty) -> bool,
+) -> usize {
     pause();
-    for sent in 1..=SENDS {
-        pty.type_bytes(bytes);
+    let (mut sent, mut again) = (0, true);
+    for _ in 0..SENDS {
+        again = again && (sent == 0 || as_before(pty));
+        if again {
+            if sent > 0 {
+                repeats(what);
+            }
+            pty.type_bytes(bytes);
+            sent += 1;
+        }
         let until = Instant::now() + EFFECT;
         while Instant::now() < until {
-            if done(&pty.screen().text()) {
-                return;
+            if done(pty) {
+                return sent;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if sent == SENDS || !as_before(&pty.screen().text()) {
-            break;
-        }
-        repeats(what);
     }
-    pty.shows_that(what, done);
+    pty.never(what, &pty.screen().text())
 }
 
 /// Tells that a key is sent again. Past libtest, which shows nothing that a green test prints:
@@ -99,17 +118,20 @@ pub fn asks(pty: &Pty, prompt: &str) -> String {
 }
 
 /// Waits until keys count at the question that begins with `prompt`: a letter is typed until it is
-/// there, and erased. One letter, for every dropped key makes the console drop for longer.
+/// there, and erased. One letter, for every dropped key makes the console drop for longer. After a
+/// stall more than one can come, so each that was sent is erased: those come after all letters.
 pub fn counts(pty: &mut Pty, prompt: &str) {
     asks(pty, prompt);
-    press_until(
+    let sent = press_until(
         pty,
         b"x",
         &format!("a letter typed behind {prompt:?}"),
-        |screen| typed(screen, prompt).as_deref() == Some("x"),
+        |screen| {
+            typed(screen, prompt).is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b == b'x'))
+        },
         |screen| blank(screen, prompt),
     );
-    pty.type_bytes(b"\x7f");
+    pty.type_bytes(&vec![0x7f; sent]);
     asks(pty, prompt);
 }
 
@@ -209,13 +231,6 @@ pub fn quit(pty: &mut Pty) {
 
 /// The same with the key `bytes`.
 pub fn quit_by(pty: &mut Pty, bytes: &[u8]) {
-    pause();
-    for sent in 1..=SENDS {
-        pty.type_bytes(bytes);
-        if sent == SENDS || pty.ends_within(EFFECT) {
-            break;
-        }
-        repeats("the console closed");
-    }
+    send(pty, bytes, "the console closed", Pty::ended, |_| true);
     assert_eq!(pty.wait(), 0, "{}", pty.text());
 }
