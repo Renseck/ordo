@@ -4,8 +4,8 @@
 mod common;
 
 use common::console::{
-    APPROVE, answer, approve, asks, blank, console, counts, enter, go, hash, pause, press, quit,
-    quit_by,
+    APPROVE, Growth, answer, approve, asks, blank, console, counts, enter, go, hash, pause, press,
+    quit, quit_by,
 };
 use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
@@ -335,4 +335,33 @@ fn an_interrupted_read_is_no_end_and_an_error_is_told_with_its_code() {
     let text = read(Err(Error::from_raw_os_error(5)));
     assert!(text.contains("OS code Some(5)"), "{text}");
     assert!(text.contains("interrupted: 1"), "{text}");
+}
+
+#[test]
+fn typed_text_may_take_long_while_it_grows_d145() {
+    let from = std::time::Instant::now();
+    let at = |s: u64| from + std::time::Duration::from_secs(s);
+    let text = |t: &str| Some(t.to_owned());
+    let mut slow = Growth::new(from);
+    for (s, seen) in [
+        (1, "a"),
+        (29, "ab"),
+        (58, "abc"),
+        (87, "abcd"),
+        (116, "abcde"),
+    ] {
+        assert_eq!(slow.over(at(s), text(seen)), None, "{s} s");
+    }
+    let why = slow.over(at(121), text("abcdef"));
+    assert!(
+        why.is_some_and(|w| w.starts_with("120 s are over")),
+        "{why:?}"
+    );
+    let mut stopped = Growth::new(from);
+    assert_eq!(stopped.over(at(20), text("a")), None);
+    assert_eq!(stopped.over(at(50), text("a")), None);
+    let why = stopped.over(at(51), text("a"));
+    assert_eq!(why, Some("it did not change for 30 s"));
+    let mut never = Growth::new(from);
+    assert!(never.over(at(31), None).is_some());
 }

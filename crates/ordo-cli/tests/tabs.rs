@@ -31,13 +31,15 @@ fn line(pty: &mut Pty, asked: &str, text: &str) {
     pty.shows(&[asked]);
     pty.type_bytes(text.as_bytes());
     let from = text.char_indices().rev().nth(7).map_or(0, |(at, _)| at);
-    pty.shows_that(&format!("{text:?} typed"), |screen| {
+    let done = |screen: &str| {
         let mut rows = screen.lines().filter(|l| l.contains(asked));
         rows.any(|l| l.trim_end().ends_with(&text[from..])) || {
             let all: String = screen.lines().map(str::trim).collect();
             all.contains(&text[from..])
         }
-    });
+    };
+    let so_far = |screen: &str| screen.rfind(asked).map(|at| screen[at..].to_owned());
+    common::console::types(pty, &format!("{text:?} typed"), so_far, done);
     pty.type_bytes(b"\r");
 }
 
@@ -162,7 +164,10 @@ fn the_project_switch_is_refused_while_a_run_lives_and_gives_the_old_lock_back()
     let stop = f.root.join("stop").to_string_lossy().replace('\\', "/");
     submit(
         &f,
-        &block("loops", &format!("while [ ! -e '{stop}' ]; do :; done")),
+        &block(
+            "loops",
+            &format!("PATH=/usr/bin:/bin:$PATH; while [ ! -e '{stop}' ]; do sleep 0.2; done"),
+        ),
     );
     let o = f.run(
         &["--project", &dir, "submit", "block", "-"],

@@ -306,6 +306,8 @@ mod tests {
             };
             let f = Fix { root, git };
             f.run(&["init", "-q", "-b", "main"]);
+            f.run(&["config", "maintenance.auto", "false"]);
+            f.run(&["config", "gc.auto", "0"]);
             f.commit("a");
             f
         }

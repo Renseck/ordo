@@ -182,7 +182,7 @@ fn a_choices_command_is_shown_and_runs_after_its_own_yes_d36() {
 #[test]
 fn a_running_choices_command_can_be_cancelled_d124() {
     let Some(mut o) = Operated::with("cancel-command", |f| {
-        let script = "while :; do :; done";
+        let script = "PATH=/usr/bin:/bin:$PATH; while :; do sleep 0.2; done";
         f.put("pipelines/command.toml", &COMMAND.replace("SCRIPT", script));
         f.edit(
             "[policy.definitions]\n",

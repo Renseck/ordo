@@ -86,6 +86,60 @@ fn send(
     pty.never(what, &pty.screen().text())
 }
 
+/// How long typed text may stand still, and how long all of it may take. The console draws once per
+/// typed character, so a long text takes long on a slow machine and grows all that time.
+const STILL: Duration = Duration::from_secs(30);
+const ALL: Duration = Duration::from_secs(120);
+
+/// When a wait for typed text is over: [`STILL`] after its last change, or [`ALL`] after the start.
+pub struct Growth {
+    from: Instant,
+    changed: Instant,
+    text: Option<String>,
+}
+
+impl Growth {
+    pub fn new(now: Instant) -> Growth {
+        Growth {
+            from: now,
+            changed: now,
+            text: None,
+        }
+    }
+
+    /// Whether it is over at `now`, when `text` is on the screen; and why.
+    pub fn over(&mut self, now: Instant, text: Option<String>) -> Option<&'static str> {
+        if self.text != text {
+            self.text = text;
+            self.changed = now;
+        }
+        if now - self.from > ALL {
+            return Some("120 s are over; it still changed in the last 30 s");
+        }
+        (now - self.changed > STILL).then_some("it did not change for 30 s")
+    }
+}
+
+/// Waits until typed text is `done` on the screen; `so_far` is what is there of it.
+pub fn types(
+    pty: &Pty,
+    what: &str,
+    so_far: impl Fn(&str) -> Option<String>,
+    done: impl Fn(&str) -> bool,
+) {
+    let mut growth = Growth::new(Instant::now());
+    loop {
+        let screen = pty.screen().text();
+        if done(&screen) {
+            return;
+        }
+        if let Some(why) = growth.over(Instant::now(), so_far(&screen)) {
+            pty.never(&format!("{what} ({why})"), &screen);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Tells that a key is sent again. Past libtest, which shows nothing that a green test prints:
 /// `tools/dev.ps1` counts these lines.
 fn repeats(what: &str) {
@@ -142,8 +196,10 @@ pub fn answer(pty: &mut Pty, prompt: &str, text: &str) {
     pty.type_bytes(text.as_bytes());
     // A long text shows its end only.
     let from = text.char_indices().rev().nth(7).map_or(0, |(at, _)| at);
-    pty.shows_that(&format!("{text:?} typed behind {prompt:?}"), |screen| {
-        typed(screen, prompt).is_some_and(|t| t.ends_with(&text[from..]))
+    let what = format!("{text:?} typed behind {prompt:?}");
+    let so_far = |screen: &str| typed(screen, prompt);
+    types(pty, &what, so_far, |screen| {
+        so_far(screen).is_some_and(|t| t.ends_with(&text[from..]))
     });
     pty.type_bytes(b"\r");
 }

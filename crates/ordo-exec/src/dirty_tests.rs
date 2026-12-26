@@ -45,6 +45,8 @@ impl Repo {
         };
         let repo = Repo { root, git };
         repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["config", "maintenance.auto", "false"]);
+        repo.git(&["config", "gc.auto", "0"]);
         repo
     }
 

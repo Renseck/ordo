@@ -2304,10 +2304,11 @@ Rejected:
 Decision, from the retro of P2b (P2-T45):
 
 - `dev.ps1 stress` runs the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once, and counts the
-  failures per test. A program in which no test ran is a failure. When its time is up (15 minutes unless told otherwise)
-  it says "unfinished", exit 4, which is never green. `push-review` refuses a tree whose test programs changed since
-  origin/main and that has no green stress run. A test program is the test with the code it tests, so every change under
-  `crates/` or in `Cargo.toml` and `Cargo.lock` counts, and only a run of all of them does.
+  failures per test. A program in which no test ran is a failure. When its time is up (30 minutes unless told otherwise;
+  15 until P3-T25, in which not every full run ended) it says "unfinished", exit 4, which is never green. `push-review`
+  refuses a tree whose test programs changed since origin/main and that has no green stress run. A test program is the
+  test with the code it tests, so every change under `crates/` or in `Cargo.toml` and `Cargo.lock` counts, and only a run
+  of all of them does.
 - `dev.ps1 gate` has a time limit: 20 minutes in total unless told otherwise (`-Minutes`). When it is up, the process
   trees that this gate started are killed and nothing else, the steps that were running and the tests that libtest had
   reported as running long are named, the ledger gets the entry, and the exit is 4: unfinished, never green. A gate had
@@ -2331,6 +2332,16 @@ Decision, from the retro of P2b (P2-T45):
   waited 600 ms after a question, which a stalled machine outlasted: two gates in a row were red in nine tests, each on
   one lost key. Every repeat is a line `key repeated: <test>: <what>`; the gate, `repeat` and `stress` count them into
   the ledger. A repeat is no failure.
+- A wait for text that a test types counts its 30 s from the last change of that text, and ends after 120 s in all
+  (P3-T25). ordo draws once per typed character, so a path takes long on a slow machine: that was all that was wrong with
+  one red console of CI run 51971152543 and, as far as its screen shows, with run 51941062386.
+- Steps of the console's tests that wait for a file sleep between their looks (P3-T25). A loop without a pause takes a
+  core each, and a CI runner has two. Whether that made the runner slow is not proven: the same loops ran in 40 green
+  repeats there.
+- The repositories of tests have `maintenance.auto=false` and `gc.auto=0` (P3-T25). A commit starts `git maintenance run
+  --auto --quiet --detach` (seen with GIT_TRACE, git 2.52.0 on Windows), and `.git` can still change when the commit has
+  returned. (I): that this was the cause of `No such file or directory` in a copy of a repository on Ubuntu, CI run
+  51971152562, seen once.
 - A wait that fails tells what stands still (P3-T17): when each key was typed and what the terminal showed since; the
   bytes themselves; whether the thread that reads them lives, what it is in and what ended it; per thread of the console,
   its console host and that reader the state, the wait, the system call and the CPU time, twice, one second apart; whether

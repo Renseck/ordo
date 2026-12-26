@@ -43,7 +43,7 @@ script = "echo tidied"
 no_gates = "cleanup"
 "#;
 
-/// `first` loops until STOP exists and then writes STOP-seen; `tidy` always runs.
+/// `first` waits until STOP exists and then writes STOP-seen; `tidy` always runs.
 const LONG: &str = r#"schema = 1
 id = "long"
 kind = "pipeline"
@@ -54,7 +54,7 @@ id = "only"
   id = "first"
   type = "run"
   executor = "sh"
-  script = "echo at-work; while [ ! -e 'STOP' ]; do :; done; echo > 'STOP-seen'"
+  script = "echo at-work; PATH=/usr/bin:/bin:$PATH; while [ ! -e 'STOP' ]; do sleep 0.2; done; echo > 'STOP-seen'"
   no_gates = "demo"
   [[stages.steps]]
   id = "second"
@@ -71,10 +71,12 @@ script = "echo tidied"
 no_gates = "cleanup"
 "#;
 
-/// A block that holds `host:a` while it loops, until a file named after `title` exists.
+/// A block that holds `host:a` while it waits, until a file named after `title` exists.
 fn holder(f: &Fixture, title: &str) -> String {
     let stop = f.root.join(title).to_string_lossy().replace('\\', "/");
-    let script = format!("echo {title}-works; while [ ! -e '{stop}' ]; do :; done");
+    let script = format!(
+        "echo {title}-works; PATH=/usr/bin:/bin:$PATH; while [ ! -e '{stop}' ]; do sleep 0.2; done"
+    );
     let block = serde_json::json!({ "schema": 1, "kind": "block", "title": title,
         "executor": "sh", "script": script, "no_gates": "demo", "locks": ["host:a"] });
     submit(f, &block.to_string())
