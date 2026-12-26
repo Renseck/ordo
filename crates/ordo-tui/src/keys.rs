@@ -75,6 +75,7 @@ const SELECT: Hint = key("↑↓", "select");
 const SCROLL: Hint = key("↑↓", "scroll");
 const TO_VIEW: Hint = key("Tab", "keys to the view");
 const CANCEL: Hint = key("c Ctrl-C", "cancel");
+const REFRESH: Hint = key("r", "refresh");
 const NEXT_PANE: Hint = key("Tab", "next pane");
 const FILTER: Hint = key("/", "filter");
 const GO_RUN: Hint = key("g", "go to the run");
@@ -84,7 +85,7 @@ const STREAM: Hint = key("o", "out, err, merged");
 const RAW: Hint = key("R", "text or raw");
 
 /// Every pane with its keys.
-pub const PANES: [Pane; 29] = [
+pub const PANES: [Pane; 33] = [
     pane(
         Area::Tab(Tab::NeedsYou),
         "",
@@ -266,7 +267,61 @@ pub const PANES: [Pane; 29] = [
     pane(
         Area::Tab(Tab::Status),
         "probes",
-        &[SELECT, key("Enter", "record"), JSON, NEXT_PANE, FILTER],
+        &[
+            SELECT,
+            key("Enter", "record"),
+            REFRESH,
+            JSON,
+            NEXT_PANE,
+            FILTER,
+        ],
+    ),
+    pane(
+        Area::Tab(Tab::Status),
+        "choice of probes",
+        &[
+            SELECT,
+            key("Space", "mark"),
+            key("a", "all or none"),
+            key("Enter", "prepare the refresh"),
+            key("Esc", "leave"),
+            FILTER,
+        ],
+    ),
+    typing(
+        Area::Tab(Tab::Status),
+        "command of a refresh",
+        &[
+            key("Enter", "answer"),
+            key("Esc", "leave this probe out"),
+            key("Ctrl-C", "decline the refresh"),
+            SCROLL,
+            TO_VIEW,
+        ],
+    ),
+    typing(
+        Area::Tab(Tab::Status),
+        "refresh document",
+        &[
+            key("↑↓ PgUp PgDn Home End", "read"),
+            key("Enter", "answer"),
+            key("Esc q", "back from a run in full; leave (asks)"),
+            key("Ctrl-C", "leave (asks)"),
+            TO_VIEW,
+        ],
+    ),
+    pane(
+        Area::Tab(Tab::Status),
+        "running refresh",
+        &[
+            SELECT,
+            key("PgUp PgDn Home End", "scroll"),
+            key("Enter", "record"),
+            CANCEL,
+            key("m", "messages or output"),
+            key("Tab", "answer its question"),
+            key("Esc", "close; it goes on"),
+        ],
     ),
     pane(
         Area::Tab(Tab::Status),
@@ -275,11 +330,16 @@ pub const PANES: [Pane; 29] = [
             SELECT,
             key("d", "dismiss with a note"),
             key("g", "go to the opening run"),
+            REFRESH,
             NEXT_PANE,
             FILTER,
         ],
     ),
-    pane(Area::Tab(Tab::Status), "detail", &[SCROLL, NEXT_PANE]),
+    pane(
+        Area::Tab(Tab::Status),
+        "detail",
+        &[SCROLL, REFRESH, NEXT_PANE],
+    ),
     pane(
         Area::Tab(Tab::Project),
         "",

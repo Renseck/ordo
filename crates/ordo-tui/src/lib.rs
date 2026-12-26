@@ -6,6 +6,7 @@
 
 pub mod area;
 mod board;
+mod choice;
 pub mod console;
 pub mod frame;
 mod health;
@@ -24,6 +25,7 @@ mod queue;
 pub mod quiet;
 pub mod read;
 pub mod record;
+mod refreshing;
 mod runs;
 pub mod screen;
 mod settings;

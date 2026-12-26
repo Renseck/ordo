@@ -65,8 +65,8 @@ Every place below is built since P2-T43 (D126).
 | `ordo approve <sub-id>` | interactive | 2 Queue · Enter; approval view | the same for one entry |
 | `ordo start <pipeline>` | interactive | 4 Pipelines · Enter | the input form, choices commands, then the approval view |
 | `ordo start --input <k=v>` | interactive | 4 Pipelines · input form | values typed in the form |
-| `ordo refresh` | interactive | none (D153) | its place in the console comes with P3-3: 5 Status |
-| `ordo refresh <probe>` | interactive | none (D153) | the same |
+| `ordo refresh` | interactive | 5 Status · probes · r | the choice of probes, all chosen at first (`Space` marks one, `a` all or none); the commands' questions; the document; the hash; then a line per run with its output below it |
+| `ordo refresh <probe>` | interactive | 5 Status · probes · r | the same with only that probe chosen; the palette's `:refresh <probe>` opens the choice so |
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, why no run of a probe is offered (D155), `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Status · obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
@@ -138,6 +138,8 @@ Every place below is built since P2-T43 (D126).
 | run states (`queued`, `awaiting_start`, `blocked`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled`, `interrupted`, `rejected`, `withdrawn`) | 3 Runs, each with its glyph and word (spec 17.2) |
 | step outcomes (`passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted`, `unknown_on_target`) | record view · Steps and gates; 3 Runs · step list |
 | run, step and gate reasons, warning codes | 3 Runs and record view, verbatim with their codes wherever the outcome is shown (`docs/cli.md` lists the codes) |
+| run reasons of a refresh `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` (D151, D152) | 3 Runs; 5 Status · detail and refresh: the word, and the holder, the runs or the end of the window |
+| a run of a refresh that has not had its turn | 3 Runs, `waits for its turn`; 5 Status · refresh, `○ waiting` |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
 | a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
 | records that were not released | 1 Needs you · r (those of probes are one line with their number; Enter lists them) |
@@ -249,6 +251,9 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | dismissal note | 5 Status · obligations |
 | prune y/N | 7 Health |
 | leaving a take (D105) | approval view |
+| refresh: a command's y/N, leaving its probe out on anything but `y` | 5 Status · refresh |
+| refresh: the hash, `v <number>` for a run in full, `n`; leaving it (D105) | 5 Status · refresh |
+| refresh: cancel this run (`y`), all of it (`a`) or nothing; before its first run, all of it y/N (D152) | 5 Status · refresh; 3 Runs |
 | check re-run y/N (D111) | 6 Project |
 | leftover retry y/N (D112) | 7 Health |
 | saving view defaults y/N (D108) | 9 Settings |
@@ -261,19 +266,4 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
 | the `routed` executor column | D132: due in P4 (spec 14.4) |
-| `ordo refresh` | D153: its place in the console comes with P3-3 |
-| `ordo refresh <probe>` | D153: its place in the console comes with P3-3 |
 | `ordo claude ...` | D132: due in P4 |
-
-## Planned for P3
-
-Spec section 16. A row moves to its table above in the commit that builds it, for the tests compare those tables with the
-code.
-
-| Item | Console place | What the console shows or does |
-|---|---|---|
-| `ordo refresh`, `ordo refresh <probe>` (interactive) | 5 Status · r | the choice of probes, the commands' questions, the document, the hash; one line per run |
-| run reasons `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` | 5 Status; 3 Runs | the word, and the holder or the end of the window |
-| prompt: a command's y/N in a refresh | 5 Status · refresh | leaves the probe out on anything but `y` |
-| prompt: the hash of a refresh, `v <number>`, `n` | 5 Status · refresh | the folded view; any run in full |
-| prompt: cancel `y`, `a` or nothing | 5 Status · refresh; 3 Runs | this run, or the whole refresh |

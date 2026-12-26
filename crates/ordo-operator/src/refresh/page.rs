@@ -46,6 +46,8 @@ pub struct Pages {
     pub agent: ProbesPage,
     /// With the values that were not released, for the human in the console.
     pub human: ProbesPage,
+    /// How each probe that is defined gets its values: what the choice of a refresh tells.
+    pub values: BTreeMap<String, Values>,
     /// The runs that do not match what was released (D54).
     pub mismatched: BTreeSet<String>,
     hashed: Hashed,
@@ -101,9 +103,11 @@ fn pages(
         lock_error: None,
         warnings: read.warnings.clone(),
     };
+    let values = defined.iter().map(|d| (d.id.clone(), d.values.clone()));
     Pages {
         agent: of(agent),
         human: of(human),
+        values: values.collect(),
         mismatched: read.mismatched,
         hashed: read.hashed,
     }

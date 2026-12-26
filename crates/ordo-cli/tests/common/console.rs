@@ -206,10 +206,14 @@ pub fn answer(pty: &mut Pty, prompt: &str, text: &str) {
 
 /// The first 8 digits of the hash in the view on the screen.
 pub fn hash(pty: &mut Pty) -> String {
-    asks(pty, APPROVE);
+    hash_at(pty, APPROVE, "document sha256: ")
+}
+
+/// The same for the question that begins with `prompt`; the hash is behind `label`.
+pub fn hash_at(pty: &mut Pty, prompt: &str, label: &str) -> String {
+    asks(pty, prompt);
     // The end of the document has its hash.
-    let label = "document sha256: ";
-    press(pty, b"\x1b[F", label, |text| blank(text, APPROVE));
+    press(pty, b"\x1b[F", label, |text| blank(text, prompt));
     let text = pty.shows(&[label]);
     let at = text.find(label).unwrap_or_default() + label.len();
     text[at..].chars().take(8).collect()

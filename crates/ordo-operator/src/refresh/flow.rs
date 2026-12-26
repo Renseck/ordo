@@ -76,6 +76,7 @@ pub(crate) fn run<H: Human>(
         prepare::drop_runs(&project, store, &refresh.runs, INTERNAL_ERROR)?;
         return Err(fail);
     }
+    human.refreshes(&refresh.document);
     let created = create(&project, store, &refresh)?;
     run_all(s, store, &project, &refresh, created, human)
 }
@@ -122,9 +123,9 @@ fn approved(refresh: &Refresh, project: &Project, human: &mut dyn Human) -> bool
         let run = n.and_then(|n| refresh.runs.get(n.checked_sub(1)?));
         match run {
             Some(p) => {
-                human.view(true);
-                human.out(&approval_text(p, project));
-                human.view(false);
+                let (n, of) = (n.unwrap_or_default(), refresh.runs.len());
+                let title = format!("run {n} of {of} in full: {}", p.run_id);
+                human.in_full(&title, &approval_text(p, project));
             }
             None => say!(human, "there is no run with that number"),
         }
@@ -160,6 +161,7 @@ pub(super) fn run_all<H: Human>(
     let entries = refresh.document.runs.iter();
     for ((p, entry), created) in refresh.runs.iter().zip(entries).zip(created) {
         let (run, what) = (&entry.run, named(&entry.probe, entry.value.as_deref()));
+        human.at_run(Some(run));
         say!(human, "=== {what} ({} of {of}): {run}", ends.len() + 1);
         let end = |human: &mut Attended<H>| {
             // `ordo cancel` names a run that waits for its turn too.
@@ -178,6 +180,7 @@ pub(super) fn run_all<H: Human>(
         };
         ends.push(s.contained(human, run, end)?);
     }
+    human.at_run(None);
     Ok(exit(
         &ends,
         human.refresh_cancelled(),

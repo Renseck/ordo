@@ -170,6 +170,16 @@ fn what_holds_up_one_run_ends_it_and_the_next_one_starts_d151() {
     assert!(shown.contains("could deadlock with r-other"), "{shown}");
     assert_eq!(told("e-night")["resource"], "host:night");
     assert!(shown.contains("blackout on host:night (window host:night) until "));
+    // The lists of the console have it behind the reason.
+    let list = crate::facts::run_list(s.store(), &crate::facts::RunList::default());
+    let why = |id: &str| {
+        let run = list.runs.iter().find(|r| r.run == all[id].run);
+        run.and_then(|r| r.why()).unwrap_or_default()
+    };
+    assert!(why("b-step").starts_with("lock-busy: lock host:step (holder: "));
+    assert_eq!(why("d-order"), "lock-order: r-other");
+    let night = "blackout on host:night (window host:night) until ";
+    assert!(why("e-night").starts_with(night), "{}", why("e-night"));
     // One after another: the next one is created before, and starts after, the end of this one.
     let all: Vec<_> = all.values().collect();
     for pair in all.windows(2) {

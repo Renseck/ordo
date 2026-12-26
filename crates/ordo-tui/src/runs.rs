@@ -37,6 +37,8 @@ enum Focus {
 struct Flow {
     id: u64,
     live: bool,
+    /// It waits for its turn in a refresh.
+    waits: bool,
     phase: Phase,
 }
 
@@ -155,15 +157,23 @@ impl RunsTab {
     ) {
         self.clock = clock.clone();
         self.seen = Arc::clone(seen);
-        let flow = |f: &FlowView| {
+        let ended = |run: &str| seen.runs.runs.iter().any(|r| r.run == run && r.ended);
+        let flow = |f: &FlowView, run: &String| {
+            let (live, turn) = (f.ended.is_none(), f.run.as_ref() == Some(run));
             let flow = Flow {
                 id: f.id,
-                live: f.ended.is_none(),
+                live: live && turn,
+                waits: live && !turn && !ended(run),
                 phase: f.phase.clone(),
             };
-            Some((f.run.clone()?, flow))
+            (run.clone(), flow)
         };
-        self.flows = flows.iter().filter_map(flow).collect();
+        let of = |f: &FlowView| {
+            let other = f.runs.iter().filter(|r| Some(*r) != f.run.as_ref());
+            let all = f.run.iter().chain(other);
+            all.map(|run| flow(f, run)).collect::<Vec<_>>()
+        };
+        self.flows = flows.iter().flat_map(of).collect();
         let rows = self.rows();
         self.board.list.set(rows);
         self.show_sees(theme);
@@ -207,9 +217,13 @@ impl RunsTab {
             Phase::Repair => Some("is repaired".to_owned()),
             _ => None,
         });
+        let waits = self.flow(&r.run).filter(|f| f.waits);
+        let step = step.or_else(|| waits.map(|_| "waits for its turn".to_owned()));
         let blocked = r.blocked.as_ref().map(|b| self.clock.text(b));
         let at = blocked.or_else(|| r.next.clone()).or(step);
-        let at = at.or_else(|| r.reason.clone()).unwrap_or_default();
+        let at = at
+            .or_else(|| r.why().map(|w| self.clock.text(&w)))
+            .unwrap_or_default();
         let exit = r.exit.map(|e| e.code().to_string()).unwrap_or_default();
         let sees = match (r.release_mismatch, r.withheld, r.released) {
             (true, ..) => "MISMATCH",
@@ -319,6 +333,9 @@ impl RunsTab {
         let run = self.selected()?;
         Some(match self.flow(&run) {
             Some(f) if f.live => Ok(f),
+            Some(f) if f.waits => Err(format!(
+                "{run} waits for its turn in a refresh; m shows the refresh"
+            )),
             Some(_) => Err(format!("{run} has ended; there is nothing to cancel")),
             None if run.starts_with("s-") => Err(format!("{run} has no run yet")),
             None => Err(format!("{run} does not run in this console")),

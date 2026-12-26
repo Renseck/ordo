@@ -2527,6 +2527,11 @@ Decision: a run that fails, times out or is cancelled does not stop the next one
 refresh. Runs that did not start then end `cancelled`, `refresh-cancelled`, each with its record. `ordo cancel` cancels
 one run. (S11.5, S16.6)
 
+In the console the question is about the run whose turn it is, never about the one that was made last: all runs of a
+refresh are made before the first one starts. When that run ends, its question is withdrawn. Between the approval and the
+first run the question is `cancel the whole refresh? [y/N]`. It stays while the runs go on; `y` then cancels the run whose
+turn it is too, unless that run is at a finally step: nobody asked about a clean-up. (P3-T21)
+
 Rationale: a page exists to show failures, and one hung probe must not cost the later ones.
 
 Rejected:
@@ -2544,6 +2549,10 @@ agent gets. The human can read them in the record already, as in 3 Runs; hard ru
 
 P3-2 builds both commands and P3-3 their places in the console. In between the parity rule (section 17.1) is not met for
 `ordo refresh` and `ordo status --probes`. P3 does not end before it is.
+
+Met since P3-T21: `r` in 5 Status opens the choice of probes, and `:refresh [<probe>...]` opens it with those chosen. The
+choice approves nothing. The probes that are chosen go by name, for a refresh without a name is one of every probe, and an
+empty choice goes nowhere. The hash, the commands' questions and the refusals (D157) are those of line mode.
 
 Rationale: section 16 wants both on one page, and line mode can do what the console can (D100).
 

@@ -238,7 +238,7 @@ fn warning(code: &str, detail: String) -> Warning {
 }
 
 /// The journal event that says what a run of a refresh did not wait for: the fields of `blocked`.
-pub const NOT_WAITED: &str = "not-waited";
+pub const NOT_WAITED: &str = ordo_store::view::NOT_WAITED;
 
 /// Which locks a wait is for.
 #[derive(Clone, Copy, PartialEq, Eq)]

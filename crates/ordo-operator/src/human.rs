@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
 use ordo_model::ProjectConfig;
+use ordo_model::refresh::RefreshDocument;
 use ordo_store::cancel::FinallyStep;
 
 use crate::requests::Cancelled;
@@ -215,6 +216,25 @@ pub trait Human: Sink {
 
     /// `run` is now at this finally step, or at none: a cancel request must name it (D107).
     fn at_finally(&mut self, _run: &str, _step: Option<FinallyStep>) {}
+
+    /// In a refresh: `run` is the one whose turn it is now, or none is.
+    fn at_run(&mut self, _run: Option<&str>) {}
+
+    /// The human approved this refresh: its runs start now, one after another.
+    fn refreshes(&mut self, _document: &RefreshDocument) {}
+
+    /// Whether the human cancelled the whole refresh while no question of the flow was open.
+    fn all_cancelled(&self) -> bool {
+        false
+    }
+
+    /// One run of the document that the open question is about, in full. The question stays about the
+    /// document.
+    fn in_full(&mut self, _title: &str, text: &str) {
+        self.view(true);
+        self.out(text);
+        self.view(false);
+    }
 
     /// Whether a cancel request for `run` was taken and applies now. A client does not
     /// implement this or the next two: the flows' own wrapper does.

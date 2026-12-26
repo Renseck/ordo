@@ -18,6 +18,8 @@ pub(crate) enum Act {
     Take(String),
     /// Start this pipeline.
     Start(String),
+    /// Refresh these probes.
+    Refresh(Vec<String>),
     /// Open this run's recovery offer, or try again to prepare it.
     Offer(String),
     /// Ask whether to run the executor checks again.
@@ -135,6 +137,11 @@ pub(crate) trait Tabbed {
     /// The options of a typed command and what they ask for, or why they cannot be.
     fn given(&mut self, _args: &ArgMatches) -> Result<Option<Act>, String> {
         Ok(None)
+    }
+
+    /// Esc: leaves what is open in the tab itself; whether something was.
+    fn leave(&mut self) -> bool {
+        false
     }
 
     /// Enter on the selected entry.

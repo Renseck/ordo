@@ -17,6 +17,7 @@ use std::time::Duration;
 use ordo_model::ProjectConfig;
 use ordo_model::facts::Leftover;
 use ordo_model::project::Executor;
+use ordo_model::refresh::RefreshDocument;
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
 
@@ -24,7 +25,7 @@ use crate::approve;
 use crate::ctx::Source;
 #[cfg(any(test, feature = "testing"))]
 use crate::desk::Point;
-use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
+use crate::desk::{Cancel, Desk, Flow, Open, Redactor, Routed, State};
 use crate::driver::internal;
 
 pub use crate::admission::HeldLock;
@@ -35,7 +36,7 @@ use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
 use crate::human::{Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
 use crate::out::say;
-use crate::requests::{Attended, cancel_question};
+use crate::requests::{Attended, cancel_in_refresh, cancel_question};
 use crate::rrun::{Offer, refused};
 use crate::session::Session;
 use crate::view::ViewFile;
@@ -92,6 +93,8 @@ pub enum About {
     Cancel(Option<FinallyStep>),
     /// Whether to leave the approval view that asks the question with this id (D105).
     Leave(u64),
+    /// Whether to cancel the whole of a refresh, while none of its runs has its turn (D152).
+    Refresh,
 }
 
 /// An open question.
@@ -125,8 +128,10 @@ pub struct FlowView {
     pub id: u64,
     /// What it is for.
     pub kind: FlowKind,
-    /// Its run, once it has one or prepares one.
+    /// Its run, once it has one or prepares one; of a refresh the one whose turn it is.
     pub run: Option<String>,
+    /// The runs of a refresh that was approved, in the order they run.
+    pub runs: Vec<String>,
     /// Where it is.
     pub phase: Phase,
     /// How it ended, when it did.
@@ -570,10 +575,15 @@ impl Supervisor {
 
     /// Every flow of this console, oldest first.
     pub fn flows(&self) -> Vec<FlowView> {
+        let runs = |f: &Flow| {
+            let all = f.refresh.iter().flat_map(|d| &d.runs);
+            all.map(|r| r.run.clone()).collect()
+        };
         let view = |(id, f): (&u64, &Flow)| FlowView {
             id: *id,
             kind: f.kind.clone(),
             run: f.run(),
+            runs: runs(f),
             phase: f.phase.clone(),
             ended: f.ended.clone(),
         };
@@ -589,6 +599,22 @@ impl Supervisor {
     /// The document that flow `id` asks about, exactly as line mode prints it.
     pub fn view(&self, id: u64) -> Option<String> {
         self.desk.read(|s| s.flows.get(&id)?.view.clone())
+    }
+
+    /// The run of that document that the human opened in full: its title and its text.
+    pub fn in_full(&self, id: u64) -> Option<(String, String)> {
+        self.desk.read(|s| s.flows.get(&id)?.full.clone())
+    }
+
+    /// Goes back from it to the document; whether one was open.
+    pub fn close_full(&self, id: u64) -> bool {
+        let close = |s: &mut State| s.flows.get_mut(&id)?.full.take();
+        self.desk.with(close).is_some()
+    }
+
+    /// The refresh that flow `id` runs, once it is approved.
+    pub fn refreshed(&self, id: u64) -> Option<RefreshDocument> {
+        self.desk.read(|s| s.flows.get(&id)?.refresh.clone())
     }
 
     /// The text that belongs to no flow.
@@ -657,26 +683,39 @@ impl Supervisor {
             let approval = own.iter().find(|o| o.question.kind == Kind::RunHash);
             if let Some(view) = approval {
                 let subject = view.question.subject.clone();
-                let leave = "leave without approving? the run ends rejected, declined [y/N] ";
+                let leave = match f.kind {
+                    FlowKind::Refresh => LEAVE_REFRESH,
+                    _ => LEAVE,
+                };
                 let about = About::Leave(view.question.id);
-                s.open(own_question(id, subject, leave, about, Vec::new()));
+                let kind = Kind::YesNo;
+                s.open(own_question(id, kind, subject, leave, about, Vec::new()));
                 return Ok(());
             }
             if f.phase == Phase::Blackout && own.is_empty() {
                 f.pressed = true;
                 return Ok(());
             }
+            let refresh = f.kind == FlowKind::Refresh;
+            // The run may have ended since the look above, and the next one begun.
+            let target = f.at.clone().unwrap_or(target);
+            if refresh && f.at.is_none() {
+                let (kind, none) = (Kind::YesNo, Subject::none());
+                let open = own_question(id, kind, none, WHOLE, About::Refresh, Vec::new());
+                s.open(open);
+                return Ok(());
+            }
             let step = f.finally.clone();
-            let prompt = cancel_question(&target, step.as_ref(), &events);
+            // The command that gives a probe's values is cancelled alone, as in line mode.
+            let (kind, prompt) = if refresh && f.phase != Phase::Choices {
+                (Kind::Cancel, cancel_in_refresh(&target, step.as_ref()))
+            } else {
+                let prompt = cancel_question(&target, step.as_ref(), &events);
+                (Kind::YesNo, prompt)
+            };
             let hints = hints(f);
-            let about = About::Cancel(step);
-            s.open(own_question(
-                id,
-                Subject::run(&target),
-                &prompt,
-                about,
-                hints,
-            ));
+            let (subject, about) = (Subject::run(&target), About::Cancel(step));
+            s.open(own_question(id, kind, subject, &prompt, about, hints));
             Ok(())
         })
     }
@@ -1009,8 +1048,19 @@ fn target_of(kind: &FlowKind, run: Option<&str>) -> String {
     run.unwrap_or(name).to_owned()
 }
 
+/// D105's question, for a take, a start or an offer.
+const LEAVE: &str = "leave without approving? the run ends rejected, declined [y/N] ";
+
+/// The same for a refresh.
+const LEAVE_REFRESH: &str =
+    "leave without approving? the refresh is declined; no probe's result changes [y/N] ";
+
+/// What a cancel asks while no run of the refresh has its turn.
+const WHOLE: &str = "cancel the whole refresh? [y/N] ";
+
 fn own_question(
     flow: u64,
+    kind: Kind,
     subject: Subject,
     prompt: &str,
     about: About,
@@ -1018,7 +1068,7 @@ fn own_question(
 ) -> Open {
     Open {
         flow,
-        question: question(Kind::YesNo, &subject, prompt),
+        question: question(kind, &subject, prompt),
         about,
         hints,
         answer: None,
@@ -1040,6 +1090,7 @@ fn hints(f: &Flow) -> Vec<String> {
 fn answer(s: &mut State, at: usize, line: Line) -> Result<(), Fail> {
     let open = &mut s.questions[at];
     let (flow, id, about) = (open.flow, open.question.id, open.about.clone());
+    let kind = open.question.kind;
     if about == About::Flow {
         let offer = s.flows.get(&flow).map(|f| &f.kind);
         let offer = matches!(offer, Some(FlowKind::Offer(_)));
@@ -1054,22 +1105,34 @@ fn answer(s: &mut State, at: usize, line: Line) -> Result<(), Fail> {
         return Ok(());
     }
     s.close(|o| o.question.id == id);
-    let yes = matches!(&line, Line::Text(t) if matches!(t.trim(), "y" | "Y" | "yes"));
-    if !yes {
+    let text = match &line {
+        Line::Text(t) => t.trim(),
+        _ => "",
+    };
+    let yes = matches!(text, "y" | "Y" | "yes");
+    // Only a question that offers the whole refresh gets it (D152).
+    let whole = (kind == Kind::Cancel && text == "a") || (about == About::Refresh && yes);
+    if !yes && !whole {
         return Ok(());
     }
+    let Some(f) = s.flows.get_mut(&flow) else {
+        return Ok(());
+    };
+    f.whole |= whole;
+    let cancel = |step| Cancel {
+        run: f.at.clone(),
+        step,
+    };
     // A question of the flow that is open gets Ctrl-C, as in line mode; else the flow finds the
     // cancel at its next look.
     let mut theirs = s.questions.iter_mut();
     let own = theirs.find(|o| o.flow == flow && o.about == About::Flow && o.answer.is_none());
     match (about, own) {
         (About::Leave(view), Some(o)) if o.question.id == view => o.answer = Some(Line::Interrupt),
-        (About::Cancel(_), Some(o)) => o.answer = Some(Line::Interrupt),
-        (About::Cancel(step), None) => {
-            if let Some(f) = s.flows.get_mut(&flow) {
-                f.cancel = Some(step);
-            }
-        }
+        (About::Cancel(_) | About::Refresh, Some(o)) => o.answer = Some(Line::Interrupt),
+        (About::Cancel(step), None) => f.cancel = Some(cancel(step)),
+        // Nobody asked about the clean-up that a run is at now: it goes on, and no other run starts.
+        (About::Refresh, None) if f.finally.is_none() => f.cancel = Some(cancel(None)),
         _ => {}
     }
     s.close(|_| false);
