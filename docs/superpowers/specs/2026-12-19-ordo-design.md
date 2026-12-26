@@ -2149,9 +2149,10 @@ file. The human can move it aside; `docs/cli.md` says how. Then:
 - While a line cannot be read, all attempts are ordered by run id, for the same reason: every result is stale then.
 - A file that is missing while runs with a `refresh` exist is told as missing. It does not read as "no history".
 
-A run's `started` here is its first tree check after its approval, once a step has started. A run in which no step started
-has none, whatever other events it has: the command that gave the values of a probe ran in the first value's run, before
-its approval and with a tree check of its own, and that is not the start of the run.
+A run's `started` here is its first tree check between its approval and its first step, once that step has started. When
+that check is not in the journal it is the start of the step; a later check, of a clean-up, never counts. A run in which
+no step started has none, whatever other events it has: the command that gave the values of a probe ran in the first
+value's run, before its approval and with a tree check of its own, and that is not the start of the run.
 
 Whether the operator client lives is the observation that `wait` makes (section 13.4), from the same code (D101).
 

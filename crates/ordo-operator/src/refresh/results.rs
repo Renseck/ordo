@@ -190,12 +190,14 @@ fn probe_run(store: &ProjectStore, run: &str) -> Result<Option<ProbeRun>, String
 
 /// When a run started: its first tree check, right before its first step, and only once a step
 /// started. The command that gave the values ran in this run before the approval, with a tree check of
-/// its own (D149): that is no start.
+/// its own (D149): that is no start, and neither is the check of a clean-up. Without a check of its
+/// own the run started with the step.
 fn started(events: &[Event]) -> Option<String> {
     let approved = events.iter().position(|e| e.ev == "approved")?;
-    let at = |ev: &str| events[approved..].iter().find(|e| e.ev == ev);
-    let step = at("step-started")?;
-    Some(at("tree-checked").unwrap_or(step).t.clone())
+    let run = &events[approved..];
+    let step = run.iter().position(|e| e.ev == "step-started")?;
+    let check = run[..step].iter().find(|e| e.ev == "tree-checked");
+    Some(check.unwrap_or(&run[step]).t.clone())
 }
 
 /// Reads the history and the runs. `client` was observed before: a run that ends in between is
@@ -983,8 +985,14 @@ id = "only"
         for without in [2, 3, 4] {
             assert_eq!(start(&run[..without]), None);
         }
-        // Its tree check could not be journaled.
-        let lost = ["created", "tree-checked", "approved", "step-started"];
+        // Its tree check could not be journaled; the one after the step is of its clean-up.
+        let lost = [
+            "created",
+            "tree-checked",
+            "approved",
+            "step-started",
+            "tree-checked",
+        ];
         assert_eq!(start(&lost).as_deref(), Some("3"));
     }
 
