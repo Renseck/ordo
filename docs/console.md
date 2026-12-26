@@ -44,6 +44,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo status` | safe | 1 Needs you; header; 2 Queue; 3 Runs; 5 Obligations; 7 Health | the overview: operator client, queue, active runs with blackout ends, leftovers, unreadable runs, recoveries that deleted nothing, obligations |
 | `ordo status <id>` | safe | 3 Runs · agent sees | as `wait --json` for one id |
 | `ordo status --json` | safe | 7 Health · status · J | the JSON `status --json` prints |
+| `ordo status --probes` | safe | none (D153) | the results of the probes; 5 Status, with P3-3 |
 | `ordo runs` | safe | 3 Runs | runs, newest first |
 | `ordo runs --state <state>` | safe | 3 Runs · s | the state filter |
 | `ordo runs --limit <n>` | safe | 3 Runs · l | the limit; the CLI's default is 20, the console's is `runs_limit` in `console.toml` |
@@ -259,7 +260,8 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | the `routed` executor column | D132: due in P4 (spec 14.4) |
 | `ordo refresh` | D153: its place in the console comes with P3-3 |
 | `ordo refresh <probe>` | D153: its place in the console comes with P3-3 |
-| `ordo claude ...`, `ordo status --probes` | D132: due in P4 and P3 |
+| `ordo status --probes` | D153: its place in the console comes with P3-3 |
+| `ordo claude ...` | D132: due in P4 |
 
 ## Planned for P3
 

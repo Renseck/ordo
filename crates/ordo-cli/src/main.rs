@@ -7,6 +7,7 @@ mod line;
 mod out;
 #[cfg(test)]
 mod parity;
+mod probes;
 mod read;
 mod term;
 
@@ -122,11 +123,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// The project's queue and active runs, or one submission or run.
+    /// The project's queue and active runs, one submission or run, or the probes.
     #[command(after_help = "Agent: safe")]
     Status {
         /// A submission or run id.
         id: Option<String>,
+        /// The newest result of every probe, and why it is stale when it is.
+        #[arg(long, conflicts_with = "id")]
+        probes: bool,
         /// JSON output.
         #[arg(long)]
         json: bool,
@@ -274,7 +278,10 @@ fn main() -> ExitCode {
             timeout,
             json,
         } => read::wait(project, &id, &until, timeout.as_deref(), json),
-        Command::Status { id, json } => read::status(project, id.as_deref(), json),
+        Command::Status {
+            probes: true, json, ..
+        } => probes::status(project, json),
+        Command::Status { id, json, .. } => read::status(project, id.as_deref(), json),
         Command::Runs { state, limit, json } => read::list(project, state.as_deref(), limit, json),
         Command::Show { id, json, output } => read::show(project, &id, json, output),
         Command::Log {

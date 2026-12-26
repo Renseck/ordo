@@ -172,6 +172,8 @@ fn probe_run(store: &ProjectStore, run: &str) -> Result<Option<ProbeRun>, String
         return Ok(None);
     }
     let probe = probe_of(&events).ok_or("journal: it does not name its probe")?;
+    // Its gates and infos are in there: without it the attempt says nothing.
+    store.read_record(run).map_err(|e| format!("record: {e}"))?;
     let end = ended(&events);
     let state = end.map(|e| {
         let state = e.str_field("state").unwrap_or_default();
@@ -451,11 +453,13 @@ impl Look {
                 match a.state {
                     ProbeState::ClientDied => why.push(Stale::ClientDied),
                     ProbeState::ClientUnknown => why.push(Stale::ClientUnknown),
+                    ProbeState::Unreadable => why.push(Stale::RunUnreadable),
                     _ => {}
                 }
             }
         }
-        if newest.is_some() && age.is_none() {
+        let known = newest.is_some_and(|a| a.state != ProbeState::Unreadable);
+        if known && age.is_none() {
             why.push(Stale::NotStarted);
         }
         if age.is_some_and(|a| a.is_negative()) {
