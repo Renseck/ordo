@@ -244,3 +244,95 @@ fn a_signal_kills_the_trees_and_gives_the_terminal_back_d143() {
     let stat = stat();
     assert!(stat.is_empty() || stat.contains(") Z"), "{stat}");
 }
+
+/// What a failed wait tells must name the right console host, and must end.
+#[cfg(windows)]
+#[test]
+fn a_failed_wait_finds_the_console_host_of_its_own_console() {
+    use common::stall::{asked, reader_of, threads};
+    let host = |pty: &Pty| {
+        let (end, text) = threads(pty.pid(), &["-HostOnly"]);
+        let id = text.trim().parse::<u32>();
+        id.unwrap_or_else(|e| panic!("{e}: {end}: {text}"))
+    };
+    // The name, the parent and whether it lives, from another source than threads.ps1.
+    let seen = |id: u32| {
+        let mut ask = std::process::Command::new("pwsh");
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter 'ProcessId = {id}' | ForEach-Object {{ \"$($_.Name) $($_.ParentProcessId)\" }}"
+        );
+        ask.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        let (end, text) = asked(ask, std::time::Duration::from_secs(20));
+        assert!(end.starts_with("ended with exit code: 0"), "{end}: {text}");
+        text.trim().to_owned()
+    };
+    let (f, g) = (Fixture::new("host-one"), Fixture::new("host-two"));
+    let (mut one, mut two) = (console(&f), console(&g));
+    let (first, second) = (host(&one), host(&two));
+    assert_ne!(first, second);
+    // portable-pty has the test program make the pseudo-console, so that is the parent.
+    let ours = format!("conhost.exe {}", std::process::id());
+    assert_eq!((seen(first), seen(second)), (ours.clone(), ours.clone()));
+
+    // The host ends with its console, and the other one stays.
+    quit(&mut one);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !seen(first).is_empty() {
+        assert!(std::time::Instant::now() < until, "{first} still lives");
+    }
+    assert_eq!(seen(second), ours);
+
+    let (test, reads) = (std::process::id().to_string(), reader_of(two.pid()));
+    let (end, text) = threads(two.pid(), &["-Test", &test, "-Reader", &reads]);
+    assert!(end.starts_with("ended with exit code: 0"), "{end}: {text}");
+    for part in [
+        format!("the console: process {}, ", two.pid()),
+        format!("its console host: process {second}, "),
+        "Wait ".to_owned(),
+        "1 s later: ".to_owned(),
+        // The healthy reader waits for bytes.
+        format!("({reads}): Wait Executive NtReadFile("),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    quit(&mut two);
+}
+
+#[test]
+fn a_program_that_a_failed_wait_asks_has_a_time_limit() {
+    let sh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Sh);
+    let mut hangs = std::process::Command::new(sh.unwrap_or_else(|| "sh".into()));
+    hangs.args(["-c", "echo started; while :; do :; done"]);
+    let start = std::time::Instant::now();
+    let (end, text) = common::stall::asked(hangs, std::time::Duration::from_secs(3));
+    assert!(end.starts_with("NO ANSWER within 3 s, killed"), "{end}");
+    assert_eq!(text, "started\n", "it lived");
+    assert!(start.elapsed().as_secs() < 15);
+}
+
+#[test]
+fn an_interrupted_read_is_no_end_and_an_error_is_told_with_its_code() {
+    use common::stall::{Reader, read_all};
+    use std::io::{Error, ErrorKind, Read, Result};
+    struct Steps(Vec<Result<&'static [u8]>>);
+    impl Read for Steps {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            let bytes = self.0.remove(0)?;
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let read = |last| {
+        let state = std::sync::Mutex::new(Reader::default());
+        let mut got = Vec::new();
+        let interrupted = Err(Error::from(ErrorKind::Interrupted));
+        let steps = Steps(vec![Ok(b"a"), interrupted, Ok(b"b"), last]);
+        read_all(steps, &state, |bytes| got.extend_from_slice(bytes));
+        assert_eq!(got, b"ab");
+        format!("{state:?}")
+    };
+    assert!(read(Ok(b"")).contains("end: Some(\"0 bytes\")"));
+    let text = read(Err(Error::from_raw_os_error(5)));
+    assert!(text.contains("OS code Some(5)"), "{text}");
+    assert!(text.contains("interrupted: 1"), "{text}");
+}

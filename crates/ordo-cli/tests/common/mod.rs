@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 
 pub mod console;
 pub mod screen;
+pub mod stall;
 
 /// A tty block that prints which keys it read.
 pub const TTY: &str = r#"{"schema":1,"kind":"block","title":"keys","executor":"box","tty":true,"no_gates":"keystroke test",
@@ -77,6 +78,18 @@ default = "required"
 /// A project config with no executors, for `validate`.
 pub const PROJECT_MINIMAL: &str = "schema = 1\nid = \"p\"\nname = \"p\"\n[executors]\n[policy.definitions]\ndirty = \"refuse\"\n[policy.adhoc]\ndirty = \"flag\"\n[policy.approval]\nmax_lines = 9\n[policy.release]\ndefault = \"required\"\n";
 
+/// `ordo <args>` for the fixture at `root`, with the state dir and user config redirected.
+pub fn ordo_at(root: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ordo"));
+    c.args(args)
+        .current_dir(root.join("repo"))
+        .env("ORDO_STATE_DIR", root.join("state"))
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("CLAUDECODE");
+    c
+}
+
 /// The fixture.
 pub struct Fixture {
     /// Everything lives under here.
@@ -117,14 +130,7 @@ impl Fixture {
 
     /// The command, with the state dir and user config redirected.
     pub fn ordo(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_ordo"));
-        c.args(args)
-            .current_dir(self.repo())
-            .env("ORDO_STATE_DIR", self.root.join("state"))
-            .env("APPDATA", self.root.join("config"))
-            .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env_remove("CLAUDECODE");
-        c
+        ordo_at(&self.root, args)
     }
 
     /// Runs `ordo <args>` with `input` on stdin.
@@ -256,6 +262,11 @@ pub struct Pty {
     /// Signals that the reader thread has read everything.
     drained: std::sync::mpsc::Receiver<()>,
     size: (u16, u16),
+    /// The thread that reads the output, and what it tells of itself.
+    reader: std::thread::JoinHandle<()>,
+    watch: std::sync::Arc<stall::Watch>,
+    /// The fixture's root.
+    root: PathBuf,
 }
 
 /// Something that was typed.
@@ -294,7 +305,7 @@ impl Fixture {
         for (name, value) in env {
             cmd.env(name, value);
         }
-        let mut reader = pair
+        let from = pair
             .master
             .try_clone_reader()
             .unwrap_or_else(|e| panic!("{e}"));
@@ -308,25 +319,23 @@ impl Fixture {
         let sink = output.clone();
         let (dsr_tx, dsr_rx) = std::sync::mpsc::channel::<()>();
         let (drained_tx, drained) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = [0u8; 4096];
+        let state = std::sync::Arc::new(std::sync::Mutex::new(stall::Reader::default()));
+        let pid = child.process_id().unwrap_or_default();
+        let watch = stall::Watch::new(pid, state.clone());
+        let thread = std::thread::Builder::new().name(stall::reader_of(pid));
+        let reader = thread.spawn(move || {
             let mut asked = false;
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut all = sink.lock().unwrap_or_else(|e| e.into_inner());
-                        all.extend_from_slice(&buf[..n]);
-                        if !asked && all.windows(4).any(|w| w == b"\x1b[6n") {
-                            asked = true;
-                            let _ = dsr_tx.send(());
-                        }
-                    }
+            stall::read_all(from, &state, |bytes| {
+                let mut all = sink.lock().unwrap_or_else(|e| e.into_inner());
+                all.extend_from_slice(bytes);
+                if !asked && all.windows(4).any(|w| w == b"\x1b[6n") {
+                    asked = true;
+                    let _ = dsr_tx.send(());
                 }
-            }
+            });
             let _ = drained_tx.send(());
         });
+        let reader = reader.unwrap_or_else(|e| panic!("{e}"));
         if dsr_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .is_ok()
@@ -341,6 +350,9 @@ impl Fixture {
             master: Some(pair.master),
             drained,
             size: (cols, rows),
+            reader,
+            watch,
+            root: self.root.clone(),
         }
     }
 }
@@ -407,19 +419,30 @@ impl Pty {
     /// Fails for `what`, which never came on the screen `text`. Tells when the last keys were typed
     /// and what the terminal did since, for a failure that only CI shows.
     pub fn never(&self, what: &str, text: &str) -> ! {
+        panic!("{}", self.failure(what, text));
+    }
+
+    /// The text of that failure. It takes 45 s at most, whatever stands still.
+    fn failure(&self, what: &str, text: &str) -> String {
         let state = match self.child.borrow_mut().try_wait() {
             Ok(None) => "is alive".to_owned(),
             Ok(Some(status)) => format!("ended, exit {}", status.exit_code()),
             Err(e) => format!("cannot be looked at: {e}"),
         };
-        let bytes = self.bytes();
+        let output = stall::held_within(&self.output, std::time::Duration::from_secs(2));
+        let output = output.map(|all| all.clone());
+        let bytes = output.clone().unwrap_or_default();
         let (width, height) = self.size;
         let now = std::time::SystemTime::now();
         let told = |sent: &Sent| {
             let ago = now.duration_since(sent.at).unwrap_or_default();
             let day = sent.at.duration_since(std::time::UNIX_EPOCH);
             let ms = day.unwrap_or_default().as_millis() % 86_400_000;
-            let was = screen::Screen::after(&bytes[..sent.seen], width.into(), height.into());
+            let was = screen::Screen::after(
+                &bytes[..sent.seen.min(bytes.len())],
+                width.into(),
+                height.into(),
+            );
             format!(
                 "  {:?} at {:02}:{:02}:{:02}.{:03} UTC, {:.1} s ago{}; since then {} bytes of output, the screen {}\n",
                 sent.keys,
@@ -429,7 +452,7 @@ impl Pty {
                 ms % 1000,
                 ago.as_secs_f64(),
                 if sent.written { "" } else { ", NOT WRITTEN" },
-                bytes.len() - sent.seen,
+                bytes.len().saturating_sub(sent.seen),
                 if was.text() == text {
                     "is the same"
                 } else {
@@ -439,7 +462,17 @@ impl Pty {
         };
         let from = self.sent.len().saturating_sub(12);
         let sent: String = self.sent[from..].iter().map(told).collect();
-        panic!("never saw {what}; the process {state}; typed last:\n{sent}on the screen:\n{text}");
+        let stall = stall::Stall {
+            watch: self.watch.clone(),
+            lives: !self.reader.is_finished(),
+            from: self.sent.get(from).map_or(bytes.len(), |s| s.seen),
+            output,
+            root: self.root.clone(),
+        };
+        format!(
+            "never saw {what}; the process {state}; typed last:\n{sent}on the screen:\n{text}\n{}",
+            stall.told()
+        )
     }
 
     /// Gives the terminal another size.
@@ -470,6 +503,7 @@ impl Pty {
         let seen = self.bytes().len();
         let at = std::time::SystemTime::now();
         let written = self.writer.write_all(bytes);
+        self.watch.types();
         self.sent.push(Sent {
             keys: String::from_utf8_lossy(bytes).into_owned(),
             at,
@@ -516,8 +550,9 @@ impl Pty {
                 return status.exit_code();
             }
             if std::time::Instant::now() > until {
+                let told = self.failure("the end of the process", &self.screen().text());
                 let _ = self.child.get_mut().kill();
-                panic!("ordo did not exit:\n{}", self.text());
+                panic!("{told}");
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
