@@ -54,6 +54,7 @@ const STATUS: &str = "status";
 const LEFT: &str = "sensitive files";
 const START: &str = "start report";
 const UNREADABLE: &str = "unreadable runs";
+const HISTORY: &str = "refresh history";
 const INTEGRITY: &str = "integrity";
 const RETENTION: &str = "retention";
 
@@ -130,6 +131,7 @@ impl HealthTab {
             all.add(LEFT, "none left", fine(), "", text);
         }
         unreadable(&mut all, &seen.runs, &status.unreadable_runs);
+        history(&mut all, seen);
         checked(&mut all, &seen.runs, integrity);
         retention(&mut all, seen);
         let notes = supervisor.notes();
@@ -241,6 +243,22 @@ fn unreadable(all: &mut All, runs: &RunList, also: &[Unreadable]) {
         let text = line("unreadable runs", "none");
         all.add(UNREADABLE, "none", fine(), "", text);
     }
+}
+
+/// Without it every result of a probe is stale (spec 16.7).
+fn history(all: &mut All, seen: &Snapshot) {
+    let pages = seen.probes.as_ref().and_then(|p| p.read.as_ref().ok());
+    let Some(why) = pages.and_then(|p| p.human.history_error.as_ref()) else {
+        return;
+    };
+    let mut out = Lines::default();
+    out.add("file", &why.path);
+    out.add("cannot be read", &why.to_string());
+    out.0.push_str(
+        "Every result of a probe is stale until the file is moved aside and the probes are refreshed.\n",
+    );
+    let state = mark(Token::Integrity, "unreadable");
+    all.add(HISTORY, "refreshes.jsonl", state, &why.problem, out.0);
 }
 
 /// The two warnings of the CLI (D54), and how far the hashing is.

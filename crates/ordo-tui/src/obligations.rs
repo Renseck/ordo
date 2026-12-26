@@ -1,21 +1,22 @@
-//! 5 Obligations (spec 17.3): the open ones, those that were dismissed, and what runs warned of.
-//! They never run anything (spec 11.7).
+//! The obligations of 5 Status (spec 17.3): the open ones, those that were dismissed, and what runs
+//! warned of. They never run anything (spec 11.7).
 
 use ordo_operator::facts::{Obligation, Opener, Reminders, RunList};
+use ordo_operator::refresh::page::ago_text;
 use ordo_operator::view::Clock;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::board::{Act, Board, Lines, Look, Tabbed};
+use crate::board::{Act, Lines, Look};
 use crate::items::{Item, Items};
 use crate::list::{Cell, Column};
 use crate::theme::Theme;
 use crate::token::{Mark, Token};
 
-/// The tab as the human left it.
+/// Their list as the human left it.
 #[derive(Default)]
-pub(crate) struct ObligationsTab {
-    items: Items,
+pub(crate) struct ObligationList {
+    pub(crate) items: Items,
     /// The run that each entry is about, by the entry's id.
     runs: Vec<(String, String)>,
     /// How many are open; `None` when they cannot be read.
@@ -25,18 +26,14 @@ pub(crate) struct ObligationsTab {
     read: bool,
 }
 
-const COLUMNS: [Column; 4] = [
+const COLUMNS: [Column; 3] = [
     Column {
         title: "state",
         width: Some(16),
     },
     Column {
         title: "obligation",
-        width: Some(36),
-    },
-    Column {
-        title: "run",
-        width: Some(28),
+        width: Some(26),
     },
     Column {
         title: "since, or the note",
@@ -46,7 +43,7 @@ const COLUMNS: [Column; 4] = [
 
 const OPEN: &str = "open ";
 
-impl ObligationsTab {
+impl ObligationList {
     pub(crate) fn update(&mut self, seen: Option<&Reminders>, runs: &RunList, clock: &Clock) {
         let Some(seen) = seen else {
             self.items.unread();
@@ -86,7 +83,7 @@ impl ObligationsTab {
                 all.push(Item {
                     id,
                     part: "",
-                    cells: cells(mark, &w.detail, &run.run, &w.code),
+                    cells: cells(mark, &w.detail, &w.code),
                     text: out.0,
                 });
             }
@@ -106,7 +103,7 @@ impl ObligationsTab {
             all.push(Item {
                 id,
                 part: "",
-                cells: cells(mark, &d.was.name, &d.was.opener.run, &d.note),
+                cells: cells(mark, &d.was.name, &d.note),
                 text: out.0,
             });
         }
@@ -124,10 +121,12 @@ impl ObligationsTab {
             .push_str("A step that closes it, or d with a note, ends it. It holds up nothing.\n");
         let id = format!("{OPEN}{}", o.name);
         self.runs.push((id.clone(), o.opener.run.clone()));
+        let ago = ago_text(&o.opener.at).map(|ago| format!(" ({ago})"));
+        let since = clock.time(&o.opener.at) + &ago.unwrap_or_default();
         Item {
             id,
             part: "",
-            cells: cells(mark, &o.name, &o.opener.run, &clock.time(&o.opener.at)),
+            cells: cells(mark, &o.name, &since),
             text: out.0,
         }
     }
@@ -139,8 +138,8 @@ impl ObligationsTab {
     }
 }
 
-fn cells(mark: Mark, name: &str, run: &str, rest: &str) -> Vec<Cell> {
-    let text = [name, run, rest].map(|t| Cell::Text(t.to_owned()));
+fn cells(mark: Mark, name: &str, rest: &str) -> Vec<Cell> {
+    let text = [name, rest].map(|t| Cell::Text(t.to_owned()));
     std::iter::once(Cell::Mark(mark)).chain(text).collect()
 }
 
@@ -154,7 +153,7 @@ fn unreadable(what: &str, why: &str) -> Item {
     Item {
         id: format!("unreadable {what} {why}"),
         part: "",
-        cells: cells(mark, what, "", why),
+        cells: cells(mark, what, why),
         text: out.0,
     }
 }
@@ -175,20 +174,16 @@ fn explained(code: &str) -> &'static str {
     }
 }
 
-impl Tabbed for ObligationsTab {
-    fn board(&mut self) -> &mut Board {
-        &mut self.items.board
+impl ObligationList {
+    pub(crate) fn len(&self) -> usize {
+        self.items.board.list.len()
     }
 
-    fn select(&mut self, id: &str) -> bool {
+    pub(crate) fn select(&mut self, id: &str) -> bool {
         self.items.select(&format!("{OPEN}{id}"))
     }
 
-    fn enter(&self) -> Option<Act> {
-        None
-    }
-
-    fn key(&mut self, key: char) -> Option<Option<Act>> {
+    pub(crate) fn key(&self, key: char) -> Option<Option<Act>> {
         let id = self.items.selected().map(|i| i.id.clone());
         match key {
             'd' => Some(id.map(|id| match id.strip_prefix(OPEN) {
@@ -203,11 +198,12 @@ impl Tabbed for ObligationsTab {
         }
     }
 
-    fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
+    /// Draws the list; its detail has a place of its own.
+    pub(crate) fn draw(&mut self, f: &mut Frame, area: Rect, focused: bool, theme: Theme) {
         let dot = theme.dot();
         let open = match self.open {
             Some(n) => format!("open {n}"),
-            None if self.read => "the open ones CANNOT BE READ".to_owned(),
+            None if self.read => "open CANNOT BE READ".to_owned(),
             None => "being read".to_owned(),
         };
         let (warnings, dismissed) = (self.warnings, self.dismissed);
@@ -220,8 +216,8 @@ impl Tabbed for ObligationsTab {
                 Some(_) => "none is open, and none was dismissed",
                 None => "they are being read",
             },
-            entry: "Obligation:",
+            entry: "",
         };
-        self.items.board.draw(f, area, look, theme);
+        self.items.board.draw_list(f, area, look, focused, theme);
     }
 }

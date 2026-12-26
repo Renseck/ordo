@@ -292,7 +292,12 @@ impl Seen {
         let Some(record) = &self.record else {
             return;
         };
-        self.raw_mismatch = raw_mismatches(record, &store.run_dir(run));
+        self.mismatched(raw_mismatches(record, &store.run_dir(run)));
+    }
+
+    /// The same with what an earlier [`Seen::rehash`] of this record found.
+    pub fn mismatched(&mut self, wrong: Vec<String>) {
+        self.raw_mismatch = wrong;
         if !self.raw_mismatch.is_empty() {
             self.released = false;
             self.release_mismatch = true;

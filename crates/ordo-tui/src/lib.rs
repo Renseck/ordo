@@ -27,6 +27,7 @@ pub mod record;
 mod runs;
 pub mod screen;
 mod settings;
+mod status;
 pub mod text;
 pub mod theme;
 pub mod token;

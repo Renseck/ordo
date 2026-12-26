@@ -1,4 +1,4 @@
-//! Tests of 5 Obligations: every state of one, and the dismissal with a note.
+//! Tests of the obligations in 5 Status: every state of one, and the dismissal with a note.
 
 use ordo_operator::human::Line;
 use ratatui::crossterm::event::KeyCode;
@@ -83,7 +83,7 @@ fn an_open_one_names_its_openers_and_a_note_dismisses_it() {
     assert!(o.see().contains("only an open obligation can be dismissed"));
     o.typed(":dismiss other");
     o.key(KeyCode::Enter);
-    o.until("other is not in 5 Obligations (exit 12)");
+    o.until("other is not in 5 Status (exit 12)");
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn what_cannot_be_read_is_never_none_open() {
     let line = "{\"name\":\"old\",\"by\":\"me\",\"at\":\"then\",\"note\":\"fine\"}\nbroken\n";
     std::fs::write(dir.join("dismissed.jsonl"), line).unwrap_or_else(|e| panic!("{e}"));
     let seen = o.see();
-    assert!(seen.contains("the open ones CANNOT BE READ"), "{seen}");
+    assert!(seen.contains("open CANNOT BE READ"), "{seen}");
     assert!(
         seen.contains("▲ unreadable") && seen.contains("line 2"),
         "{seen}"

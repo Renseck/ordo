@@ -84,7 +84,7 @@ const STREAM: Hint = key("o", "out, err, merged");
 const RAW: Hint = key("R", "text or raw");
 
 /// Every pane with its keys.
-pub const PANES: [Pane; 27] = [
+pub const PANES: [Pane; 29] = [
     pane(
         Area::Tab(Tab::NeedsYou),
         "",
@@ -264,15 +264,22 @@ pub const PANES: [Pane; 27] = [
         ],
     ),
     pane(
-        Area::Tab(Tab::Obligations),
-        "",
+        Area::Tab(Tab::Status),
+        "probes",
+        &[SELECT, key("Enter", "record"), JSON, NEXT_PANE, FILTER],
+    ),
+    pane(
+        Area::Tab(Tab::Status),
+        "obligations",
         &[
             SELECT,
             key("d", "dismiss with a note"),
             key("g", "go to the opening run"),
+            NEXT_PANE,
             FILTER,
         ],
     ),
+    pane(Area::Tab(Tab::Status), "detail", &[SCROLL, NEXT_PANE]),
     pane(
         Area::Tab(Tab::Project),
         "",

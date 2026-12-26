@@ -2521,6 +2521,9 @@ Decision: 5 Obligations becomes 5 Status, with the probes on top and the obligat
 `ordo refresh [<probe>...]`, interactive, all probes without a name. `ordo status --probes` gets its place in the console
 there. (S13.1, S13.3, S16.8, S17.3)
 
+In the console the page shows the human the values that were not released, with `⊘` behind the state, and `J` shows what the
+agent gets. The human can read them in the record already, as in 3 Runs; hard rule 4 is about the agent CLI.
+
 P3-2 builds both commands and P3-3 their places in the console. In between the parity rule (section 17.1) is not met for
 `ordo refresh` and `ordo status --probes`. P3 does not end before it is.
 

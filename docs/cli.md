@@ -66,7 +66,7 @@ stays: several runs at once, each approved by the same short hash. Only one oper
 `approve` and `start` refuse while it is open (exit 13); the agent commands go on, and so do `release`, `dismiss` and
 `cancel` from another terminal.
 
-- It has nine tabs: 1 Needs you, 2 Queue, 3 Runs, 4 Pipelines, 5 Obligations, 6 Project, 7 Health, 8 Tools and
+- It has nine tabs: 1 Needs you, 2 Queue, 3 Runs, 4 Pipelines, 5 Status, 6 Project, 7 Health, 8 Tools and
   9 Settings.
 - 9 Settings goes to another project of the state dir without closing (D106). That is refused while a close would be,
   and the new project begins with a start of its own.

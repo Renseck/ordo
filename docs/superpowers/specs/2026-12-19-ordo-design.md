@@ -2180,6 +2180,11 @@ pruned. None of these is ever shown as fresh.
 
 - 5 Status of the console: the probes on top, the open obligations below. Per probe and value: state, reason, age, stale
   or not and why, gates with pass or fail, infos, and the previous result. The age is worked out again at every drawing.
+- The human sees every value there. `⊘` behind the state marks a result whose actual values and infos were not released;
+  `J` shows the JSON as the agent gets it. Both come from one look at the files, so the rows cannot differ.
+- From 140 columns on, the detail of the selected entry is next to the two lists. Below that width it is under them: a list
+  has at most a third of the height, and the detail at least seven lines. Tab goes from the probes to the obligations, the
+  detail and round; the detail is of the list that had the focus last. Without a probe the obligations have the focus.
 - `ordo status --probes [--json]` prints the same for the agent. It withholds what `ordo-store::view` withholds (D101,
   D150): of an unreleased run no infos, no actual values, and the word `withheld`; also of the previous one. It starts
   nothing and runs no command. It exits 0 when it printed the page, whatever the page says.
@@ -2336,7 +2341,7 @@ give the terminal (on a waiting tty step), `g` go to the run, `m` the messages o
 take, `w` show or hide withdrawn entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and
 the previous step in the log pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the
 flow's messages (D136), `s` state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Status, probes: `r`
-refresh, `Enter` the record; in the choice of probes `Space` marks one, `Enter` goes on, Esc leaves; in the view of a
+refresh, `Enter` the record, `J` the JSON as the agent gets it; in the choice of probes `Space` marks one, `Enter` goes on, Esc leaves; in the view of a
 refresh `v` a run in full, `c` cancel; obligations: `d` dismiss, `g` go to the opening run; 6 Project `Enter` check
 output and snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health `Enter` details, `x` retry
 deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste buffer (typed or pasted

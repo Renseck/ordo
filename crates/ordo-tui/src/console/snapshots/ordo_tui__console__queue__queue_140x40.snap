@@ -3,7 +3,7 @@ source: crates/ordo-tui/src/console/queue.rs
 expression: "below.join(\"\\n\")"
 ---
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
-" 1 Needs you [2 Queue] 3 Runs  4 Pipelines  5 Obligations  6 Project  7 Health  8 Tools  9 Settings                                         "
+" 1 Needs you [2 Queue] 3 Runs  4 Pipelines  5 Status  6 Project  7 Health  8 Tools  9 Settings                                              "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 "─ Queue: queued 2 · taken 0 · withdrawn 0 (shown) ──────────────────────────────────────────────────────────────────────────────────────────"
 "  state                     entry                       kind   title or pipeline                                                            "

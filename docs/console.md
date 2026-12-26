@@ -41,10 +41,11 @@ Every place below is built since P2-T43 (D126).
 | `ordo wait --until <terminal\|released>` | agent only | 3 Runs · agent sees | the exit code under each condition (a terminal unreleased run keeps `--until released` waiting) |
 | `ordo wait --timeout <dur>` | agent only | 3 Runs · agent sees | a line that the column is a snapshot, so exit 6 has no counterpart |
 | `ordo wait --json` | agent only | 3 Runs · agent sees · J | the JSON `wait --json` prints now, from the same code (D101) |
-| `ordo status` | safe | 1 Needs you; header; 2 Queue; 3 Runs; 5 Obligations; 7 Health | the overview: operator client, queue, active runs with blackout ends, leftovers, unreadable runs, recoveries that deleted nothing, obligations |
+| `ordo status` | safe | 1 Needs you; header; 2 Queue; 3 Runs; 5 Status · obligations; 7 Health | the overview: operator client, queue, active runs with blackout ends, leftovers, unreadable runs, recoveries that deleted nothing, obligations |
 | `ordo status <id>` | safe | 3 Runs · agent sees | as `wait --json` for one id |
 | `ordo status --json` | safe | 7 Health · status · J | the JSON `status --json` prints |
-| `ordo status --probes` | safe | none (D153) | the results of the probes; 5 Status, with P3-3 |
+| `ordo status --probes` | safe | 5 Status · probes | the same rows from the same code; actual values and infos that were not released are shown to the human too, with ⊘ behind the state |
+| `ordo status --probes --json` | safe | 5 Status · probes · J | what the agent sees now: nothing in it that was not released |
 | `ordo runs` | safe | 3 Runs | runs, newest first |
 | `ordo runs --state <state>` | safe | 3 Runs · s | the state filter |
 | `ordo runs --limit <n>` | safe | 3 Runs · l | the limit; the CLI's default is 20, the console's is `runs_limit` in `console.toml` |
@@ -68,7 +69,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo refresh <probe>` | interactive | none (D153) | the same |
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
 | `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, why no run of a probe is offered (D155), `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
-| `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
+| `ordo dismiss <name>` | interactive | 5 Status · obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
 | `ordo cancel <id>` | interactive | 3 Runs · c, Ctrl-C; passthrough · Ctrl-] | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
 | `ordo cancel --timeout <dur>` | interactive | none (D132) | the console's cancel does not wait for the end |
 | `ordo console` | interactive | the console itself | its refusals (exit 14, 13, 11, 10) are printed before the screen opens |
@@ -92,12 +93,12 @@ Every place below is built since P2-T43 (D126).
 | 2 | usage | palette (argument errors); 8 Tools · validate |
 | 3 | a cancelled run; a refresh of which all was cancelled | 3 Runs · exit |
 | 4 | interrupted, `unknown_on_target`, operator client died | 3 Runs · exit |
-| 5 | rejected or withdrawn; after a decline at an approve step (D29); dismiss without a note | 3 Runs · exit; 5 Obligations outcome line |
+| 5 | rejected or withdrawn; after a decline at an approve step (D29); dismiss without a note | 3 Runs · exit; 5 Status outcome line |
 | 6 | `wait --timeout` | 3 Runs · agent sees (snapshot line) |
 | 8 | output withheld | record view · Agent view (⊘, and the line naming exit 8) |
 | 10 | invalid definition, config or submission; a block invalid when taken | 3 Runs · exit; 8 Tools · validate; start refusal (project config, pipelines, user config, `console.toml`); 2 Queue outcome line (a failed re-read, D129) |
 | 11 | policy refusal | 3 Runs · exit and reason; 4 Pipelines (`policy-definitions`); start refusal (ref, forbid); 2 Queue outcome line (a failed re-read, D129) |
-| 12 | not found; dismiss of an obligation that is not open | palette (`:show` of an unknown id); 2 Queue outcome line (withdrawn or taken meanwhile); 5 Obligations outcome line |
+| 12 | not found; dismiss of an obligation that is not open | palette (`:show` of an unknown id); 2 Queue outcome line (withdrawn or taken meanwhile); 5 Status outcome line |
 | 13 | project or state error; release refused on a raw-file mismatch; a tty block without the outer job (D27) | record view · r refusal; 3 Runs · exit and reason `no-outer-job`; start refusal; 2 Queue outcome line (a failed re-read, D129); 7 Health · p outcome line |
 | 14 | operator command in an agent context | start refusal |
 | 70 | internal error | 3 Runs · exit, reason `internal-error` (D128); 3 Runs · m (messages) |
@@ -113,6 +114,7 @@ Every place below is built since P2-T43 (D126).
 | `<sub>: taken by an operator client that died before creating its run; resubmit it` | start-up screen; 2 Queue (taken, no run); 1 Needs you · m (messages); 7 Health |
 | `<sub>: its run <run> was interrupted before the approval; resubmit it`; `<sub>: its run is <run>; ...` (D140) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
 | the text a run's flow writes outside stored output: step headers, gate tables, `blocked: ...`, `TREE CHANGED` with the trees, spawn errors (D136) | 3 Runs · m (messages), per run, also after it ended |
+| `REFRESH HISTORY UNREADABLE: ...` (`refreshes.jsonl`, `ordo status --probes`) | 5 Status, above the lists; 7 Health · refresh history |
 | cancel requests nobody took, swept at start (D107) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
 | `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you, where it can be opened to try again |
 | `recovery <run>: <error>` | 1 Needs you outcome line, · m (messages); 3 Runs · m (messages) |
@@ -195,8 +197,8 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `sensitive_leftovers[].run`, `n`, `name`, `detail` | 1 Needs you · m (messages); 7 Health |
 | `unreadable_runs[].run`, `detail` | 1 Needs you · m (messages); 7 Health |
 | `unverified_recovery[].run`, `reason` | 1 Needs you · m (messages); 7 Health |
-| `obligations[].name`, `run`, `step`, `opened_at` | 5 Obligations |
-| `obligations.error` (unreadable obligations) | 5 Obligations (unreadable, never "none open") |
+| `obligations[].name`, `run`, `step`, `opened_at` | 5 Status · obligations |
+| `obligations.error` (unreadable obligations) | 5 Status · obligations (unreadable, never "none open") |
 
 ## wait --json and status <id> --json
 
@@ -224,7 +226,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `outer_job` | 7 Health · doctor, next to the console's own outer job |
 | `locks_observable`, `operator_client_running` | 7 Health · doctor |
 | `mode` | 7 Health · doctor (`read-write (not probed)`), next to the console's own write probe, each labelled (D121) |
-| `sensitive_leftovers`, `unreadable_runs`, `unverified_recovery`, `obligations` | 7 Health; 5 Obligations |
+| `sensitive_leftovers`, `unreadable_runs`, `unverified_recovery`, `obligations` | 7 Health; 5 Status · obligations |
 | `executors[].name`, `program_resolves`, `check_declared`, `can_be_verified`, `why_not` (D121) | 7 Health · doctor; 6 Project |
 | `definitions.source`, `ref`, `commit`, `policy`, `error` (D121) | 7 Health · doctor; header |
 
@@ -244,7 +246,7 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | recovery offer (hash or `n`) | 1 Needs you |
 | cancel y/N, naming in the finally phase the step the run is at; Ctrl-] in passthrough | 3 Runs; passthrough |
 | release y/N | 1 Needs you; record view |
-| dismissal note | 5 Obligations |
+| dismissal note | 5 Status · obligations |
 | prune y/N | 7 Health |
 | leaving a take (D105) | approval view |
 | check re-run y/N (D111) | 6 Project |
@@ -261,20 +263,17 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | the `routed` executor column | D132: due in P4 (spec 14.4) |
 | `ordo refresh` | D153: its place in the console comes with P3-3 |
 | `ordo refresh <probe>` | D153: its place in the console comes with P3-3 |
-| `ordo status --probes` | D153: its place in the console comes with P3-3 |
 | `ordo claude ...` | D132: due in P4 |
 
 ## Planned for P3
 
 Spec section 16. A row moves to its table above in the commit that builds it, for the tests compare those tables with the
-code. 5 Obligations becomes 5 Status in all of them (D153).
+code.
 
 | Item | Console place | What the console shows or does |
 |---|---|---|
 | `ordo refresh`, `ordo refresh <probe>` (interactive) | 5 Status · r | the choice of probes, the commands' questions, the document, the hash; one line per run |
-| `ordo status --probes`, with `--json` (safe) | 5 Status; J | the same rows from the same code; `A` on a record shows what the agent sees |
 | run reasons `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` | 5 Status; 3 Runs | the word, and the holder or the end of the window |
-| `refreshes.jsonl` that cannot be read | 5 Status; 7 Health | every result stale, with the reason |
 | prompt: a command's y/N in a refresh | 5 Status · refresh | leaves the probe out on anything but `y` |
 | prompt: the hash of a refresh, `v <number>`, `n` | 5 Status · refresh | the folded view; any run in full |
 | prompt: cancel `y`, `a` or nothing | 5 Status · refresh; 3 Runs | this run, or the whole refresh |
