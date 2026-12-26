@@ -72,7 +72,10 @@ impl Open {
         match &self.answer {
             None | Some(Line::Requested) => true,
             Some(Line::Text(_)) => {
-                let once = matches!(self.question.kind, Kind::YesNo | Kind::Finally);
+                let once = matches!(
+                    self.question.kind,
+                    Kind::YesNo | Kind::Cancel | Kind::Finally
+                );
                 self.about == About::Flow && !once
             }
             Some(_) => false,

@@ -56,6 +56,10 @@ struct Requests {
     finally: BTreeMap<String, FinallyStep>,
     /// Lines for the operator, shown as soon as the terminal is free.
     notes: Vec<String>,
+    /// Whether the runs are those of a refresh.
+    refresh: bool,
+    /// The human cancelled all of it.
+    whole: bool,
 }
 
 impl<H: Human> Attended<H> {
@@ -69,6 +73,8 @@ impl<H: Human> Attended<H> {
                 by_request: Vec::new(),
                 finally: BTreeMap::new(),
                 notes: Vec::new(),
+                refresh: false,
+                whole: false,
             },
         }
     }
@@ -76,6 +82,16 @@ impl<H: Human> Attended<H> {
     /// From now on requests may also name `sub`, the submission taken.
     pub(crate) fn follow(&mut self, sub: &str) {
         self.requests.sub = Some(sub.to_owned());
+    }
+
+    /// From now on the runs are those of a refresh: a cancel can mean all of them (D152).
+    pub(crate) fn runs_a_refresh(&mut self) {
+        self.requests.refresh = true;
+    }
+
+    /// Whether the human cancelled the whole refresh.
+    pub(crate) fn refresh_cancelled(&self) -> bool {
+        self.requests.whole
     }
 
     /// The client itself.
@@ -420,6 +436,25 @@ impl<H: Human> Human for Attended<H> {
             .cancelled
             .entry(run.to_owned())
             .or_insert_with(own);
+    }
+
+    fn cancel_in_refresh(&self, run: &str) -> Option<String> {
+        const OR: &str = "(y), the whole refresh (a), or nothing [N] ";
+        if !self.requests.refresh {
+            return None;
+        }
+        Some(match self.requests.finally.get(run) {
+            None => format!("cancel {run} {OR}"),
+            Some(s) => format!(
+                "{run} is in its finally phase; cancel its finally step {} ({}) {OR}",
+                field(&s.id),
+                s.n
+            ),
+        })
+    }
+
+    fn cancel_refresh(&mut self) {
+        self.requests.whole = true;
     }
 
     fn cancel_of(&self, run: &str) -> Option<Cancelled> {

@@ -142,6 +142,9 @@ pub(super) fn create(
     refresh.runs.iter().map(one).collect()
 }
 
+/// The reason of a run that did not start because the whole refresh was cancelled.
+pub const CANCELLED: &str = "refresh-cancelled";
+
 /// Runs them one after another (D151). What becomes of one does not stop the next (D152).
 pub(super) fn run_all<H: Human>(
     s: &Session,
@@ -151,25 +154,35 @@ pub(super) fn run_all<H: Human>(
     created: Vec<Approved>,
     human: &mut Attended<H>,
 ) -> CmdResult {
+    human.runs_a_refresh();
     let mut ends = Vec::new();
     let of = refresh.runs.len();
     let entries = refresh.document.runs.iter();
     for ((p, entry), created) in refresh.runs.iter().zip(entries).zip(created) {
-        let what = named(&entry.probe, entry.value.as_deref());
-        say!(
-            human,
-            "=== {what} ({} of {of}): {}",
-            ends.len() + 1,
-            entry.run
-        );
-        ends.push(match pinned(p, &entry.approval_sha256, project) {
-            true => s.contained(human, &entry.run, |human| {
-                prun::run(project, store, p, &s.table, created, human)
-            })?,
-            false => changed(store, project, &entry.run, human)?,
-        });
+        let (run, what) = (&entry.run, named(&entry.probe, entry.value.as_deref()));
+        say!(human, "=== {what} ({} of {of}): {run}", ends.len() + 1);
+        let end = |human: &mut Attended<H>| {
+            // `ordo cancel` names a run that waits for its turn too.
+            let reason = match human.refresh_cancelled() {
+                true => Some(CANCELLED),
+                false => human.cancel_request(run).then_some("cancelled"),
+            };
+            if let Some(reason) = reason {
+                human.cancelled(run);
+                return prun::never_started(project, store, p, &s.table, created, reason, human);
+            }
+            if !pinned(p, &entry.approval_sha256, project) {
+                return changed(store, project, run, human);
+            }
+            prun::run(project, store, p, &s.table, created, human)
+        };
+        ends.push(s.contained(human, run, end)?);
     }
-    Ok(exit(&ends, !refresh.missing.is_empty()))
+    Ok(exit(
+        &ends,
+        human.refresh_cancelled(),
+        !refresh.missing.is_empty(),
+    ))
 }
 
 /// Whether the document in memory still is the one that the refresh document pins.
@@ -198,9 +211,12 @@ fn changed(
 }
 
 /// The exit code of a refresh whose runs ended so (spec 13.1).
-fn exit(ends: &[Exit], missing: bool) -> Exit {
+fn exit(ends: &[Exit], cancelled: bool, missing: bool) -> Exit {
     if ends.contains(&Exit::Interrupted) {
         return Exit::Interrupted;
+    }
+    if cancelled {
+        return Exit::Cancelled;
     }
     match missing || ends.iter().any(|e| *e != Exit::Ok) {
         true => Exit::Failed,
@@ -215,10 +231,12 @@ mod tests {
     #[test]
     fn the_exit_code_is_the_first_that_applies() {
         let ok = [Exit::Ok, Exit::Ok];
-        assert_eq!(exit(&ok, false), Exit::Ok);
-        assert_eq!(exit(&ok, true), Exit::Failed);
-        assert_eq!(exit(&[Exit::Ok, Exit::Cancelled], false), Exit::Failed);
+        assert_eq!(exit(&ok, false, false), Exit::Ok);
+        assert_eq!(exit(&ok, false, true), Exit::Failed);
+        let one = [Exit::Ok, Exit::Cancelled];
+        assert_eq!(exit(&one, false, false), Exit::Failed);
+        assert_eq!(exit(&one, true, true), Exit::Cancelled);
         let all = [Exit::Failed, Exit::Interrupted, Exit::Ok];
-        assert_eq!(exit(&all, true), Exit::Interrupted);
+        assert_eq!(exit(&all, true, true), Exit::Interrupted);
     }
 }
