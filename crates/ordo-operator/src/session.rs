@@ -271,7 +271,7 @@ impl Session {
     pub fn prune(&self, human: &mut dyn Human) -> CmdResult {
         let project = self.read_definitions()?;
         human.definitions(&project.config);
-        let list = prune::list(&project.config, &self.store, human)?;
-        list.ask(&self.store, human)
+        let list = prune::list(&project, &self.store, human)?;
+        list.ask(&project, &self.store, human)
     }
 }

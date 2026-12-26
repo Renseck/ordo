@@ -1,19 +1,24 @@
 //! `ordo prune` (spec 12.5, D120): runs past `[retention]` are offered as one list; for each, the
 //! artifact directories its approval document names go first, `runs/<id>/` last, so a failure
-//! keeps the record that says what is left.
+//! keeps the record that says what is left. What it keeps of the runs of probes is D155.
+
+use std::collections::BTreeSet;
 
 use ordo_exec::artifacts::{self, Deletion};
-use ordo_model::ProjectConfig;
+use ordo_model::facts::OperatorClient;
+use ordo_model::pipeline::PipelineKind;
 use ordo_model::project::{Executor, Retention};
-use ordo_model::record::{RunRecord, RunState};
+use ordo_model::record::{RunKind, RunRecord, RunState};
+use ordo_model::refresh::HistoryError;
 use ordo_store::ProjectStore;
 
-use crate::ctx;
+use crate::ctx::{self, Project};
 use crate::driver::internal;
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::human::{Human, Sink, Subject, yes};
 use crate::out::{note, say};
 use crate::recovery;
+use crate::refresh::results;
 
 /// A run to prune: the executors, as approved, under whose `console_root` it may have a
 /// directory.
@@ -42,11 +47,11 @@ pub fn prune<H: Human>(
         return Ok(Exit::Ok);
     }
     let store = ctx::state(&project, true, out)?.store;
-    let list = list(&project.config, &store, out)?;
+    let list = list(&project, &store, out)?;
     if list.offers.is_empty() {
         return done(list.kept);
     }
-    list.ask(&store, &mut human())
+    list.ask(&project, &store, &mut human())
 }
 
 fn no_retention(out: &mut dyn Sink) {
@@ -58,16 +63,17 @@ fn no_retention(out: &mut dyn Sink) {
 
 /// Shows what can be pruned, and what is kept and why.
 pub(crate) fn list(
-    config: &ProjectConfig,
+    project: &Project,
     store: &ProjectStore,
     out: &mut dyn Sink,
 ) -> Result<List, Fail> {
     let mut list = List::default();
-    let Some(retention) = &config.retention else {
+    let Some(retention) = &project.config.retention else {
         no_retention(out);
         return Ok(list);
     };
-    for (run, record) in past(store, retention)? {
+    let past = past(project, store, retention)?;
+    for (run, record) in past.runs {
         match approved_executors(store, &run, &record) {
             Ok(executors) => list.offers.push(Offer { run, executors }),
             Err(why) => {
@@ -75,6 +81,10 @@ pub(crate) fn list(
                 note!(out, "ordo: {run} is kept: {why}");
             }
         }
+    }
+    if let Some(why) = &past.no_history {
+        list.kept += past.probes;
+        note!(out, "ordo: {} runs of probes are kept: {why}", past.probes);
     }
     if list.offers.is_empty() {
         say!(out, "nothing to prune");
@@ -89,8 +99,14 @@ pub(crate) fn list(
 }
 
 impl List {
-    /// Deletes the runs on the list after a yes.
-    pub(crate) fn ask(self, store: &ProjectStore, human: &mut dyn Human) -> CmdResult {
+    /// Deletes the runs on the list after a yes. A run on it can have come to count while the
+    /// question was open, so it is worked out again, and only what is on both goes.
+    pub(crate) fn ask(
+        self,
+        project: &Project,
+        store: &ProjectStore,
+        human: &mut dyn Human,
+    ) -> CmdResult {
         let List { offers, mut kept } = self;
         if offers.is_empty() {
             return done(kept);
@@ -99,8 +115,19 @@ impl List {
         if !yes(human, &Subject::none(), &question) {
             return done(kept);
         }
+        let Some(retention) = &project.config.retention else {
+            return done(kept);
+        };
+        let now = past(project, store, retention)?;
+        let still: BTreeSet<&str> = now.runs.iter().map(|(run, _)| run.as_str()).collect();
         let mut pruned = 0;
         for o in &offers {
+            if !still.contains(o.run.as_str()) {
+                kept += 1;
+                let why = now.no_history.as_deref().unwrap_or(COUNTS_NOW);
+                note!(human, "ordo: {} is kept: {why}", o.run);
+                continue;
+            }
             match o.delete(store) {
                 Ok(()) => pruned += 1,
                 Err(why) => {
@@ -124,18 +151,49 @@ fn done(kept: usize) -> CmdResult {
     ))
 }
 
-/// The runs past `[retention]`, oldest first, with their records.
-fn past(store: &ProjectStore, retention: &Retention) -> Result<Vec<(String, RunRecord)>, Fail> {
-    let mut runs = store.runs().map_err(internal("runs"))?;
+/// Why a run that was on the list is not deleted after all.
+const COUNTS_NOW: &str = "[retention] keeps it now; that changed after the list was shown";
+
+/// The runs past `[retention]` that can be offered, oldest first, with their records.
+struct Past {
+    runs: Vec<(String, RunRecord)>,
+    /// Why no run of a probe is among them, and how many there would have been.
+    no_history: Option<String>,
+    probes: usize,
+}
+
+/// The history that cannot be used, with its file and line.
+fn unusable(e: &HistoryError) -> String {
+    let line = e.line.map(|n| format!(", line {n}")).unwrap_or_default();
+    format!("{}{line}: {}", e.path, e.problem)
+}
+
+fn past(project: &Project, store: &ProjectStore, retention: &Retention) -> Result<Past, Fail> {
+    let runs = store.runs().map_err(internal("runs"))?;
+    // After the runs, so none of them is new to it. Who lives changes no rule here.
+    let look = results::look(store, OperatorClient::Unknown);
+    let pipelines = project.defs.pipelines.values().map(|l| &l.pipeline);
+    let defined = pipelines.filter(|p| p.kind == PipelineKind::Probe);
+    let defined = defined.map(|p| p.id.as_str()).collect();
+    let counting = match look.history {
+        Ok(_) => look.counting(&defined),
+        Err(_) => BTreeSet::new(),
+    };
     let named = store.obligation_runs().map_err(internal("obligations"))?;
     let now = jiff::Timestamp::now();
-    runs.truncate(runs.len().saturating_sub(retention.keep_min_runs as usize));
-    let mut out = Vec::new();
-    for run in runs {
-        if named.contains(&run) {
+    let others = runs.iter().filter(|r| !look.runs.contains_key(*r));
+    let newest = others.rev().take(retention.keep_min_runs as usize);
+    let newest: BTreeSet<&String> = newest.collect();
+    let mut out = Past {
+        runs: Vec::new(),
+        no_history: None,
+        probes: 0,
+    };
+    for run in &runs {
+        if named.contains(run) || newest.contains(run) || counting.contains(run) {
             continue;
         }
-        let Ok(Some(record)) = store.read_record(&run) else {
+        let Ok(Some(record)) = store.read_record(run) else {
             continue;
         };
         let ended = record.ended.as_deref().unwrap_or_default();
@@ -147,9 +205,15 @@ fn past(store: &ProjectStore, retention: &Retention) -> Result<Vec<(String, RunR
         } else {
             retention.keep_days
         };
-        if now.duration_since(ended).as_secs() / 86_400 >= i64::from(days) {
-            out.push((run, record));
+        if now.duration_since(ended).as_secs() / 86_400 < i64::from(days) {
+            continue;
         }
+        if let (RunKind::Probe, Err(e)) = (record.kind, &look.history) {
+            out.no_history = Some(unusable(e));
+            out.probes += 1;
+            continue;
+        }
+        out.runs.push((run.clone(), record));
     }
     Ok(out)
 }

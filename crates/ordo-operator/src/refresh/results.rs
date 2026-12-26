@@ -359,6 +359,29 @@ impl Look {
         all
     }
 
+    /// The runs of the newest attempt that counts, of each probe in `defined` and each value: what
+    /// `ordo prune` keeps (D155). The same rule as in [`Look::results`]. Without a history nobody
+    /// can tell them, so it is for a caller that has one.
+    pub fn counting(&self, defined: &BTreeSet<&str>) -> BTreeSet<String> {
+        let attempts = self.attempts();
+        // Newest first: the first one of a value counts, and one for every value ends its probe.
+        let (mut whole, mut values) = (BTreeSet::new(), BTreeSet::new());
+        let mut out = BTreeSet::new();
+        for a in attempts.iter().filter(|a| defined.contains(&*a.probe)) {
+            if whole.contains(&a.probe) {
+                continue;
+            }
+            if a.every {
+                whole.insert(&a.probe);
+                continue;
+            }
+            if values.insert((&a.probe, &a.value)) {
+                out.extend(a.attempt.run.clone());
+            }
+        }
+        out
+    }
+
     /// The results: the probes that are defined first, then the others, each by id.
     pub fn results(&self, defined: &[Defined], now: Timestamp) -> Vec<ProbeResults> {
         let attempts = self.attempts();

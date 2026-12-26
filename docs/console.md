@@ -67,7 +67,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo refresh` | interactive | none (D153) | its place in the console comes with P3-3: 5 Status |
 | `ordo refresh <probe>` | interactive | none (D153) | the same |
 | `ordo release <run>` | interactive | 1 Needs you · r; record view · r | the run's gates, the re-hash (a mismatch refuses, as exit 13), `release the full record (output, gate values, infos) to the agent? [y/N]`, `already released` |
-| `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
+| `ordo prune` | interactive | 7 Health · p | the offer list, runs kept by an open obligation, why no run of a probe is offered (D155), `delete these N runs? [y/N]`, `no [retention]` and `nothing to prune` (D120) |
 | `ordo dismiss <name>` | interactive | 5 Obligations · d | the obligation, the note prompt; not open (exit 12) and no note (exit 5) as outcome lines |
 | `ordo cancel <id>` | interactive | 3 Runs · c, Ctrl-C; passthrough · Ctrl-] | `cancel the run <id>? [y/N]`, or in the finally phase whether to cancel the step the run is at; requests from other terminals are shown with their unverified labels, and those not applied with the reason (D107) |
 | `ordo cancel --timeout <dur>` | interactive | none (D132) | the console's cancel does not wait for the end |
@@ -116,7 +116,7 @@ Every place below is built since P2-T43 (D126).
 | cancel requests nobody took, swept at start (D107) | start-up screen; 1 Needs you · m (messages); 7 Health · start report |
 | `<run>: no recovery offered: <why>`; an error while the offers are listed (D127) | start-up screen; 1 Needs you, where it can be opened to try again |
 | `recovery <run>: <error>` | 1 Needs you outcome line, · m (messages); 3 Runs · m (messages) |
-| `<run> is kept: <why>` (`ordo prune`, exit 13) | 7 Health · p outcome line |
+| `<run> is kept: <why>`, `<n> runs of probes are kept: <why>` (`ordo prune`, exit 13) | 7 Health · p outcome line |
 | the definitions cannot be read again (D129) | header; 2 Queue outcome line |
 | a run that failed here and could not be repaired (D128) | 1 Needs you, with why; header (`health`); 1 Needs you · m (messages) |
 | how a take, a start, a recovery or a release ended (also on the outcome line) | 1 Needs you · m (messages), for every one of this console |
