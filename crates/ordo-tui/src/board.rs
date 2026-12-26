@@ -28,6 +28,8 @@ pub(crate) enum Act {
     Prune,
     /// Look for the interrupted runs again.
     Look,
+    /// Show or hide the runs of probes that were not released.
+    Probes,
     /// Ask whether to release this run's record.
     Release(String),
     /// Ask for the note that dismisses this obligation.
