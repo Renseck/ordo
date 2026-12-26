@@ -179,7 +179,9 @@ fn next(
         }
         if !events.poll(LOOK)? && !(console.quiet_after(LOOK) && found(events)?) {
             console.looked(LOOK);
-            if changed() {
+            // One more look ends the quiet moment. With a drawing before it, a key that comes while a
+            // slow machine draws would start that moment again, every time.
+            if changed() && !console.quiet_after(LOOK) {
                 return Ok(None);
             }
             continue;
@@ -449,6 +451,39 @@ mod tests {
         let mut steps = vec![Step::Nothing, Step::Nothing];
         steps.extend(keys(text));
         steps
+    }
+
+    #[test]
+    fn no_drawing_comes_between_the_two_looks_that_end_a_quiet_moment_d141() {
+        let Some(mut o) = Operated::new("two-looks") else {
+            return;
+        };
+        let sub = o.f.queue(1, "true");
+        o.take(&sub);
+        o.until("approve: type");
+        o.c.returned();
+        let mut steps = keys("9");
+        steps.extend(later("1"));
+        let mut script = Script {
+            steps: steps.into(),
+            nothing: false,
+        };
+        // Something else to draw is there at every look, as after a drawing that took long.
+        let mut turn = |o: &mut Operated| {
+            let input = next(&mut script, &mut o.c, &|| true);
+            let input = input.unwrap_or_else(|e| panic!("{e}"));
+            let typed = input.is_some();
+            if let Some(input) = input {
+                o.c.input(input);
+            }
+            (typed, script.steps.len())
+        };
+        assert_eq!(turn(&mut o), (true, 3), "the key is read, and dropped");
+        assert!(o.see().contains("n to decline >  "));
+        assert_eq!(turn(&mut o), (false, 1), "both looks, then the drawing");
+        assert_eq!(turn(&mut o), (true, 0));
+        let seen = o.see();
+        assert!(seen.contains("n to decline > 1"), "{seen}");
     }
 
     #[test]

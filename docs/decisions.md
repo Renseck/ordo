@@ -2187,7 +2187,7 @@ Rejected:
 
 - Removing the entry without a line: the submitter still has to submit it again.
 
-## D141 Input counts again after a quiet moment (amended 2026-12-24)
+## D141 Input counts again after a quiet moment (amended 2026-12-24, 2026-12-26)
 
 Decision: when the prompt line gets another question, and after every answer, the console drops input until none came
 for 100 ms. The quiet moment is one in which the console looked and nothing came; time in which it did not look does
@@ -2208,6 +2208,13 @@ was there and the look does not count. An earlier look needs no such proof: what
 What remains: a row of more than 32 such records counts as an empty look, and two of those end the quiet moment. Each of
 these looks asks the console host. On a busy machine (six copies of the console's tests at once) the 32 take 1.4 ms at
 the median, 117 ms at p99 and 191 ms at most, so input can count up to 0.2 s later there. (P2-T45)
+
+Both looks come before the next drawing (P3-T23). The loop used to draw after the first empty look when the last drawing
+was more than 0.5 s old. When drawings took longer than that, it always was, so there was one look per drawing; a key that
+came meanwhile was dropped and started the quiet moment again, and ten keys 3 s apart had no effect (CI run 51971152543,
+with a log of every event ordo got). Run 51950684527 looks the same and has no such log: a fit, not a proof. What remains:
+keys that come during a drawing are still dropped, so when one drawing takes about as long as the time between two keys
+(about 2.9 s for keys 3 s apart), input can still starve.
 
 The Enter that ends the passthrough of a tty step (D113) counts from 100 ms after the step's end by the clock. After a
 stall, an Enter typed for the step can take its last screen away early; it answers nothing, for the quiet moment starts
