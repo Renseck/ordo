@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::ordo_at;
 
 /// How long the whole text may take. A part that is not ready then is named.
-const ALL: Duration = Duration::from_secs(40);
+const ALL: Duration = Duration::from_secs(120);
 
 /// How long one program that is asked may take.
 const ONE: Duration = Duration::from_secs(20);
@@ -243,6 +243,25 @@ pub fn threads(pid: u32, more: &[&str]) -> (String, String) {
     asked(command, ONE)
 }
 
+/// Temporary: what waits in the console's input buffer (`deaf.ps1`).
+fn waiting(pid: u32, log: &std::path::Path) -> String {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/deaf.ps1");
+    let mut command = Command::new("pwsh");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-File", script, "-Id"])
+        .arg(pid.to_string())
+        .arg("-Log")
+        .arg(log);
+    let (end, text) = asked(command, Duration::from_secs(40));
+    let all = std::fs::read_to_string(log).unwrap_or_default();
+    let all: Vec<&str> = all.lines().collect();
+    let last = all[all.len().saturating_sub(60)..].join("\n    ");
+    format!(
+        "{end}\n{text}\n-- ordo's own log, {} events:\n    {last}",
+        all.len()
+    )
+}
+
 /// The bytes since `from`, escaped, with some before them.
 fn bytes(all: &[u8], from: usize) -> String {
     let (before, since) = all.split_at(from.min(all.len()));
@@ -286,6 +305,7 @@ impl Stall {
             root,
         } = self;
         let (pid, own) = (watch.pid, watch.clone());
+        let log = root.join(format!("events-{pid}.log"));
         let parts: [(&str, Part); 5] = [
             (
                 "the bytes before the first of the last keys",
@@ -305,7 +325,8 @@ impl Stall {
                     let reads = reader_of(pid);
                     let more = ["-Test", &test, "-Reader", &reads];
                     let (end, text) = threads(pid, &more);
-                    format!("{end}\n{text}")
+                    // After them: it takes part in the console.
+                    format!("{end}\n{text}\n-- its input buffer: {}", waiting(pid, &log))
                 }),
             ),
             (

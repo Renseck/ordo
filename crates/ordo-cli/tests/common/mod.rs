@@ -299,6 +299,7 @@ impl Fixture {
         cmd.args(args);
         cmd.cwd(self.repo());
         cmd.env("ORDO_STATE_DIR", self.root.join("state"));
+        cmd.env("ORDO_DIAG_EVENTS", &self.root);
         cmd.env("APPDATA", self.root.join("config"));
         cmd.env("XDG_CONFIG_HOME", self.root.join("config"));
         cmd.env_remove("CLAUDECODE");

@@ -161,8 +161,29 @@ impl Events for Typed {
         event::poll(wait)
     }
     fn read(&mut self) -> std::io::Result<Event> {
-        event::read()
+        let event = event::read();
+        log(&event);
+        event
     }
+}
+
+/// Temporary, never for main: every input event, with its time, in the folder `ORDO_DIAG_EVENTS`.
+fn log(event: &std::io::Result<Event>) {
+    let Some(dir) = std::env::var_os("ORDO_DIAG_EVENTS") else {
+        return;
+    };
+    let name = format!("events-{}.log", std::process::id());
+    let file = std::path::Path::new(&dir).join(name);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let ms = since.unwrap_or_default().as_millis() % 86_400_000;
+    let (s, ms) = (ms / 1000, ms % 1000);
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    let line = format!("{h:02}:{m:02}:{s:02}.{ms:03} {event:?}\n");
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file);
+    let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
 /// The next input, or `None` when there is something else to draw. `console` is told of every
