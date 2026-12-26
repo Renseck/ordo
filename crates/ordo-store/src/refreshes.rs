@@ -25,7 +25,8 @@ impl ProjectStore {
     }
 
     /// Appends with `write`. A whole line that could not be flushed would name runs that nobody made, so
-    /// what a failed write left is cut off again.
+    /// what a failed write left is cut off again. A file that this made goes too: an empty one would hide
+    /// that the history is missing.
     fn append_or_undo(
         &self,
         line: &RefreshLine,
@@ -34,10 +35,14 @@ impl ProjectStore {
         std::fs::create_dir_all(self.dir())?;
         let path = self.refreshes_path();
         let lock = self.dir().join("refreshes.lock");
+        let missing = !path.exists();
         append_with(&path, &lock, line, |f, line, before| {
             let written = write(f, line);
             if written.is_err() {
                 let _ = shorten(&path, before);
+                if missing && before == 0 {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
             written
         })
@@ -194,10 +199,15 @@ mod tests {
                 );
             }
         }
-        // Without a file there was no line either.
-        std::fs::remove_file(s.refreshes_path()).unwrap_or_else(|e| panic!("{e}"));
-        assert!(s.append_or_undo(&line("f-2"), whole).is_err());
-        assert_eq!(s.refreshes(), Ok(Some(Vec::new())));
+        // A file that was missing is still missing, and an empty one is not taken away.
+        for write in [whole, part, nothing] {
+            std::fs::remove_file(s.refreshes_path()).unwrap_or_else(|e| panic!("{e}"));
+            assert!(s.append_or_undo(&line("f-2"), write).is_err());
+            assert_eq!(s.refreshes(), Ok(None));
+            std::fs::write(s.refreshes_path(), "").unwrap_or_else(|e| panic!("{e}"));
+            assert!(s.append_or_undo(&line("f-2"), write).is_err());
+            assert_eq!(s.refreshes(), Ok(Some(Vec::new())));
+        }
         let _ = std::fs::remove_dir_all(s.dir());
     }
 

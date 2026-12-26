@@ -2147,7 +2147,8 @@ file. The human can move it aside; `docs/cli.md` says how. Then:
 - Such runs are ordered among themselves by run id, which starts with the time of their creation. That order only decides
   which of several stale results is shown first.
 - While a line cannot be read, all attempts are ordered by run id, for the same reason: every result is stale then.
-- A file that is missing while runs with a `refresh` exist is told as missing. It does not read as "no history".
+- A file that is missing while runs with a `refresh` exist is told as missing, and one without a whole line as having no
+  line. Neither reads as "no history".
 
 A run's `started` here is its first tree check between its approval and its first step, once that step has started. When
 that check is not in the journal it is the start of the step; a later check, of a clean-up, never counts. A run in which
