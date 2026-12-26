@@ -246,7 +246,9 @@ pub fn exists(p: &Path) -> bool {
 
 /// A session of `ordo <args>` in a pseudo-terminal, so it sees a terminal as the human's would.
 pub struct Pty {
-    child: Box<dyn portable_pty::Child + Send + Sync>,
+    child: std::cell::RefCell<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// Everything that was typed.
+    sent: Vec<Sent>,
     writer: Box<dyn std::io::Write + Send>,
     output: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     /// Dropped once the process exited, so the reader sees the end of the output.
@@ -254,6 +256,15 @@ pub struct Pty {
     /// Signals that the reader thread has read everything.
     drained: std::sync::mpsc::Receiver<()>,
     size: (u16, u16),
+}
+
+/// Something that was typed.
+struct Sent {
+    keys: String,
+    at: std::time::SystemTime,
+    /// How much output there was before it.
+    seen: usize,
+    written: bool,
 }
 
 impl Fixture {
@@ -323,7 +334,8 @@ impl Fixture {
             let _ = writer.write_all(b"\x1b[1;1R");
         }
         Pty {
-            child,
+            child: child.into(),
+            sent: Vec::new(),
             writer,
             output,
             master: Some(pair.master),
@@ -357,10 +369,9 @@ impl Pty {
             if text.contains(needle) {
                 return text;
             }
-            assert!(
-                std::time::Instant::now() < until,
-                "never saw {needle:?} in:\n{text}"
-            );
+            if std::time::Instant::now() > until {
+                self.never(&format!("{needle:?}"), &text);
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
@@ -386,12 +397,49 @@ impl Pty {
             if is(&text) {
                 return text;
             }
-            assert!(
-                std::time::Instant::now() < until,
-                "never saw {what} in:\n{text}"
-            );
+            if std::time::Instant::now() > until {
+                self.never(what, &text);
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// Fails for `what`, which never came on the screen `text`. Tells when the last keys were typed
+    /// and what the terminal did since, for a failure that only CI shows.
+    pub fn never(&self, what: &str, text: &str) -> ! {
+        let state = match self.child.borrow_mut().try_wait() {
+            Ok(None) => "is alive".to_owned(),
+            Ok(Some(status)) => format!("ended, exit {}", status.exit_code()),
+            Err(e) => format!("cannot be looked at: {e}"),
+        };
+        let bytes = self.bytes();
+        let (width, height) = self.size;
+        let now = std::time::SystemTime::now();
+        let told = |sent: &Sent| {
+            let ago = now.duration_since(sent.at).unwrap_or_default();
+            let day = sent.at.duration_since(std::time::UNIX_EPOCH);
+            let ms = day.unwrap_or_default().as_millis() % 86_400_000;
+            let was = screen::Screen::after(&bytes[..sent.seen], width.into(), height.into());
+            format!(
+                "  {:?} at {:02}:{:02}:{:02}.{:03} UTC, {:.1} s ago{}; since then {} bytes of output, the screen {}\n",
+                sent.keys,
+                ms / 3_600_000,
+                ms / 60_000 % 60,
+                ms / 1000 % 60,
+                ms % 1000,
+                ago.as_secs_f64(),
+                if sent.written { "" } else { ", NOT WRITTEN" },
+                bytes.len() - sent.seen,
+                if was.text() == text {
+                    "is the same"
+                } else {
+                    "changed"
+                },
+            )
+        };
+        let from = self.sent.len().saturating_sub(12);
+        let sent: String = self.sent[from..].iter().map(told).collect();
+        panic!("never saw {what}; the process {state}; typed last:\n{sent}on the screen:\n{text}");
     }
 
     /// Gives the terminal another size.
@@ -409,25 +457,31 @@ impl Pty {
 
     /// The process.
     pub fn pid(&self) -> u32 {
-        self.child.process_id().unwrap_or_default()
+        self.child.borrow().process_id().unwrap_or_default()
     }
 
     /// Types `line` and Enter.
     pub fn type_line(&mut self, line: &str) {
-        let _ = self.writer.write_all(format!("{line}\r").as_bytes());
-        let _ = self.writer.flush();
+        self.type_bytes(format!("{line}\r").as_bytes());
     }
 
     /// Types raw bytes, without Enter.
     pub fn type_bytes(&mut self, bytes: &[u8]) {
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        let seen = self.bytes().len();
+        let at = std::time::SystemTime::now();
+        let written = self.writer.write_all(bytes);
+        self.sent.push(Sent {
+            keys: String::from_utf8_lossy(bytes).into_owned(),
+            at,
+            seen,
+            written: written.and_then(|()| self.writer.flush()).is_ok(),
+        });
     }
 
     /// Kills the process, as a crash would (no clean-up runs in it), and reaps it.
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.get_mut().kill();
+        let _ = self.child.get_mut().wait();
     }
 
     /// Closes the terminal's window. On Linux the terminal is still held by the reader, so the
@@ -443,23 +497,16 @@ impl Pty {
         }
     }
 
-    /// Whether the process ends within `limit`; [`Pty::wait`] has its exit code.
-    pub fn ends_within(&mut self, limit: std::time::Duration) -> bool {
-        let until = std::time::Instant::now() + limit;
-        while std::time::Instant::now() < until {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        false
+    /// Whether the process ended; [`Pty::wait`] has its exit code.
+    pub fn ended(&self) -> bool {
+        matches!(self.child.borrow_mut().try_wait(), Ok(Some(_)))
     }
 
     /// Waits for the exit code (30 s at most).
     pub fn wait(&mut self) -> u32 {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            if let Ok(Some(status)) = self.child.try_wait() {
+            if let Ok(Some(status)) = self.child.get_mut().try_wait() {
                 // The process may exit before the PTY delivered all of its output: close the
                 // PTY and wait for the reader to reach the end, so `text()` is complete.
                 drop(self.master.take());
@@ -469,7 +516,7 @@ impl Pty {
                 return status.exit_code();
             }
             if std::time::Instant::now() > until {
-                let _ = self.child.kill();
+                let _ = self.child.get_mut().kill();
                 panic!("ordo did not exit:\n{}", self.text());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
