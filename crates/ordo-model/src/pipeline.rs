@@ -53,7 +53,7 @@ pub struct Pipeline {
 pub enum PipelineKind {
     /// Started by the human, from a start request or `ordo start`.
     Pipeline,
-    /// Started by the console's refresh (P3).
+    /// Run by a refresh (`ordo refresh`).
     Probe,
 }
 

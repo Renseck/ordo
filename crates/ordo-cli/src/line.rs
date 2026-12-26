@@ -48,6 +48,12 @@ pub fn start(project: Option<&Path>, id: &str, pairs: &[String]) -> CmdResult {
     flows::start(project, id, pairs, &mut Stdio, Term::start)
 }
 
+/// `ordo refresh [<probe>...]` (spec 16.2, D153).
+pub fn refresh(project: Option<&Path>, probes: &[String]) -> CmdResult {
+    executes("refresh")?;
+    ordo_operator::refresh::refresh(project, probes, &mut Stdio, Term::start)
+}
+
 /// `ordo release <run>` (spec 12.4).
 pub fn release(project: Option<&Path>, run: &str) -> CmdResult {
     decides("release")?;

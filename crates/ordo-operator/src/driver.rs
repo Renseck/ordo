@@ -1352,7 +1352,18 @@ impl Blocked {
         }
     }
 
-    fn fields(&self) -> Value {
+    /// What the engine gets.
+    pub fn input(&self) -> Input {
+        match self {
+            Blocked::Lock { .. } => Input::LocksBusy {
+                holder: self.name(),
+            },
+            Blocked::Order(_) => Input::LockOrder { runs: self.name() },
+        }
+    }
+
+    /// What the journal says.
+    pub fn fields(&self) -> Value {
         match self {
             Blocked::Lock { lock, holder } => {
                 let holder = match holder {
@@ -1365,8 +1376,9 @@ impl Blocked {
         }
     }
 
-    fn line(&self) -> String {
-        let why = match self {
+    /// Why, for a human.
+    pub fn why(&self) -> String {
+        match self {
             Blocked::Lock { lock, holder } => match holder {
                 Holder::Run(run) => format!("lock {lock} is held by run {run}"),
                 Holder::Journal(run) => {
@@ -1378,8 +1390,11 @@ impl Blocked {
                 "starting now could deadlock with {} (lock order)",
                 runs.join(", ")
             ),
-        };
-        format!("blocked: {why}; waiting (Ctrl-C to cancel)")
+        }
+    }
+
+    fn line(&self) -> String {
+        format!("blocked: {}; waiting (Ctrl-C to cancel)", self.why())
     }
 }
 

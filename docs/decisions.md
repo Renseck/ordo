@@ -778,14 +778,17 @@ Rejected:
 
 - Per-pipeline errors that block only that pipeline: a partial config.
 
-## D52 Probes in P1 (amended by D148)
+## D52 Probes in P1 (amended by D148, D153)
 
 Decision: probe pipelines are parsed and validated in full, so the schema is stable; `start` refuses `kind = "probe"`
 until P3. (S7.1)
 
 Amended in P3-T3: nothing had refused them. Now `ordo start`, `ordo submit pipeline`, `ordo validate` of a start request
-and the take of one that is queued already do, before any form, command or lock: exit 10, "probes run from the
-console's refresh (P3)". The take ends the run `rejected`, `invalid`.
+and the take of one that is queued already do, before any form, command or lock: exit 10. The take ends the run
+`rejected`, `invalid`.
+
+Amended in P3-T11: the refusal names `ordo refresh <probe>`, which is what runs a probe now (D153). Its text was "probes
+run from the console's refresh (P3)".
 
 Rationale: the schema must not change when P3 adds probe execution.
 

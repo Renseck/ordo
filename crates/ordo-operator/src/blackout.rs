@@ -36,6 +36,12 @@ pub fn check(config: &ProjectConfig, locks: &[String], expected: Option<&str>) -
     blocked(windows, locks, Timestamp::now(), expected)
 }
 
+/// What the journal says of a window that holds up a run.
+pub fn fields(hit: &Hit) -> Value {
+    json!({ "reason": "blackout", "lock": hit.lock, "resource": hit.resource,
+            "until": hit.until.to_string() })
+}
+
 /// A window for a human: what it is on and when it ends.
 pub fn told(hit: &Hit) -> String {
     format!(
@@ -108,15 +114,11 @@ fn wait_in(
 ) -> Input {
     loop {
         let until = hit.until.to_string();
-        let _ = journal(
-            "blocked",
-            json!({ "reason": "blackout", "lock": hit.lock, "resource": hit.resource, "until": until }),
-        );
+        let _ = journal("blocked", fields(hit));
         say!(
             human,
-            "blocked: blackout on {} (window {}) until {until}; waiting (Ctrl-C to cancel or override)",
-            field(&hit.lock),
-            field(&hit.resource)
+            "blocked: {}; waiting (Ctrl-C to cancel or override)",
+            told(hit)
         );
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));

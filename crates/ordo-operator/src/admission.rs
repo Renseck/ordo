@@ -232,7 +232,7 @@ impl<T> Admission<T> {
 }
 
 /// A run in the table.
-pub(crate) struct Entered<'a, T> {
+pub(crate) struct Entered<'a, T = Locks> {
     table: &'a Admission<T>,
     run: String,
 }

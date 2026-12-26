@@ -222,6 +222,7 @@ fn name(flow: &FlowView) -> String {
         | FlowKind::Offer(x)
         | FlowKind::Release(x)
         | FlowKind::Dismiss(x) => x.as_str(),
+        FlowKind::Refresh => "refresh",
         FlowKind::Prune => "prune",
         FlowKind::Check => "check",
         FlowKind::Leftovers => "deletion",

@@ -459,7 +459,7 @@
           "const": "pipeline"
         },
         {
-          "description": "Started by the console's refresh (P3).",
+          "description": "Run by a refresh (`ordo refresh`).",
           "type": "string",
           "const": "probe"
         }

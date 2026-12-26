@@ -5,7 +5,7 @@
 //! waivers and finally offers ask the human in this terminal. Only the operator client calls it,
 //! after the human approved (hard rule 3).
 
-use crate::admission::{Admission, Claim, Start};
+use crate::admission::{Admission, Claim, Entered, Start};
 use crate::driver::{Attempt, Blocked};
 use crate::human::{self, Human, Phase, Subject, YesNo, operator, yes_no};
 use crate::out::{note, say};
@@ -237,6 +237,9 @@ fn warning(code: &str, detail: String) -> Warning {
     }
 }
 
+/// The journal event that says what a run of a refresh did not wait for: the fields of `blocked`.
+pub const NOT_WAITED: &str = "not-waited";
+
 /// Which locks a wait is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -439,15 +442,24 @@ impl<'a> Driver<'a> {
         Ok(Some(match self.attempt(want)? {
             Ok(None) => Input::LocksAcquired,
             Ok(Some(why)) => {
-                let holder = why.name();
+                let input = why.input();
+                if !self.engine.waits() {
+                    self.not_waited(&why.why(), why.fields(), human);
+                }
                 self.blocked = Some(why);
-                Input::LocksBusy { holder }
+                input
             }
             Err(e) => {
                 let journal = |ev: &str, fields: Value| self.journal(ev, fields);
                 lock_failed(&e, &journal, human)
             }
         }))
+    }
+
+    /// A run of a refresh does not wait for this (D151): it is told and journaled, and the run ends.
+    fn not_waited(&self, why: &str, fields: Value, human: &mut dyn Human) {
+        let _ = self.journal(NOT_WAITED, fields);
+        say!(human, "{why}; a run of a refresh does not wait");
     }
 
     fn hold(&mut self, want: Want, h: Locks, locks: Vec<String>) {
@@ -776,7 +788,7 @@ impl<'a> Driver<'a> {
     }
 
     /// D49, D88: the blackout check before a run step.
-    fn check_blackout(&mut self) -> Result<Input, Fail> {
+    fn check_blackout(&mut self, human: &mut dyn Human) -> Result<Input, Fail> {
         let (locks, expected) = self.step_resources()?;
         let hit = crate::blackout::check(&self.project.config, &locks, expected);
         let Some(hit) = hit else {
@@ -786,6 +798,13 @@ impl<'a> Driver<'a> {
             return Ok(Input::BlackoutClear);
         }
         let until = hit.until.to_string();
+        if !self.engine.waits() {
+            self.not_waited(
+                &crate::blackout::told(&hit),
+                crate::blackout::fields(&hit),
+                human,
+            );
+        }
         self.blackout = Some(hit);
         Ok(Input::BlackoutBlocked { until })
     }
@@ -862,7 +881,7 @@ impl<'a> Driver<'a> {
             Action::AcquireLocks => self.acquire(Want::Run, human)?,
             Action::AcquireStepLocks => self.acquire(Want::Step, human)?,
             Action::WaitForLocks { holder } => Some(self.wait(holder, human)?),
-            Action::CheckBlackout => Some(self.check_blackout()?),
+            Action::CheckBlackout => Some(self.check_blackout(human)?),
             Action::WaitForBlackout { .. } => Some(self.wait_blackout(human)?),
             Action::CheckTrees => Some(self.check_trees(false)),
             Action::CheckTreesSinceOffer => Some(self.check_trees(true)),
@@ -915,6 +934,16 @@ fn release(held: &mut Option<Locks>) {
     }
 }
 
+/// A run that is on disk with its approval and did nothing yet.
+pub(crate) struct Approved {
+    start: Instant,
+    /// The time of its `created` event.
+    created_at: String,
+    by: String,
+    /// When it was approved.
+    at: String,
+}
+
 /// Runs an approved pipeline: journal, locks, re-checks, steps, approve steps, waivers, finally
 /// steps, then the record. Returns the run's exit code as `wait` would.
 pub fn execute(
@@ -925,62 +954,51 @@ pub fn execute(
     human: &mut dyn Human,
 ) -> CmdResult {
     human.phase(Phase::Run);
-    let start = Instant::now();
     // Approved now: this is its place among the runs that wait for their locks (D103).
+    let entered = enter(table, p);
+    let approved = approve(project, store, p, None)?;
+    run_in(project, store, p, table, entered, approved, human)
+}
+
+/// Runs one that [`approve`] put on disk: a run of a refresh, whose turn it is.
+pub(crate) fn run(
+    project: &Project,
+    store: &ProjectStore,
+    p: &PPrepared,
+    table: &Admission,
+    approved: Approved,
+    human: &mut dyn Human,
+) -> CmdResult {
+    human.phase(Phase::Run);
+    let entered = enter(table, p);
+    run_in(project, store, p, table, entered, approved, human)
+}
+
+fn enter<'a>(table: &'a Admission, p: &PPrepared) -> Entered<'a> {
     let steps = p.steps.iter().map(|s| step_own_locks(p, s));
-    let entered = table.enter(Claim::new(&p.run_id, &p.run_locks, steps));
+    table.enter(Claim::new(&p.run_id, &p.run_locks, steps))
+}
+
+/// Puts a run that the human approved on disk: `created`, the approval document, for a run of a
+/// refresh that document too, and `approved`.
+pub(crate) fn approve(
+    project: &Project,
+    store: &ProjectStore,
+    p: &PPrepared,
+    refresh: Option<&str>,
+) -> Result<Approved, Fail> {
+    let start = Instant::now();
     // D36: a run with choices commands exists from the take.
     let created_at = p.pre.as_ref().map_or_else(now, |r| r.created.t.clone());
     if p.pre.is_none() {
         store.create_run(&p.run_id).map_err(internal("run"))?;
     }
-    let by = operator();
-    let mut d = Driver {
-        project,
-        store,
-        p,
-        engine: if p.recovery.is_some() {
-            Run::recovery(plan(p, human.shares_terminal()))
-        } else {
-            Run::new(plan(p, human.shares_terminal()))
-        },
-        done: Done {
-            ran: (0..p.steps.len()).map(|_| None).collect(),
-            approved: vec![None; p.steps.len()],
-        },
-        approvals: p
-            .pre
-            .iter()
-            .flat_map(|r| r.approvals.iter().cloned())
-            .chain(std::iter::once(Approval {
-                what: "run".into(),
-                by: by.clone(),
-                at: now(),
-                sha256: p.doc_sha256.clone(),
-                lints: p.lints.clone(),
-                note: None,
-            }))
-            .collect(),
-        by: by.clone(),
-        run_held: None,
-        step_held: None,
-        step_locks: Vec::new(),
-        want: Want::Run,
-        table,
-        blocked: None,
-        started_at: None,
-        start,
-        journaled: vec![false; p.steps.len()],
-        journal_failed: vec![None; p.steps.len()],
-        blackout: None,
-        finally_at: None,
-        overridden: Default::default(),
-        trees_now: Vec::new(),
-        obligations: ObligationsRecord::default(),
+    let journal = |ev: &str, fields: Value| {
+        let written = store.append_event(&p.run_id, &event(ev, start, fields));
+        written.map_err(internal("journal"))
     };
     if p.pre.is_none() {
-        d.journal("created", created_fields(p))
-            .map_err(internal("journal"))?;
+        journal("created", created_fields(p))?;
     }
     // D47, D85: the approved document is history for crash recovery; the bytes stored are the
     // bytes whose sha256 the human typed.
@@ -994,6 +1012,12 @@ pub fn execute(
     store
         .write_approval(&p.run_id, doc.as_bytes())
         .map_err(internal("approval.json"))?;
+    if let Some(text) = refresh {
+        store
+            .write_refresh(&p.run_id, text.as_bytes())
+            .map_err(internal("refresh.json"))?;
+    }
+    let by = operator();
     let mut approved = json!({ "sha256": p.doc_sha256, "by": by });
     if let Some(refresh) = &p.refresh {
         let of = json!({ "refresh": refresh, "probe": p.probe });
@@ -1003,8 +1027,7 @@ pub fn execute(
     if let (Some(_), Some(run)) = (&p.refresh, p.choices_run()) {
         crate::pipeline::merge(&mut approved, json!({ "choices_run": run }));
     }
-    d.journal("approved", approved)
-        .map_err(internal("journal"))?;
+    journal("approved", approved)?;
     // D91: the interrupted run names its recovery run only now, with the approval stored: a
     // death before this point leaves it to be offered again; after it, this run is itself
     // recoverable from its own approval document.
@@ -1012,6 +1035,77 @@ pub fn execute(
     if let Origin::Request { sub, .. } = &p.origin {
         let _ = store.finish_take(sub);
     }
+    Ok(Approved {
+        start,
+        created_at,
+        by,
+        at: now(),
+    })
+}
+
+/// The driver of a run that did nothing yet.
+fn driver<'a>(
+    project: &'a Project,
+    store: &'a ProjectStore,
+    p: &'a PPrepared,
+    table: &'a Admission,
+    approved: &Approved,
+    human: &dyn Human,
+) -> Driver<'a> {
+    let plan = plan(p, human.shares_terminal());
+    let engine = match (&p.recovery, &p.refresh) {
+        (Some(_), _) => Run::recovery(plan),
+        (None, Some(_)) => Run::refreshed(plan),
+        (None, None) => Run::new(plan),
+    };
+    let own = Approval {
+        what: "run".into(),
+        by: approved.by.clone(),
+        at: approved.at.clone(),
+        sha256: p.doc_sha256.clone(),
+        lints: p.lints.clone(),
+        note: None,
+    };
+    let before = p.pre.iter().flat_map(|r| r.approvals.iter().cloned());
+    Driver {
+        project,
+        store,
+        p,
+        engine,
+        done: Done {
+            ran: (0..p.steps.len()).map(|_| None).collect(),
+            approved: vec![None; p.steps.len()],
+        },
+        approvals: before.chain(std::iter::once(own)).collect(),
+        by: approved.by.clone(),
+        run_held: None,
+        step_held: None,
+        step_locks: Vec::new(),
+        want: Want::Run,
+        table,
+        blocked: None,
+        started_at: None,
+        start: approved.start,
+        journaled: vec![false; p.steps.len()],
+        journal_failed: vec![None; p.steps.len()],
+        blackout: None,
+        finally_at: None,
+        overridden: Default::default(),
+        trees_now: Vec::new(),
+        obligations: ObligationsRecord::default(),
+    }
+}
+
+fn run_in(
+    project: &Project,
+    store: &ProjectStore,
+    p: &PPrepared,
+    table: &Admission,
+    entered: Entered,
+    approved: Approved,
+    human: &mut dyn Human,
+) -> CmdResult {
+    let mut d = driver(project, store, p, table, &approved, human);
     let mut actions: VecDeque<Action> =
         d.engine.input(Input::Approved).map_err(engine_fail)?.into();
     let mut ended = None;
@@ -1046,7 +1140,7 @@ pub fn execute(
     release(&mut d.step_held);
     entered.leave();
     let (state, reason) = ended.unwrap_or((RunState::Failed, Some("engine")));
-    finish(&d, state, reason, created_at, human)
+    finish(&d, state, reason, approved.created_at, human)
 }
 
 /// Feeds the engine until it ends the run.

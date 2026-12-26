@@ -49,16 +49,22 @@ impl Exit {
     /// Every code with its meaning, in order: the table `ordo help exit-codes` prints.
     pub const TABLE: &'static [(Exit, &'static str)] = &[
         (Exit::Ok, "done; wait/approve: run succeeded"),
-        (Exit::Failed, "wait/approve: run failed"),
+        (
+            Exit::Failed,
+            "wait/approve: run failed; refresh: a run failed or was cancelled, or a probe was not prepared",
+        ),
         (Exit::Usage, "usage error"),
-        (Exit::Cancelled, "wait/approve: run cancelled"),
+        (
+            Exit::Cancelled,
+            "wait/approve: run cancelled; refresh: all of it was cancelled",
+        ),
         (
             Exit::Interrupted,
             "wait/approve: interrupted, unknown_on_target, or the operator client died during the run",
         ),
         (
             Exit::Rejected,
-            "wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); dismiss: no note, nothing dismissed (D90)",
+            "wait/approve: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); dismiss: no note, nothing dismissed (D90); refresh: declined",
         ),
         (Exit::Timeout, "wait: timeout before the condition held"),
         (Exit::Withheld, "output withheld (not released)"),

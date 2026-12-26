@@ -990,3 +990,107 @@ fn the_retry_deletes_the_files_of_its_question_only_d112() {
     assert!(!first.exists());
     assert!(second.exists(), "nobody was asked about it");
 }
+
+/// A console with an executor check and the probe `watch`, whose step runs until `stop` exists.
+fn with_a_probe(tag: &str) -> Option<Console> {
+    let c = with_a_check(tag)?;
+    let stop = c.f.slashes(&c.f.root.join("stop"));
+    let text = format!(
+        "schema = 1\nid = \"watch\"\nkind = \"probe\"\ntitle = \"watch\"\nstale_after = \"1h\"\n\
+         [[stages]]\nid = \"only\"\n[[stages.steps]]\nid = \"look\"\ntype = \"run\"\n\
+         executor = \"sh\"\ntimeout = \"1m\"\nno_gates = \"demo\"\n\
+         script = \"while [ ! -e '{stop}' ]; do :; done\"\n"
+    );
+    c.f.put("pipelines/watch.toml", &text);
+    c.f.commit();
+    Some(c)
+}
+
+/// Types the hash of the refresh document that `flow` shows.
+fn approve_refresh(c: &Console, flow: u64) {
+    let asked = c.question(flow, true);
+    assert_eq!(
+        (asked.question.kind, &asked.question.subject.run),
+        (Kind::RunHash, &None)
+    );
+    let sha = asked.question.subject.sha256.unwrap_or_default();
+    let view = c.s.view(flow).unwrap_or_default();
+    assert!(
+        view.contains(&format!("refresh document sha256: {sha}")),
+        "{view}"
+    );
+    c.say(flow, true, &sha[..8]);
+}
+
+#[test]
+fn a_refresh_and_the_executor_checks_refuse_each_other_between_every_step_d111() {
+    let Some(c) = with_a_probe("check-refresh") else {
+        return;
+    };
+    assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
+    let stops = Stops::new(&c);
+    // The refresh is there before the checks are reserved: they look once more, and give way.
+    let check = ok(c.s.check_again());
+    c.say(check, true, "y");
+    stops.wait(Point::Answered);
+    let refresh = ok(c.s.refresh(&[]));
+    stops.go_on();
+    stops.wait(Point::Reserved);
+    stops.go_on();
+    let end = c.end(check);
+    assert_eq!(end.exit, Exit::State);
+    let message = end.message.unwrap_or_default();
+    assert!(message.contains("the refresh is under way"), "{message}");
+
+    // From the choice of the probes until the last run ended.
+    let refused = |what: &str| {
+        let end = c.end(ok(c.s.check_again()));
+        assert_eq!(end.exit, Exit::State, "{what}");
+    };
+    c.question(refresh, true);
+    refused("at the question");
+    assert_eq!(why(c.s.refresh(&[])), "it is open already");
+    assert_eq!(c.s.close(), Err(vec![Cause::Refresh]));
+    approve_refresh(&c, refresh);
+    c.until("running step", |s| {
+        let at = |f: &crate::supervisor::FlowView| matches!(f.phase, Phase::Step { .. });
+        s.flows().iter().any(at).then_some(())
+    });
+    refused("while a run is at its step");
+    assert_eq!(c.s.close(), Err(vec![Cause::Run(c.run(refresh))]));
+    std::fs::write(c.f.root.join("stop"), "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.end(refresh).exit, Exit::Ok);
+    assert_eq!(checks_ran(&c), 1);
+
+    // The checks are reserved first: no refresh begins until they ended.
+    let check = ok(c.s.check_again());
+    c.say(check, true, "y");
+    stops.wait(Point::Answered);
+    stops.go_on();
+    stops.wait(Point::Reserved);
+    let message = why(c.s.refresh(&[]));
+    assert!(message.contains("the executor checks run"), "{message}");
+    stops.go_on();
+    assert_eq!(c.end(check).exit, Exit::Ok);
+    assert_eq!(checks_ran(&c), 2);
+    let refresh = ok(c.s.refresh(&[]));
+    approve_refresh(&c, refresh);
+    assert_eq!(c.end(refresh).exit, Exit::Ok);
+}
+
+#[test]
+fn an_open_recovery_offer_refuses_a_refresh_d157() {
+    let Some(f) = Fixture::new("offer-refresh") else {
+        return;
+    };
+    let run = f.crashed();
+    let s = Supervisor::new(Arc::new(f.session()));
+    assert!(why(s.refresh(&[])).contains("were not looked for yet"));
+    ok(s.start_up());
+    assert_eq!(s.offers(), std::slice::from_ref(&run));
+    let message = why(s.refresh(&[]));
+    assert!(
+        message.contains(&format!("answer the recovery offer first: {run}")),
+        "{message}"
+    );
+}
