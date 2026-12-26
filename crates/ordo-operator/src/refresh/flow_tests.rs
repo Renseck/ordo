@@ -46,13 +46,13 @@ script = "echo tidied ID"
 no_gates = "cleanup"
 "#;
 
-fn probe(f: &Fixture, id: &str, head: &str, step: &str) {
+pub(super) fn probe(f: &Fixture, id: &str, head: &str, step: &str) {
     let text = PROBE.replace("ID", id);
     let text = text.replace("HEAD", head).replace("STEP", step);
     f.put(&format!("pipelines/{id}.toml"), &text);
 }
 
-fn refresh(s: &Session, probes: &[&str], human: Says) -> (Result<Exit, Fail>, String) {
+pub(super) fn refresh(s: &Session, probes: &[&str], human: Says) -> (Result<Exit, Fail>, String) {
     let probes: Vec<String> = probes.iter().map(|p| (*p).to_owned()).collect();
     let mut human = Attended::new(human, s.store().clone());
     let end = s.flow(&mut human, |store, human| {
@@ -61,7 +61,7 @@ fn refresh(s: &Session, probes: &[&str], human: Says) -> (Result<Exit, Fail>, St
     (end, human.client().shown)
 }
 
-fn exit(end: Result<Exit, Fail>) -> Exit {
+pub(super) fn exit(end: Result<Exit, Fail>) -> Exit {
     end.unwrap_or_else(|f| panic!("{}", f.message))
 }
 

@@ -9,6 +9,8 @@ pub mod page;
 pub mod prepare;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod prune_tests;
 pub mod results;
 
 use ordo_exec::process::sha256_hex;
