@@ -206,6 +206,27 @@ point, without asking. `<id>` is a run id, or a submission id once the human too
 A probe is a pipeline with `kind = "probe"`. It runs only from `ordo refresh`: `start`, `submit pipeline`, `approve` and
 `validate` refuse one. ordo cannot verify that a probe only reads.
 
+With `for_each` a probe is a matrix: one run, and one result, per value of the choice input that it names.
+
+```toml
+schema = 1
+id = "disk"
+kind = "probe"
+title = "disk of {{ inputs.target }}"
+stale_after = "4h"
+for_each = "target"
+
+[inputs.target]
+type = "choice"
+choices.glob = ".ordo/targets/*"
+```
+
+The stages follow as in every pipeline; each run step needs a `timeout`. The values can also come from
+`choices.command`.
+
+`ordo refresh` and `r` in 5 Status of `ordo console` do the same and ask the same. In the console a choice of the probes
+comes first, which approves nothing.
+
 1. The values of each `for_each` are found. A command that lists them asks its own `y/N` first; anything but `y` leaves
    that probe out, and Ctrl-C declines the whole refresh.
 2. ordo shows every run that would start, folded per probe: a line that all runs of the probe have in common stands once

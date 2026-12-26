@@ -1,0 +1,28 @@
+# A probe matrix whose values only a command can list. `release = "none"`: the agent sees its
+# values without a release.
+schema = 1
+id = "unit"
+kind = "probe"
+title = "unit {{ inputs.name }}"
+stale_after = "15m"
+for_each = "name"
+release = "none"
+
+[inputs.name]
+type = "choice"
+choices.command = { executor = "here", script = "echo cron; echo web", timeout = "30s" }
+
+[[stages]]
+id = "ask"
+  [[stages.steps]]
+  id = "state"
+  type = "run"
+  executor = "here"
+  timeout = "1m"
+  script = """
+ordo_gate active yes
+ordo_info since "boot of $ORDO_INPUT_NAME"
+"""
+  [[stages.steps.gates]]
+  name = "active"
+  eq = "yes"

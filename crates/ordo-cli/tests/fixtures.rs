@@ -1,17 +1,38 @@
 //! The P1a fixture pipelines (tests/fixtures/pipelines) end to end: check / approve / real /
 //! post-check over two execution trees with definitions from a ref (D31), a tree that changes
-//! while the run waits (D30, D46), and a reference to a waived gate (D39).
+//! while the run waits (D30, D46), and a reference to a waived gate (D39). And the probe matrix:
+//! its results on the status page with their ages and stale markers (spec 16).
 
 mod common;
 
 use std::path::Path;
 
-use common::{Fixture, code, document_hash, err, record};
+use common::console::{answer, close, console, go, hash_at, press, quit, viewing};
+use common::{Fixture, code, document_hash, err, out, record};
 
 const CHANGE: &str = include_str!("../../../tests/fixtures/pipelines/check-approve-real.toml");
 const CHECK: &str = include_str!("../../../tests/fixtures/pipelines/check.sh");
 const REAL: &str = include_str!("../../../tests/fixtures/pipelines/real.sh");
 const WAIVERS: &str = include_str!("../../../tests/fixtures/pipelines/waivers.toml");
+
+const PROBES: [(&str, &str); 4] = [
+    (
+        ".ordo/pipelines/disk.toml",
+        include_str!("../../../tests/fixtures/pipelines/probe-disk.toml"),
+    ),
+    (
+        ".ordo/scripts/probe-disk.sh",
+        include_str!("../../../tests/fixtures/pipelines/probe-disk.sh"),
+    ),
+    (
+        ".ordo/pipelines/unit.toml",
+        include_str!("../../../tests/fixtures/pipelines/probe-unit.toml"),
+    ),
+    (
+        ".ordo/pipelines/clock.toml",
+        include_str!("../../../tests/fixtures/pipelines/probe-clock.toml"),
+    ),
+];
 
 const PROJECT: &str = r#"schema = 1
 id = "example"
@@ -251,4 +272,64 @@ fn a_gate_that_refers_to_a_waived_value_is_marked_input_waived_d39() {
     assert_eq!(r["steps"][1]["gates"][0]["resolved"]["eq"], "8");
     assert_eq!(r["steps"][1]["gates"][0]["input_waived"], true);
     assert_eq!(r["steps"][1]["outcome"], "passed");
+}
+
+/// The row of the page that starts with the state `state` and is about `name`.
+fn row<'a>(screen: &'a str, state: &str, name: &str) -> Option<&'a str> {
+    let mut rows = screen.lines().map(|l| l.trim_start_matches(['>', ' ']));
+    rows.find(|l| l.starts_with(state) && l.contains(name))
+}
+
+#[test]
+fn the_probe_matrix_is_on_the_status_page_with_ages_and_stale_markers() {
+    let f = Fixture::new("fx-probes");
+    for (path, text) in PROBES {
+        f.put(path, text);
+    }
+    f.put(".ordo/targets/beta", "");
+    two_clones(&f);
+    let mut pty = console(&f);
+    go(&mut pty, "5 Status");
+    let page = |t: &str| t.contains("[5 Status]") && !viewing(t);
+    press(&mut pty, b"r", "3 of 3 chosen", page);
+    let ask = "run choices command for name? [y/N]";
+    press(&mut pty, b"\r", ask, |t| t.contains("3 of 3 chosen"));
+    answer(&mut pty, ask, "y");
+    let prompt = "approve 5 runs: type the first 8 hex digits";
+    let digits = hash_at(&mut pty, prompt, "refresh document sha256: ");
+    answer(&mut pty, prompt, &digits);
+    // One value fails its gate, and the others run all the same.
+    pty.shows(&["ended, exit 1"]);
+    close(&mut pty);
+    go(&mut pty, "5 Status");
+    let screen = pty.shows_that("the clock stale", |t| {
+        row(t, "✓ succeeded", "clock").is_some_and(|r| r.contains("STALE"))
+    });
+    for (state, name) in [
+        ("✓ succeeded", "disk alpha"),
+        ("✗ failed", "disk beta"),
+        ("✓ succeeded", "unit cron"),
+        ("✓ succeeded", "unit web"),
+    ] {
+        let row = row(&screen, state, name);
+        let row = row.unwrap_or_else(|| panic!("no {name} that {state}:\n{screen}"));
+        assert!(row.contains("fresh"), "{row}");
+        let age = row.split_once(name).map(|(_, rest)| rest.trim_start());
+        let age = age.and_then(|a| a.split(' ').next()).unwrap_or_default();
+        let ends = age.ends_with('s') || age.ends_with('m');
+        assert!(
+            ends && age.starts_with(|c: char| c.is_ascii_digit()),
+            "{row}"
+        );
+    }
+    assert!(screen.contains("stale 1 · failed 1"), "{screen}");
+
+    // The agent's page has the same results, without the values that were not released.
+    let o = f.run(&["status", "--probes"], "");
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let text = out(&o);
+    assert!(text.contains("boot of web"), "{text}");
+    assert!(!text.contains("9 percent"), "{text}");
+    assert_eq!(text.matches("STALE").count(), 1, "{text}");
+    quit(&mut pty);
 }

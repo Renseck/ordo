@@ -1,0 +1,18 @@
+# A probe without values. Its result is stale as soon as anyone reads it.
+schema = 1
+id = "clock"
+kind = "probe"
+title = "clock of the control machine"
+stale_after = "1s"
+
+[[stages]]
+id = "ask"
+  [[stages.steps]]
+  id = "offset"
+  type = "run"
+  executor = "there"
+  timeout = "1m"
+  script = "ordo_gate seconds 0"
+  [[stages.steps.gates]]
+  name = "seconds"
+  int = { le = 2 }

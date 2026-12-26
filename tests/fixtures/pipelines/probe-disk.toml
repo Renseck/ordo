@@ -1,0 +1,25 @@
+# A probe matrix: one run per file in `.ordo/targets`. The script stands in for a tool that
+# measures a target. Its values are withheld from the agent until the human releases a run.
+schema = 1
+id = "disk"
+kind = "probe"
+title = "disk of {{ inputs.target }}"
+stale_after = "4h"
+for_each = "target"
+locks = ["host:{{ inputs.target }}"]
+
+[inputs.target]
+type = "choice"
+choices.glob = ".ordo/targets/*"
+
+[[stages]]
+id = "measure"
+  [[stages.steps]]
+  id = "used"
+  type = "run"
+  executor = "here"
+  timeout = "1m"
+  file = ".ordo/scripts/probe-disk.sh"
+  [[stages.steps.gates]]
+  name = "percent"
+  int = { lt = 80 }
