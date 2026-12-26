@@ -217,15 +217,16 @@ pub fn look(store: &ProjectStore, client: OperatorClient) -> Look {
         }),
     }
     // After the runs: the line of a refresh is there before its first run is.
+    let lacks = |what: &str| HistoryError {
+        path: store.refreshes_path().to_string_lossy().into_owned(),
+        line: None,
+        problem: format!("it {what}, and runs of a refresh exist"),
+    };
+    let refreshed = look.runs.values().any(|r| r.refresh.is_some());
     look.history = match store.refreshes() {
-        Ok(Some(lines)) => Ok(lines),
-        Ok(None) if look.runs.values().any(|r| r.refresh.is_some()) => Err(HistoryError {
-            path: store.refreshes_path().to_string_lossy().into_owned(),
-            line: None,
-            problem: "it is missing, and runs of a refresh exist".into(),
-        }),
-        Ok(None) => Ok(Vec::new()),
-        Err(e) => Err(e),
+        Ok(None) if refreshed => Err(lacks("is missing")),
+        Ok(Some(lines)) if refreshed && lines.is_empty() => Err(lacks("has no line")),
+        read => read.map(Option::unwrap_or_default),
     };
     let named = look.history.iter().flatten().filter(|l| approved(l));
     let named: Vec<String> = named.flat_map(|l| &l.runs).map(|r| r.run.clone()).collect();
@@ -1061,6 +1062,17 @@ id = "only"
             error.ends_with("it is missing, and runs of a refresh exist"),
             "{error}"
         );
+        // A crash in the first append after that leaves a file without a whole line.
+        for left in ["", "{\"schema\":1,"] {
+            std::fs::write(&path, left).unwrap_or_else(|e| panic!("{e}"));
+            let (_, stale, error) = newest();
+            assert_eq!(stale, [Stale::HistoryUnreadable], "{left:?}");
+            let error = error.map(|e| e.to_string()).unwrap_or_default();
+            assert!(
+                error.ends_with("it has no line, and runs of a refresh exist"),
+                "{error}"
+            );
+        }
 
         // One refresh puts its probe right, whatever its run id.
         refresh(4, "r-0");
