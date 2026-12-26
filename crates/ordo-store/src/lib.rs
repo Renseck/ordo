@@ -7,6 +7,7 @@ pub mod files;
 pub mod locks;
 pub mod obligations;
 pub mod project;
+mod refreshes;
 pub mod statedir;
 pub mod view;
 
