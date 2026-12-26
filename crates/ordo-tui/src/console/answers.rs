@@ -1,6 +1,8 @@
 //! Tests of answering: the input form, choices commands, the approval hash, pastes.
 
 use ordo_operator::human::Phase;
+use ordo_operator::supervisor::{About, Asked};
+use ordo_operator::testing::{Point, Stops};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::input::Input;
@@ -193,10 +195,17 @@ fn a_running_choices_command_can_be_cancelled_d124() {
     let sub = o.f.queue_start(1, "command");
     let flow = o.take(&sub);
     o.until("run choices command for target? [y/N] >");
+    let stops = Stops::at_answers(&o.s);
     o.typed("y");
     o.key(KeyCode::Enter);
-    // The question is gone before the flow has taken its answer, and the flow then withdraws what
-    // was asked about it meanwhile. The journal has the check that comes after that.
+    // Asked before the flow has taken the answer, the question stays (D158).
+    stops.wait(Point::Woken);
+    o.until("no question is open");
+    o.typed("c");
+    o.until("cancel the run r-");
+    stops.go_on();
+    drop(stops);
+    // The journal has the check that comes after the answer.
     let run = |o: &Operated| o.s.flows().iter().find(|f| f.id == flow)?.run.clone();
     let runs = |o: &Operated| {
         let run = run(o)?;
@@ -209,6 +218,9 @@ fn a_running_choices_command_can_be_cancelled_d124() {
         std::thread::yield_now();
     }
     let seen = o.see();
+    assert!(seen.contains("cancel the run r-"), "{seen}");
+    o.key(KeyCode::Enter);
+    let seen = o.see();
     assert!(seen.contains("c Ctrl-C cancel"), "{seen}");
     o.typed("q");
     assert!(o.see().contains("a choices command of"));
@@ -219,6 +231,54 @@ fn a_running_choices_command_can_be_cancelled_d124() {
     o.typed("y");
     o.key(KeyCode::Enter);
     o.until("ended, exit 5");
+}
+
+#[test]
+fn a_cancel_after_a_wrong_hash_is_asked_above_the_hash_d158() {
+    let Some(mut o) = Operated::new("wrong-then-cancel") else {
+        return;
+    };
+    let sub = o.f.queue(1, "true");
+    let flow = o.take(&sub);
+    // The hash is asked again, and the question whether to cancel is still the open one.
+    let wrong_then_cancel = |o: &mut Operated| {
+        o.until("approve: type");
+        let before = o.s.questions()[0].question.id;
+        let stops = Stops::at_answers(&o.s);
+        o.typed("00000000");
+        o.key(KeyCode::Enter);
+        stops.wait(Point::Woken);
+        o.until("no question is open");
+        o.typed("c");
+        o.until("cancel the run r-");
+        stops.go_on();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let again = |o: &Operated| {
+            let all = o.s.questions();
+            let own = all.iter().any(|a| a.active && a.about != About::Flow);
+            let hash = |a: &Asked| a.about == About::Flow && a.question.id != before;
+            own && all.iter().any(hash)
+        };
+        while !again(o) {
+            assert!(std::time::Instant::now() < end, "{:?}", o.s.questions());
+            std::thread::yield_now();
+        }
+        let seen = o.see();
+        assert!(seen.contains("cancel the run r-"), "{seen}");
+    };
+    wrong_then_cancel(&mut o);
+    o.typed("N");
+    o.key(KeyCode::Enter);
+    let seen = o.see();
+    assert!(seen.contains("n to decline >  "), "nothing typed:\n{seen}");
+    wrong_then_cancel(&mut o);
+    o.typed("y");
+    o.key(KeyCode::Enter);
+    o.until("ended, exit 5");
+    let run = o.s.flows().into_iter().find(|f| f.id == flow);
+    let run = run.and_then(|f| f.run).unwrap_or_else(|| panic!("no run"));
+    let events = o.f.events(&run);
+    assert!(!events.iter().any(|e| e == "approved"), "{events:?}");
 }
 
 #[test]

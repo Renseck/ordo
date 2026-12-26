@@ -22,7 +22,7 @@ use ordo_store::cancel::FinallyStep;
 
 use crate::approve;
 use crate::ctx::Source;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use crate::desk::Point;
 use crate::desk::{Desk, Flow, Open, Redactor, Routed, State};
 use crate::driver::internal;
@@ -311,10 +311,10 @@ impl Supervisor {
     }
 
     /// `f` is called at every [`Point`] that a flow reaches, on that flow's thread.
-    #[cfg(test)]
-    pub(crate) fn when_reached(&self, f: impl FnMut(Point) + Send + 'static) {
-        let mut hook = self.desk.at_point.lock();
-        *hook.as_deref_mut().unwrap_or_else(|_| panic!("the hook")) = Some(Box::new(f));
+    #[cfg(any(test, feature = "testing"))]
+    pub fn when_reached(&self, f: impl Fn(Point) + Send + Sync + 'static) {
+        let hook = self.desk.at_point.lock();
+        *hook.unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
     }
 
     /// The runs whose recovery is offered, oldest first.
@@ -1050,7 +1050,7 @@ fn answer(s: &mut State, at: usize, line: Line) -> Result<(), Fail> {
             ));
         }
         open.answer = Some(line);
-        s.close(|_| false);
+        s.withdraw_own(flow);
         return Ok(());
     }
     s.close(|o| o.question.id == id);
