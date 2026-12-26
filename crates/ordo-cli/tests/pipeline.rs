@@ -982,6 +982,7 @@ id = "only"
   type = "run"
   executor = "sh"
   script = "echo looked"
+  timeout = "1m"
   no_gates = "demo"
 "#;
 

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ordo_model::names::{ident, input_name, mangle, value_name, var_name};
-use ordo_model::pipeline::{InputType, Pipeline, PipelineKind, RunStep, Step};
+use ordo_model::pipeline::{FinallyWhen, InputType, Pipeline, PipelineKind, RunStep, Step};
 use ordo_model::project::{Handoff, ProjectConfig};
 use regex::Regex;
 
@@ -529,22 +529,68 @@ fn kind_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
             }
         }
         PipelineKind::Probe => {
-            if main_steps(pipe).any(|(_, s)| matches!(s, Step::Approve(_))) {
-                errors.push("a probe has no approve steps".into());
-            }
+            probe_errors(pipe, errors);
             match &pipe.stale_after {
                 None => errors.push("a probe needs stale_after".into()),
                 Some(d) => duration("probe", "stale_after", Some(d), errors),
             }
-            let choice = |n: &String| {
-                pipe.inputs
-                    .get(n)
-                    .is_some_and(|i| i.input_type == InputType::Choice)
-            };
-            if pipe.for_each.as_ref().is_some_and(|n| !choice(n)) {
-                errors.push("for_each must name a choice input".into());
-            }
         }
+    }
+}
+
+/// What a probe may not have (D148): a refresh goes on without a human, reads only as far as its
+/// author keeps it to that, and has nothing to fill another input in with.
+fn probe_errors(pipe: &Pipeline, errors: &mut Vec<String>) {
+    for (_, s) in main_steps(pipe) {
+        if let Step::Approve(a) = s {
+            errors.push(format!("step {}: a probe has no approve steps", a.id));
+        }
+    }
+    let each = pipe.for_each.as_ref();
+    match each.map(|n| pipe.inputs.get(n)) {
+        None => {}
+        Some(Some(i)) if i.input_type == InputType::Choice && !i.multi => {}
+        Some(Some(i)) if i.input_type == InputType::Choice => {
+            errors.push("for_each names a multi choice: one value per run is meant".into());
+        }
+        Some(_) => errors.push("for_each must name a choice input".into()),
+    }
+    for name in pipe.inputs.keys().filter(|n| Some(*n) != each) {
+        errors.push(format!(
+            "inputs.{name}: a probe has no input but the one for_each names"
+        ));
+    }
+    let main = main_steps(pipe).map(|(_, s)| s);
+    for r in main.chain(&pipe.finally).filter_map(Step::as_run) {
+        probe_step_errors(r, errors);
+    }
+}
+
+fn probe_step_errors(r: &RunStep, errors: &mut Vec<String>) {
+    let mut refuse = |why: &str| errors.push(format!("step {}: {why}", r.id));
+    if r.tty {
+        refuse("a probe has no tty steps");
+    }
+    if r.when == Some(FinallyWhen::Offer) {
+        refuse("a probe has no finally step with when = \"offer\"");
+    }
+    if r.opens.is_some() || r.closes.is_some() {
+        refuse("a probe opens and closes no obligation");
+    }
+    if r.timeout.is_none() {
+        refuse("a step of a probe needs a timeout");
+    }
+    for (i, p) in r.parsers.iter().enumerate() {
+        if p.timeout.is_none() && !ordo_gate::parsers::is_scriptless(p.parser) {
+            refuse(&format!(
+                "parser {}: a probe's parser script needs a timeout",
+                i + 1
+            ));
+        }
+    }
+    let gates = r.parsers.iter().flat_map(|p| &p.gates).chain(&r.gates);
+    for g in gates.filter(|g| g.is_waivable()) {
+        refuse(&format!("gate {}: a probe has no waivable gates", g.name));
     }
 }
 
@@ -1104,6 +1150,117 @@ no_gates = "cleanup"
             e.contains("no approve steps") && e.contains("stale_after"),
             "{e}"
         );
+    }
+
+    /// A probe with all that one may have (D148).
+    const PROBE: &str = r#"schema = 1
+id = "disk"
+kind = "probe"
+title = "disk of {{ inputs.host }}"
+stale_after = "6h"
+for_each = "host"
+locks = ["host:{{ inputs.host }}"]
+[inputs.host]
+type = "choice"
+choices.glob = ".ordo/hosts/*"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "look"
+  type = "run"
+  executor = "sh"
+  locks = ["host:x"]
+  script = "ordo_set seen x"
+  timeout = "30s"
+  sets = ["seen"]
+  parsers = [{ parser = "ansible-recap" }]
+  gates = [{ name = "free", int = { ge = 10 } }]
+[[finally]]
+id = "tidy"
+when = "always"
+type = "run"
+executor = "sh"
+script = "true"
+timeout = "30s"
+no_gates = "cleanup"
+"#;
+
+    #[test]
+    fn a_probe_that_would_need_a_human_or_an_input_is_refused_d148() {
+        assert_eq!(check(PROBE), (Vec::new(), Vec::new()));
+        let step = "  timeout = \"30s\"\n  sets";
+        let more = |extra: &str| (step, format!("  {extra}\n{step}"));
+        let approve = "[[stages.steps]]\n  id = \"ok\"\n  type = \"approve\"\n  show = []\n";
+        let input = "[inputs.more]\ntype = \"bool\"\n[[stages]]";
+        let offer = "when = \"offer\"".to_owned();
+        for ((from, to), why) in [
+            (
+                ("[[finally]]", format!("{approve}[[finally]]")),
+                "step ok: a probe has no approve steps",
+            ),
+            (more("tty = true"), "step look: a probe has no tty steps"),
+            (
+                ("{ ge = 10 }", "{ ge = 10 }, waivable = true".into()),
+                "step look: gate free: a probe has no waivable gates",
+            ),
+            (
+                ("when = \"always\"", offer),
+                "step tidy: a probe has no finally step with when = \"offer\"",
+            ),
+            (
+                more("opens = \"arm\""),
+                "step look: a probe opens and closes no obligation",
+            ),
+            (
+                more("closes = \"arm\""),
+                "step look: a probe opens and closes no obligation",
+            ),
+            (
+                ("type = \"choice\"", "type = \"choice\"\nmulti = true".into()),
+                "for_each names a multi choice",
+            ),
+            (
+                ("[[stages]]", input.into()),
+                "inputs.more: a probe has no input but the one for_each names",
+            ),
+            (
+                ("for_each = \"host\"\n", String::new()),
+                "inputs.host: a probe has no input but the one for_each names",
+            ),
+            (
+                (step, "  sets".into()),
+                "step look: a step of a probe needs a timeout",
+            ),
+            (
+                (
+                    "timeout = \"30s\"\nno_gates",
+                    "no_gates".into(),
+                ),
+                "step tidy: a step of a probe needs a timeout",
+            ),
+            (
+                (
+                    "{ parser = \"ansible-recap\" }",
+                    "{ parser = \"terraform-plan\", artifact = \"plan\", script = \"x\" }".into(),
+                ),
+                "step look: parser 1: a probe's parser script needs a timeout",
+            ),
+            (
+                (
+                    "{ parser = \"ansible-recap\" }",
+                    "{ parser = \"ansible-recap\", gates = [{ name = \"ansible.a.failed\", int = { eq = 0 }, waivable = true }] }".into(),
+                ),
+                "step look: gate ansible.a.failed: a probe has no waivable gates",
+            ),
+            (
+                ("stale_after = \"6h\"\n", String::new()),
+                "a probe needs stale_after",
+            ),
+        ] {
+            assert_eq!(PROBE.matches(from).count(), 1, "{from}");
+            let e = errors(&PROBE.replace(from, &to));
+            assert!(e.contains(why), "{why}: {e}");
+        }
     }
 
     #[test]
