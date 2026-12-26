@@ -240,3 +240,97 @@ fn what_belongs_to_no_run_can_be_read_after_the_start_screen_too_d142() {
     o.key(KeyCode::Esc);
     assert!(o.see().contains("Needs you: to answer 0"));
 }
+
+/// A probe with a value per file in `.ordo/hosts`.
+const DISK: &str = r#"schema = 1
+id = "disk"
+kind = "probe"
+title = "disk of {{ inputs.host }}"
+stale_after = "1h"
+for_each = "host"
+[inputs.host]
+type = "choice"
+choices.glob = ".ordo/hosts/*"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "look"
+  type = "run"
+  executor = "sh"
+  timeout = "1m"
+  no_gates = "demo"
+  script = "true"
+"#;
+
+#[test]
+fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
+    let Some(mut o) = Operated::with("needs-probes", |f| {
+        f.put("pipelines/disk.toml", DISK);
+        // More than the list has rows for; each is a real run, so no more than that.
+        for n in 1..=12 {
+            f.put(&format!("hosts/h{n:02}"), "");
+        }
+    }) else {
+        return;
+    };
+    let sub = o.f.queue(1, "true");
+    let flow = o.take(&sub);
+    o.until("approve: type");
+    o.approve();
+    let ended = |o: &Operated, id| o.s.flows().iter().any(|f| f.id == id && f.ended.is_some());
+    while !ended(&o, flow) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let refresh = o.s.refresh(&[]).unwrap_or_else(|f| panic!("{}", f.message));
+    o.c.watch(refresh, true);
+    o.until("approve 12 runs: type");
+    o.approve();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !ended(&o, refresh) {
+        assert!(std::time::Instant::now() < end, "{}", o.see());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Esc closes the view once the console knows of the end.
+    o.until("ended, exit 0");
+    o.key(KeyCode::Esc);
+    o.typed("1");
+    let seen = o.until("not released 13");
+    // The other run is still in sight, and the probes' runs are one line under it.
+    let at = |text: &str| seen.find(text).unwrap_or_else(|| panic!("{text}:\n{seen}"));
+    assert!(
+        at("block 1 (succeeded)") < at("12 runs of probes"),
+        "{seen}"
+    );
+    assert!(!seen.contains("disk of h"), "{seen}");
+
+    o.key(KeyCode::End);
+    o.typed("r");
+    assert!(o.see().contains("these are several runs; Enter lists them"));
+    o.key(KeyCode::Enter);
+    let seen = o.see();
+    assert!(
+        seen.contains("disk of h") && seen.contains("12 runs of probes"),
+        "{seen}"
+    );
+    // Each is released on its own.
+    o.key(KeyCode::Down);
+    o.see();
+    o.typed("r");
+    o.until("release the full record (output, gate values, infos) to the agent?");
+    o.typed("y");
+    o.key(KeyCode::Enter);
+    o.until("ended, exit 0");
+    o.key(KeyCode::Esc);
+    let seen = o.until("not released 12");
+    assert!(seen.contains("11 runs of probes"), "{seen}");
+    // Hidden again.
+    o.key(KeyCode::Home);
+    o.key(KeyCode::Down);
+    let seen = o.see();
+    assert!(
+        seen.contains("> ⊘ not released            11 runs"),
+        "{seen}"
+    );
+    o.key(KeyCode::Enter);
+    assert!(!o.see().contains("disk of h"), "{}", o.see());
+}

@@ -997,6 +997,7 @@ impl Console {
             }
             Act::Ask(what) => self.line = Some((what, String::new())),
             Act::Say(text) => self.say(&text),
+            Act::Probes => self.needs.fold(),
             Act::Read(title, text) => self.read(&title, (Area::Palette, "help"), &text),
         }
     }

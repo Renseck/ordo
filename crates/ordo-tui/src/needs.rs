@@ -34,6 +34,8 @@ enum What {
     },
     Unrepaired,
     Unreleased,
+    /// The runs of probes that were not released, all in one line.
+    Probes,
 }
 
 struct Item {
@@ -50,7 +52,11 @@ struct Item {
 #[derive(Default)]
 pub(crate) struct NeedsTab {
     board: Board,
+    /// The last one stands for `probes`, when there are any.
     items: Vec<Item>,
+    /// The unreleased runs of probes, and whether they are listed under their line.
+    probes: Vec<Item>,
+    open: bool,
     /// How many of them wait for an answer.
     waiting: usize,
     /// What belongs to no run (D142), for `m`.
@@ -81,7 +87,10 @@ impl NeedsTab {
         seen: &Snapshot,
         clock: &Clock,
     ) {
-        self.items = items(supervisor, flows, asked, &seen.runs);
+        (self.items, self.probes) = items(supervisor, flows, asked, &seen.runs);
+        if !self.probes.is_empty() {
+            self.items.push(of_probes(self.probes.len()));
+        }
         for i in &mut self.items {
             if matches!(i.what, What::Blocked { .. }) {
                 i.title = clock.text(&i.title);
@@ -95,6 +104,21 @@ impl NeedsTab {
         }
         self.waiting = seen.waiting(supervisor);
         self.messages = messages(supervisor, flows, seen);
+        self.list();
+    }
+
+    /// Shows or hides the runs of probes.
+    pub(crate) fn fold(&mut self) {
+        self.open = !self.open;
+        self.list();
+    }
+
+    fn shown(&self) -> impl Iterator<Item = &Item> {
+        let probes = self.probes.iter().filter(|_| self.open);
+        self.items.iter().chain(probes)
+    }
+
+    fn list(&mut self) {
         let row = |i: &Item| Row {
             id: i.id.clone(),
             cells: vec![
@@ -103,7 +127,8 @@ impl NeedsTab {
                 Cell::Text(i.title.clone()),
             ],
         };
-        self.board.list.set(self.items.iter().map(row).collect());
+        let rows = self.shown().map(row).collect();
+        self.board.list.set(rows);
         let (of, detail) = match self.selected() {
             Some(i) => (Some(i.id.clone()), i.detail.clone()),
             None => (None, String::new()),
@@ -113,7 +138,7 @@ impl NeedsTab {
 
     fn selected(&self) -> Option<&Item> {
         let id = self.board.list.selected()?;
-        self.items.iter().find(|i| i.id == id)
+        self.shown().find(|i| i.id == id)
     }
 
     fn count(&self, is: impl Fn(&What) -> bool) -> usize {
@@ -138,6 +163,7 @@ impl NeedsTab {
             )),
             What::Unrepaired => Act::Say(i.detail.clone()),
             What::Unreleased => Act::Release(i.name.clone()),
+            What::Probes => Act::Probes,
         })
     }
 
@@ -146,6 +172,11 @@ impl NeedsTab {
         let i = self.selected()?;
         if i.name.starts_with("r-") {
             return Some(want(i.name.clone()));
+        }
+        if matches!(i.what, What::Probes) {
+            return Some(Act::Say(
+                "these are several runs; Enter lists them".to_owned(),
+            ));
         }
         Some(Act::Say(format!("{} has no run yet", i.name)))
     }
@@ -165,7 +196,7 @@ impl Tabbed for NeedsTab {
             } => Act::Watch(flow, false),
             What::Blocked { .. } | What::Unrepaired => Act::Run(i.name.clone()),
             What::Unreleased => Act::Record(i.name.clone(), None),
-            What::Offer | What::Refused | What::Unread => return self.answer(),
+            What::Offer | What::Refused | What::Unread | What::Probes => return self.answer(),
         })
     }
 
@@ -187,15 +218,19 @@ impl Tabbed for NeedsTab {
     }
 
     fn select(&mut self, run: &str) -> bool {
-        let id = self.items.iter().find(|i| i.name == run);
-        let id = id.map(|i| i.id.clone());
+        let is = |i: &&Item| i.name == run;
+        // Asked for by its id, a run of a probe is shown.
+        if !self.open && self.probes.iter().any(|i| is(&i)) {
+            self.fold();
+        }
+        let id = self.shown().find(is).map(|i| i.id.clone());
         id.is_some_and(|id| self.board.select(&id))
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
         let dot = theme.dot();
         let blocked = self.count(|w| matches!(w, What::Blocked { .. }));
-        let release = self.count(|w| matches!(w, What::Unreleased));
+        let release = self.count(|w| matches!(w, What::Unreleased)) + self.probes.len();
         let title = format!(
             "Needs you: to answer {} {dot} blocked {blocked} {dot} not released {release}",
             self.waiting
@@ -232,13 +267,15 @@ fn name(flow: &FlowView) -> String {
 }
 
 /// The items in the order they are listed: questions, oldest first, then offers, what holds
-/// runs up, and the records that were not released.
+/// runs up, and the records that were not released. Then, apart, those of probes: there can be
+/// many, and one line stands for them. A release that no longer matches is wrong, so it is no
+/// part of that line.
 fn items(
     supervisor: &Supervisor,
     flows: &[FlowView],
     asked: &[Asked],
     runs: &RunList,
-) -> Vec<Item> {
+) -> (Vec<Item>, Vec<Item>) {
     let mut out = Vec::new();
     let flow_of = |id: u64| flows.iter().find(|f| f.id == id);
     let own = asked.iter().filter(|a| a.about == About::Flow);
@@ -277,8 +314,25 @@ fn items(
     }));
     let releasing = |run: &str| live().any(|f| f.kind == FlowKind::Release(run.to_owned()));
     let kept = runs.runs.iter().rev().filter(|r| r.ended && r.withheld);
-    out.extend(kept.filter(|r| !releasing(&r.run)).map(|r| unreleased(r)));
-    out
+    let kept = kept.filter(|r| !releasing(&r.run));
+    let (probes, kept): (Vec<_>, Vec<_>) = kept.partition(|r| r.probe && !r.release_mismatch);
+    out.extend(kept.into_iter().map(|r| unreleased(r)));
+    (out, probes.into_iter().map(|r| unreleased(r)).collect())
+}
+
+/// The line that stands for the `n` unreleased runs of probes.
+fn of_probes(n: usize) -> Item {
+    let s = if n == 1 { "" } else { "s" };
+    Item {
+        id: "p".to_owned(),
+        mark: mark(Token::Withheld, "not released"),
+        name: format!("{n} run{s} of probes"),
+        title: "Enter lists them, or hides them again".to_owned(),
+        detail: "the agent does not see their output, gate values or infos\n\
+                 Enter lists them; each is released on its own, with r\n"
+            .to_owned(),
+        what: What::Probes,
+    }
 }
 
 fn title_of(run: &str, runs: &RunList) -> Option<String> {

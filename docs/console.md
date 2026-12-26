@@ -138,6 +138,7 @@ Every place below is built since P2-T43 (D126).
 | run, step and gate reasons, warning codes | 3 Runs and record view, verbatim with their codes wherever the outcome is shown (`docs/cli.md` lists the codes) |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
 | a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
+| records that were not released | 1 Needs you · r (those of probes are one line with their number; Enter lists them) |
 | `next` values (`start`, `approve <step>`, `waiver <step>`, `finally <step>`, `terminal <step>`, `release`, `none`) | 3 Runs · agent sees |
 
 ## record.json (record_schema 1)
@@ -277,4 +278,3 @@ code. 5 Obligations becomes 5 Status in all of them (D153).
 | prompt: a command's y/N in a refresh | 5 Status · refresh | leaves the probe out on anything but `y` |
 | prompt: the hash of a refresh, `v <number>`, `n` | 5 Status · refresh | the folded view; any run in full |
 | prompt: cancel `y`, `a` or nothing | 5 Status · refresh; 3 Runs | this run, or the whole refresh |
-| unreleased runs of probes | 1 Needs you | one line with their number |
