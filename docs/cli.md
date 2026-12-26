@@ -27,7 +27,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo refresh [<probe>...]` | interactive | refreshes the probes that are named, or all of them: one document, one short hash, then one run after another |
 | `ordo release <run>` | interactive | releases a run's full record to the agent |
 | `ordo cancel <id> [--timeout <dur>]` | interactive | asks the operator client that runs `<id>` to cancel it, and waits for the run to end (D107) |
-| `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation are kept |
+| `ordo prune` | interactive | offers runs past `[retention]` for deletion; runs named by an open obligation and the newest results of probes are kept |
 | `ordo console` | interactive | the operator client as a full-screen console, see below; exits 0, 10, 11, 13 or 14 |
 | `ordo dismiss <name>` | interactive | dismisses an open obligation after asking for a note (D50, D90) |
 
@@ -154,6 +154,10 @@ every executor `check` once (D34, D87), then the recovery offers.
   included and never through a symlink, then the run itself. A run it cannot clean is kept with its record and named on
   stderr, with the reason: its approval document does not match or is missing while the record has artifacts, or a file
   could not be deleted. The other runs go on; exit 13 when any was kept.
+  Of the runs of probes (D155) it never offers the newest attempt that counts of each probe and value, while the probe
+  is defined. They do not count for `keep_min_runs`. When `refreshes.jsonl` cannot be used, no run of a probe is offered;
+  prune says why and exits 13 when there were any past `[retention]`. After the `y` it looks again, and keeps a run that
+  came to count, or that an obligation came to name, while the question was open.
 - Obligations (spec 11.7, D50, D90): a run step with `opens` or `closes` changes the obligation when it passes or is
   waived. Names are rendered and checked when the run is prepared: an invalid one ends it `rejected`, `invalid`, exit
   10, before approval. `ordo dismiss <name>` shows the obligation and asks for a note; the dismissal is appended to
@@ -259,8 +263,8 @@ stale; the refresh puts right each probe that it covers. As long as runs of a re
 that the history is missing. An unfinished last line, without its newline, is what a crash leaves. It belongs to a
 refresh that ran nothing. ordo skips it and cuts it off before it writes the next line; nothing needs to be done.
 
-Until P3-3, `ordo prune` treats the runs of probes like all other runs. It can delete the run of a newest result, which
-then reads "no record of this attempt".
+`ordo prune` never offers the run of a newest result while its probe is defined. While the history cannot be used, it
+offers no run of a probe, and names the file and the line.
 
 ## Release
 

@@ -1813,7 +1813,8 @@ P2 command details:
   with `[artifacts]` in the run's stored `approval.json`, as section 11.8 describes (the per-component checks of D59 and
   D84, `rm -f --` through `argv_prefix` for a symlink, D99's timeout), the artifact directories first; a failed
   deletion is reported, keeps `runs/<id>/`, and leaves the run listed (exit 13 when any run was kept). The list names
-  each artifact directory that is there; one `delete these N runs? [y/N]` over the whole list stays.
+  each artifact directory that is there; one `delete these N runs? [y/N]` over the whole list stays. After the `y` the
+  runs are worked out again, and one that must stay now is kept and named (D155).
 - `ordo doctor [--json]` (D121) also reports, per executor, whether its program resolves (as `ordo executors`) and
   whether it can be verified: `check` declared or not, and whether the definitions pass the policy (D33). doctor runs
   no check (a check executes, D34), so it never reports a check result; the console's 6 Project shows the results of

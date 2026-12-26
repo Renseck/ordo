@@ -2562,8 +2562,12 @@ Rejected:
 
 Decision: `ordo prune` never offers the newest attempt that counts by D154 of a probe and value, while the probe is
 defined. "Previous" may be pruned. Runs of probes do not count for `keep_min_runs`. When `refreshes.jsonl` cannot be read,
-has a line that does not parse, or is missing while runs of a refresh exist, no run of a probe is offered; prune says why,
-with the file and the line. (S6.6, S12.5)
+has a line that does not parse, or is missing or without a line while runs of a refresh exist, no run of a probe is
+offered; prune says why, with the file and the line. (S6.6, S12.5)
+
+Since P3-T18: when that keeps runs that are past `[retention]`, prune exits 13, as for every other run that it cannot
+prune. After the human's `y` prune looks again and deletes only what is on the list and still may go: a newer attempt can
+end `rejected`, or the history can be damaged, while the question is open.
 
 Rationale: the newest run need not be the newest attempt that counts: a rejected one can be newer. Many small runs of
 probes must not push out other runs.
