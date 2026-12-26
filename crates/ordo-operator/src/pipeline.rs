@@ -10,14 +10,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ordo_config::check::lints;
+use ordo_config::defs::{Loaded, script_files};
 use ordo_config::display::{lock_names, obligation_name, render};
 use ordo_config::pipeline::script_text;
 use ordo_exec::env::resolve_program;
 use ordo_exec::process::sha256_hex;
 use ordo_exec::template::Template;
-use ordo_model::pipeline::{ApproveStep, FinallyWhen, Pipeline, RunStep, Step};
+use ordo_model::pipeline::{ApproveStep, FinallyWhen, Pipeline, PipelineKind, RunStep, Step};
 use ordo_model::project::{Executor, ReleaseMode};
-use ordo_model::record::{ApprovalLint, PolicyOutcome, StepRecord, TreeRecord};
+use ordo_model::record::{
+    ApprovalLint, PolicyOutcome, ProbeRef, RefreshRef, RunKind, StepRecord, TreeRecord,
+};
 use ordo_store::ProjectStore;
 use serde_json::{Value, json};
 
@@ -198,6 +201,22 @@ pub struct PPrepared {
     pub recovery: Option<Recovery>,
     /// The run created at take for its choices commands (D36), with what they recorded.
     pub pre: Option<crate::choices::PreRun>,
+    /// What a run of a probe probes; `None` for a pipeline and for every recovery run.
+    pub probe: Option<ProbeRef>,
+    /// For a probe whose values came from a command: the run that holds its record (D149).
+    pub choices_run: Option<String>,
+    /// The refresh it belongs to, once its document is made (D146).
+    pub refresh: Option<RefreshRef>,
+}
+
+impl PPrepared {
+    /// What the run is recorded as.
+    pub fn kind(&self) -> RunKind {
+        match self.probe {
+            Some(_) => RunKind::Probe,
+            None => RunKind::Pipeline,
+        }
+    }
 }
 
 /// A var as the interrupted run's journal holds it (D92).
@@ -589,6 +608,15 @@ pub fn prepare(
         .filter_map(PStep::run)
         .flat_map(|r| r.lints.iter().cloned())
         .collect();
+    let probe = (pipeline.kind == PipelineKind::Probe).then(|| ProbeRef {
+        id: pipeline.id.clone(),
+        value: pipeline
+            .for_each
+            .as_ref()
+            .and_then(|n| inputs.get(n))
+            .cloned(),
+        definition_sha256: definition_sha256(project, loaded),
+    });
     let release_required =
         pipeline.release.unwrap_or(config.policy.release.default) == ReleaseMode::Required;
     let mut p = PPrepared {
@@ -612,9 +640,34 @@ pub fn prepare(
         produced,
         recovery: None,
         pre,
+        probe,
+        choices_run: None,
+        refresh: None,
     };
     p.doc_sha256 = sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(p)
+}
+
+/// The sha256 over a pipeline as defined (spec 16.7): the text of its file and of every script it
+/// names, and the tables of its executors.
+pub fn definition_sha256(project: &Project, loaded: &Loaded) -> String {
+    let scripts: BTreeMap<&str, Option<&String>> = script_files(&loaded.pipeline)
+        .into_iter()
+        .map(|f| (f, project.defs.scripts.get(f)))
+        .collect();
+    let commands = loaded.pipeline.inputs.values();
+    let commands = commands.filter_map(|i| i.choices.as_ref()?.command.as_ref());
+    let executors: BTreeMap<&str, Option<&Executor>> =
+        ordo_config::pipeline::main_steps(&loaded.pipeline)
+            .map(|(_, s)| s)
+            .chain(&loaded.pipeline.finally)
+            .filter_map(Step::as_run)
+            .map(|r| r.executor.as_str())
+            .chain(commands.map(|c| c.executor.as_str()))
+            .map(|name| (name, project.config.executors.get(name)))
+            .collect();
+    let all = json!({ "file": loaded.text, "scripts": scripts, "executors": executors });
+    sha256_hex(all.to_string().as_bytes())
 }
 
 /// The definitions commit when the definitions come from a ref (D31).
@@ -726,8 +779,8 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
             .map(|c| json!({ "input": c.input, "values": c.values }))
             .collect()
     });
-    json!({
-        "kind": "pipeline",
+    let mut doc = json!({
+        "kind": p.kind(),
         "recovery": recovery,
         "choices": choices,
         "run": p.run_id,
@@ -744,7 +797,15 @@ pub fn document(p: &PPrepared, project: &Project) -> Value {
         "lints": p.lints,
         "trees": p.trees,
         "release_required": p.release_required,
-    })
+    });
+    // Only a probe's document has it, so a pipeline's is what it was.
+    if let Some(probe) = &p.probe {
+        merge(&mut doc, json!({ "probe": probe }));
+    }
+    if let Some(run) = &p.choices_run {
+        merge(&mut doc, json!({ "choices_run": run }));
+    }
+    doc
 }
 
 fn step_json(s: &PStep) -> Value {

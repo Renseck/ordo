@@ -1633,9 +1633,10 @@ main phase ended), written when the run arrives at a finally step, before that s
   reason `journal-failed` and the run goes on as after any failed step. The same holds for every event crash
   recovery reads.
 
-- P3 adds, for a run of a probe: `probe: { id, value }` in `created`, so a run that was refused early can be traced, and
-  in `approved` with `refresh: { id, sha256 }` (D146). In the `created` of a run that is made to record a command the value
-  is absent: it is not known yet.
+- P3 adds, for a run of a probe, `probe: { id, value, definition_sha256 }` and, when a command gave the values,
+  `choices_run`, both in `created`: a run that was refused early can be traced, and the record that recovery writes from
+  the journal has them. `approved` repeats `probe` beside `refresh: { id, sha256 }` (D146). In the `created` of a run
+  that is made to record a command `value` is absent: it is not known yet.
 
 - A last line without its newline is one that a crash or a full disk cut short. Readers skip it; the next append cuts it
   off first (D138).

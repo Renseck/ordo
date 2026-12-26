@@ -162,9 +162,9 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `executors.<name>.check_output` | record view · Summary (executors), ⊘ in the Agent view |
 | `steps[].n`, `stage`, `id`, `type`, `executor`, `rc_expected`, `rc`, `outcome`, `reason`, `started`, `ended` | record view · Steps and gates |
 | `steps[].handoff`, `handoff_sha256`, `handoff_encoding`, `io`, `killed`, `normaliser`, `lossy_chars`, `locks`, `no_gates` | record view · Steps and gates (step details) |
-| `steps[].text` | record view · Steps and gates (⊘ for a pipeline run in the Agent view, D71) |
+| `steps[].text` | record view · Steps and gates (⊘ for a run of a pipeline or a probe in the Agent view, D71, D150) |
 | `steps[].gates[].name`, `declared`, `actual`, `result` | record view · Steps and gates (gate table) |
-| `steps[].gates[].source`, `resolved`, `reason`, `line`, `input_waived`, `waiver` | record view · Steps and gates (gate details; `resolved` ⊘ for a pipeline run in the Agent view) |
+| `steps[].gates[].source`, `resolved`, `reason`, `line`, `input_waived`, `waiver` | record view · Steps and gates (gate details; `resolved` ⊘ for a run of a pipeline or a probe in the Agent view) |
 | `steps[].parsed`, `infos`, `vars`, `warnings`, `redactions` | record view · Steps and gates |
 | `steps[].parsers[].parser`, `outcome`, `rc`, `stderr` | record view · Steps and gates (parsers) |
 | `steps[].parsers[].error`, `text` | record view · Steps and gates (parsers), ⊘ in the Agent view (D93) |
@@ -175,6 +175,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `choices[].output`, `stderr` | record view · Choices, ⊘ in the Agent view (D93) |
 | `obligations.opened`, `obligations.closed` | record view · Summary |
 | `cancel.source`, `at`, `by`, `requester` (D107) | record view · Summary |
+| `refresh.id`, `refresh.sha256`, `probe.id`, `probe.value`, `probe.definition_sha256`, `choices_run` (D146, D149) | record view · Summary |
 | derived by `show`: `released`, `release_mismatch` | record view · Agent view banner |
 | derived from the journal: `recovered_by` (D91) | record view · Summary; 3 Runs |
 | `events.jsonl` (not shown by any CLI command) | record view · Journal (read-only) |
@@ -265,7 +266,6 @@ code. 5 Obligations becomes 5 Status in all of them (D153).
 |---|---|---|
 | `ordo refresh`, `ordo refresh <probe>` (interactive) | 5 Status · r | the choice of probes, the commands' questions, the document, the hash; one line per run |
 | `ordo status --probes`, with `--json` (safe) | 5 Status; J | the same rows from the same code; `A` on a record shows what the agent sees |
-| `record.json`: `refresh`, `probe`, `choices_run` | record view · Summary | the refresh, the probe and its value, the run with the command's record |
 | run reasons `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` | 5 Status; 3 Runs | the word, and the holder or the end of the window |
 | `refreshes.jsonl` that cannot be read | 5 Status; 7 Health | every result stale, with the reason |
 | prompt: a command's y/N in a refresh | 5 Status · refresh | leaves the probe out on anything but `y` |

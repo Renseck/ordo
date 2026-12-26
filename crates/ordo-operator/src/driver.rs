@@ -1254,6 +1254,9 @@ pub fn execute(
         choices: Vec::new(),
         obligations: ObligationsRecord::default(),
         cancel: human.cancel_of(&p.run_id).map(|c| c.record),
+        refresh: None,
+        probe: None,
+        choices_run: None,
         release: None,
     };
     store.write_record(&record).map_err(internal("record"))?;

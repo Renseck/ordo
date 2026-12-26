@@ -647,6 +647,29 @@ pub struct CancelRecord {
     pub requester: Option<Requester>,
 }
 
+/// The refresh a run belongs to (D146).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshRef {
+    /// The refresh id.
+    pub id: String,
+    /// The sha256 of the refresh document that the human approved.
+    pub sha256: String,
+}
+
+/// The probe a run of kind `probe` ran (spec section 16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeRef {
+    /// The probe's pipeline id.
+    pub id: String,
+    /// The value of its `for_each`; null without one.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// The sha256 over the pipeline file, its scripts and its executors as the run used them.
+    pub definition_sha256: String,
+}
+
 /// The whole record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -702,6 +725,15 @@ pub struct RunRecord {
     /// The run's first cancel, when it was cancelled (D107).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel: Option<CancelRecord>,
+    /// The refresh the run belongs to (D146).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<RefreshRef>,
+    /// What a run of kind `probe` probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<ProbeRef>,
+    /// The run that holds the record of the choices command that gave the probe's value (D149).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices_run: Option<String>,
     /// The release, once released.
     pub release: Option<Release>,
 }

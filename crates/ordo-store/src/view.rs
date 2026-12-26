@@ -312,9 +312,9 @@ pub fn failed_gates(record: Option<&RunRecord>) -> Vec<String> {
 }
 
 /// The record as the agent may see it: before release, without output summaries, actual
-/// values, parsed values, vars and infos, in main and finally steps. A pipeline step's text and
-/// its gates' resolved operands are withheld too: the text carries earlier steps' `::set` values
-/// (D28) and a resolved operand can carry an earlier gate's actual value (D39).
+/// values, parsed values, vars and infos, in main and finally steps. Of every run but a block a
+/// step's text and its gates' resolved operands are withheld too: the text carries earlier steps'
+/// `::set` values (D28) and a resolved operand can carry an earlier gate's actual value (D39).
 pub fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
@@ -326,7 +326,7 @@ pub fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     if !withheld {
         return v;
     }
-    let pipeline = record.kind == ordo_model::record::RunKind::Pipeline;
+    let texts = record.kind != ordo_model::record::RunKind::Block;
     // D93: a choices command's output is withheld; its values stay.
     // Indexing would add the field that a record without any leaves out.
     let choices = v.get_mut("choices").and_then(Value::as_array_mut);
@@ -344,13 +344,14 @@ pub fn visible(record: &RunRecord, withheld: bool, mismatch: bool) -> Value {
     }
     for list in ["steps", "finally"] {
         for step in v[list].as_array_mut().into_iter().flatten() {
-            withhold_step(step, pipeline);
+            withhold_step(step, texts);
         }
     }
     v
 }
 
-fn withhold_step(step: &mut Value, pipeline: bool) {
+/// `texts`: its text and resolved operands too.
+fn withhold_step(step: &mut Value, texts: bool) {
     let Some(s) = step.as_object_mut() else {
         return;
     };
@@ -364,7 +365,7 @@ fn withhold_step(step: &mut Value, pipeline: bool) {
     ] {
         s.remove(k);
     }
-    if pipeline {
+    if texts {
         s.remove("text");
     }
     // A parser's error describes the output it read (D93): withheld with it.
@@ -377,7 +378,7 @@ fn withhold_step(step: &mut Value, pipeline: bool) {
         if let Some(p) = parser.as_object_mut() {
             p.remove("error");
             // A parser script's final text carries the step's var values, like its step text.
-            if pipeline {
+            if texts {
                 p.remove("text");
             }
         }
@@ -393,7 +394,7 @@ fn withhold_step(step: &mut Value, pipeline: bool) {
         };
         g.remove("actual");
         g.remove("line");
-        if pipeline {
+        if texts {
             g.remove("resolved");
         }
     }
@@ -706,6 +707,19 @@ mod tests {
         );
         assert_eq!(code(RunState::Withdrawn, None, None), Exit::Rejected);
         assert_eq!(state_name(RunState::WaitingHuman), "waiting_human");
+    }
+
+    /// A record as ordo wrote it before probes had runs, with its release.
+    const BEFORE_P3: &str = r#"{"record_schema": 1, "ordo_version": "0.1.0", "run": "r-20260101T000000Z-0001", "project": "example", "kind": "pipeline", "title": "t", "state": "succeeded", "reason": null, "release_required": true, "created": "2026-01-01T00:00:00.000Z", "started": "2026-01-01T00:00:01.000Z", "ended": "2026-01-01T00:00:02.000Z", "duration_ms": 2000, "definition": {"source": "worktree", "ref": null, "commit": null, "blobs": {}, "submission_sha256": null, "submitted_by": null, "context": null}, "trees": [], "approvals": [], "inputs": {}, "executors": {}, "steps": [], "finally": [], "obligations": {"opened": [], "closed": []}, "release": {"by": "t", "at": "2026-01-01T00:00:03.000Z", "sha256": "169ff90a57d964f8e552706285afdd6d8d387cea67314643395eb428696569e2"}}"#;
+
+    #[test]
+    fn the_release_of_a_record_from_before_probes_still_verifies() {
+        let record: RunRecord = serde_json::from_str(BEFORE_P3).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(check_release(&record), ReleaseCheck::Verified);
+        let again = serde_json::to_string(&record).unwrap_or_default();
+        for name in ["refresh", "probe", "choices_run"] {
+            assert!(!again.contains(name), "{name}: {again}");
+        }
     }
 
     #[test]

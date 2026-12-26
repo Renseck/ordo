@@ -29,6 +29,13 @@
         "$ref": "#/$defs/ChoicesRecord"
       }
     },
+    "choices_run": {
+      "description": "The run that holds the record of the choices command that gave the probe's value (D149).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "created": {
       "description": "Created (UTC, RFC 3339).",
       "type": "string"
@@ -86,6 +93,17 @@
       "description": "The ordo version that wrote it.",
       "type": "string"
     },
+    "probe": {
+      "description": "What a run of kind `probe` probed.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProbeRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "project": {
       "description": "The project id.",
       "type": "string"
@@ -102,6 +120,17 @@
       "type": "integer",
       "format": "uint32",
       "minimum": 0
+    },
+    "refresh": {
+      "description": "The refresh the run belongs to (D146).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RefreshRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "release": {
       "description": "The release, once released.",
@@ -1099,6 +1128,52 @@
           "type": "string",
           "const": "refuse"
         }
+      ]
+    },
+    "ProbeRef": {
+      "description": "The probe a run of kind `probe` ran (spec section 16).",
+      "type": "object",
+      "properties": {
+        "definition_sha256": {
+          "description": "The sha256 over the pipeline file, its scripts and its executors as the run used them.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The probe's pipeline id.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value of its `for_each`; null without one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "definition_sha256"
+      ]
+    },
+    "RefreshRef": {
+      "description": "The refresh a run belongs to (D146).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The refresh id.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The sha256 of the refresh document that the human approved.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
       ]
     },
     "Release": {

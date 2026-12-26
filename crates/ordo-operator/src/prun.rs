@@ -16,8 +16,8 @@ use ordo_engine::{Action, Cause, FinallyPlan, Input, Plan, Planned, Run};
 use ordo_exec::template::Fill;
 use ordo_gate::refs::{RunRefs, StepValues};
 use ordo_model::record::{
-    Approval, Definition, DefinitionSource, GateResult, ObligationsRecord, RunKind, RunRecord,
-    RunState, StepOutcome, StepRecord, StepType, TreeRecord, Warning,
+    Approval, Definition, DefinitionSource, GateResult, ObligationsRecord, RunRecord, RunState,
+    StepOutcome, StepRecord, StepType, TreeRecord, Warning,
 };
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
@@ -55,12 +55,19 @@ pub fn created_fields(p: &PPrepared) -> Value {
             context.as_ref(),
         ),
     };
-    json!({
-        "submission": sub, "kind": "pipeline", "pipeline": p.pipeline.id, "title": p.title,
+    let mut fields = json!({
+        "submission": sub, "kind": p.kind(), "pipeline": p.pipeline.id, "title": p.title,
         "submission_sha256": sha, "submitted_by": by, "context": context,
         "release_required": p.release_required,
         "recovers": p.recovery.as_ref().map(|r| r.run.clone()),
-    })
+    });
+    if let Some(probe) = &p.probe {
+        crate::pipeline::merge(&mut fields, json!({ "probe": probe }));
+    }
+    if let Some(run) = &p.choices_run {
+        crate::pipeline::merge(&mut fields, json!({ "choices_run": run }));
+    }
+    fields
 }
 
 /// The locks a step takes for itself: its own and its executor's, minus what the run holds (D48).
@@ -987,7 +994,12 @@ pub fn execute(
     store
         .write_approval(&p.run_id, doc.as_bytes())
         .map_err(internal("approval.json"))?;
-    d.journal("approved", json!({ "sha256": p.doc_sha256, "by": by }))
+    let mut approved = json!({ "sha256": p.doc_sha256, "by": by });
+    if let Some(refresh) = &p.refresh {
+        let of = json!({ "refresh": refresh, "probe": p.probe });
+        crate::pipeline::merge(&mut approved, of);
+    }
+    d.journal("approved", approved)
         .map_err(internal("journal"))?;
     // D91: the interrupted run names its recovery run only now, with the approval stored: a
     // death before this point leaves it to be offered again; after it, this run is itself
@@ -1148,7 +1160,7 @@ fn finish(
         ordo_version: env!("CARGO_PKG_VERSION").into(),
         run: p.run_id.clone(),
         project: d.project.config.id.clone(),
-        kind: RunKind::Pipeline,
+        kind: p.kind(),
         title: p.title.clone(),
         state,
         reason: reason.map(str::to_owned),
@@ -1185,6 +1197,9 @@ fn finish(
             .unwrap_or_default(),
         obligations: d.obligations.clone(),
         cancel: human.cancel_of(&p.run_id).map(|c| c.record),
+        refresh: p.refresh.clone(),
+        probe: p.probe.clone(),
+        choices_run: p.choices_run.clone(),
         release: None,
     };
     d.store.write_record(&record).map_err(internal("record"))?;

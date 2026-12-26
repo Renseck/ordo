@@ -44,7 +44,7 @@ pub struct Candidates {
     pub errors: Vec<String>,
 }
 
-/// The interrupted runs to offer: pipeline runs ended `interrupted` by crash recovery or by
+/// The interrupted runs to offer: runs of pipelines and probes ended `interrupted` by crash recovery or by
 /// the repair of a failed run (D128), not offered before.
 pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
     let mut out = Candidates::default();
@@ -69,11 +69,12 @@ pub(crate) fn candidates(store: &ProjectStore) -> Candidates {
 }
 
 fn offerable(events: &[Event]) -> bool {
-    let pipeline = events.first().and_then(|e| e.str_field("kind")) == Some("pipeline");
+    let kind = events.first().and_then(|e| e.str_field("kind"));
+    let has_finally = matches!(kind, Some("pipeline" | "probe"));
     let reason = runs::ended(events).and_then(|e| e.str_field("reason"));
     let interrupted = matches!(reason, Some(runs::CLIENT_DIED | runs::INTERNAL_ERROR));
     let offered = events.iter().any(|e| e.ev == RECOVERED_BY);
-    pipeline && interrupted && !offered
+    has_finally && interrupted && !offered
 }
 
 /// What became of a candidate.
@@ -338,6 +339,9 @@ pub fn prepare(
             declared,
         }),
         pre: None,
+        probe: None,
+        choices_run: None,
+        refresh: None,
     };
     p.doc_sha256 = ordo_exec::process::sha256_hex(document(&p, project).to_string().as_bytes());
     Ok(Some(p))
@@ -512,9 +516,11 @@ mod tests {
             "r-3",
             &format!("{}{ended}", line("created", json!({ "kind": "block" }))),
         );
+        let probe = line("created", json!({ "kind": "probe" }));
+        write("r-5", &format!("{probe}{ended}"));
         let c = candidates(&store);
         let found: Vec<_> = c.found.iter().map(|c| c.run.as_str()).collect();
-        assert_eq!(found, ["r-1", "r-4"]);
+        assert_eq!(found, ["r-1", "r-4", "r-5"]);
         assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
         assert!(c.errors[0].starts_with("r-2: no recovery offered: journal unreadable"));
         let runs = dir.join("runs");
