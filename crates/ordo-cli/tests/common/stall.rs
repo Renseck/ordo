@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::ordo_at;
 
 /// How long the whole text may take. A part that is not ready then is named.
-const ALL: Duration = Duration::from_secs(40);
+const ALL: Duration = Duration::from_secs(400);
 
 /// How long one program that is asked may take.
 const ONE: Duration = Duration::from_secs(20);
@@ -243,6 +243,21 @@ pub fn threads(pid: u32, more: &[&str]) -> (String, String) {
     asked(command, ONE)
 }
 
+/// Temporary: the stacks of all threads by cdb, when `ORDO_DIAG_CDB` names it.
+fn stacks(pid: u32) -> String {
+    let Ok(cdb) = std::env::var("ORDO_DIAG_CDB") else {
+        return "no cdb".to_owned();
+    };
+    let host = threads(pid, &["-HostOnly"]).1;
+    let of = |id: &str| {
+        let mut command = Command::new(&cdb);
+        command.args(["-pv", "-p", id, "-c", "~*kb 60; qd"]);
+        let (end, text) = asked(command, Duration::from_secs(180));
+        format!("-- process {id}: {end}\n{text}\n")
+    };
+    of(&pid.to_string()) + &of(host.trim())
+}
+
 /// The bytes since `from`, escaped, with some before them.
 fn bytes(all: &[u8], from: usize) -> String {
     let (before, since) = all.split_at(from.min(all.len()));
@@ -305,7 +320,8 @@ impl Stall {
                     let reads = reader_of(pid);
                     let more = ["-Test", &test, "-Reader", &reads];
                     let (end, text) = threads(pid, &more);
-                    format!("{end}\n{text}")
+                    // After them: cdb stops the threads while it looks.
+                    format!("{end}\n{text}\n{}", stacks(pid))
                 }),
             ),
             (
