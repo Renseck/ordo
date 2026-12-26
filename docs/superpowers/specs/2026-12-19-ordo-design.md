@@ -11,6 +11,9 @@ Amended for P2 (2026-12-21): D100-D125, in sections 3, 4.3, 4.4, 7.5, 9.2, 11.2,
 the console is `docs/console.md`. Path:line citations in these amendments refer to commit `671925c`; the tasks that
 move the code update them.
 
+Amended for P3 (2026-12-25): D146 and D148-D157, in sections 4.3, 6.6, 6.8, 7.1, 7.5, 11.1, 11.2, 11.5, 11.6, 12, 13,
+16, 17 and 19.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -163,13 +166,16 @@ projects/<project-id>/
   runs/<run-id>/events.jsonl   append-only journal
   runs/<run-id>/events.lock    lock file only, held for one append (D138)
   runs/<run-id>/record.json    written at the end of the run
+  runs/<run-id>/refresh.json   the refresh document, for a run of a refresh (section 16.4)
+  refreshes.jsonl              one line per refresh, append-only, never pruned (D146)
   runs/<run-id>/steps/<n>/{out.raw, err.raw, index.jsonl}
   obligations/<name>.json
   cancel/<id>.json             cancel requests, removed when read (section 11.5, D107)
   tmp/                         atomic-write temp files, probe files
 ```
 
-- Ids: run ids `r-<UTC yyyymmddThhmmssZ>-<4 hex>`; submission ids `s-<same form>`. Sortable, unique per project.
+- Ids: run ids `r-<UTC yyyymmddThhmmssZ>-<4 hex>`; submission ids `s-<same form>`; refresh ids `f-<same form>`.
+  Sortable, unique per project.
 - Queue state is the file name (D23): queued, `.taken` and `.withdrawn`, each transition one rename, so a submission
   is in exactly one state and only one client can take it. A submission left `.taken` by a crash is reported to the
   operator at the next start and never re-queued.
@@ -383,6 +389,9 @@ keep_min_runs = 50
 
 All three required when `[retention]` is present. Without `[retention]` nothing is ever offered for pruning.
 
+Runs of probes (D155): the newest attempt that counts (section 16.7) of each probe and value is never offered while the
+probe is defined, and runs of probes do not count for `keep_min_runs`.
+
 ### 6.7 Discovery
 
 `ordo` walks up from the working directory to the first `.ordo/project.toml`, or takes `--project <dir>`. That
@@ -401,6 +410,7 @@ names do not collide after mangling (section 8.2).
 
 Pipeline checks (P1):
 
+- Probes: what section 16.1 refuses (D148).
 - Paths (D32): `pipelines` globs and every `file =` path lie under `.ordo/`. Every path in a definition (`file`,
   `produces[].path`) is relative, uses `/`, and has no empty, `.` or `..` segment and no `\`.
 - Declared vars (D38): the mangled `ORDO_VAR_<STEP>_<NAME>` of every declared `sets` name of every step is unique
@@ -514,10 +524,10 @@ no_gates = "cleanup; its rc is recorded"
 Rules:
 
 - Stages run in order; steps within a stage run in order. No parallel steps in v1.
-- A `probe` pipeline has no `approve` steps and requires `stale_after` (a duration, section 16). Its `release`
+- A `probe` pipeline requires `stale_after` (a duration) and may contain what section 16.1 allows (D148). Its `release`
   defaults to the project default like any pipeline; probes usually set `release = "none"`.
-- Probes in P1 (D52): probe pipelines are parsed and validated in full; `ordo start` and `ordo approve` refuse
-  `kind = "probe"` until P3 (exit 10, "probes run from the console's refresh (P3)").
+- A probe runs from a refresh only (section 16.2). `ordo start`, `ordo submit pipeline`, `ordo validate` of a start
+  request and `ordo approve` refuse it, exit 10 (D52).
 - No input has a default; every input is required (D35).
 - `{{ inputs.<n> }}` and `{{ run.id }}` are allowed only in `title`, `locks`, `opens`, `closes` and display strings.
   Anywhere else `{{` is a load error, except in a step's `script` (D64): scripts legitimately contain `{{` (Go
@@ -629,7 +639,8 @@ Inputs in a start request (D35):
   - its output is redacted before it is recorded; its hand-off file is removed on every exit path, crash recovery
     included;
   - the run is created when the request is taken, so the command's rc, output and values are recorded in it even
-    when the run is declined; the values go into the approval document.
+    when the run is declined; the values go into the approval document;
+  - for the `for_each` of a probe the command runs during a refresh, with the differences of section 16.3 (D149).
 
 ## 8. Preamble, quoting, hand-off
 
@@ -1210,6 +1221,9 @@ Pipelines (P1):
   exit 10, before approval; no step fails on a lock name at run time.
 - Lints (D74): the run's approval lists the lints of every step, each message prefixed `<step>: `.
 
+Refreshes (D146): the runs of a refresh are approved together, by the hash of the refresh document, which holds the hash
+of each run's own document (section 16.4). Each run is created with its own `approved` event.
+
 Approve steps (D29):
 
 - The approve-step document is canonical JSON of: the run id, the approve step's id, the run's approval-document
@@ -1244,6 +1258,8 @@ cause (D134).
   `blackout`). The human may override with a note (recorded).
 - A run that was `blocked` starts or continues by itself when the lock frees or the window ends; the human already
   started it. The tree re-check happens at that actual start.
+- The main steps of a probe run wait for nothing: a busy lock, a refused admission or a blackout window ends the run
+  (section 16.5, D151).
 - Time zones come from jiff's tz database; on Windows the bundled database is used (V25, settled 2026-12-19: jiff
   0.2.46 with default features reports `TimeZoneDatabase(Bundled(available))` on Windows; Europe/Amsterdam gives
   +01:00 before and +02:00 from 2026-03-29T01:00Z, +02:00 before and +01:00 from 2026-10-25T01:00Z).
@@ -1396,13 +1412,13 @@ In the console (P2):
   passthrough asks as in D24. Each then does what line mode's cancel does at that point (the table below).
 - Close refusal covers `q`, Ctrl-C outside a run, and a project switch (D106): refused while any run is `running`,
   `blocked` or `waiting_human`, naming the runs, and while any of these is open, naming it (D135): a held take, on any
-  tab; an input form; a choices command; an executor check; a leftover retry; a prune. An open recovery offer refuses
-  nothing: it stays for the next start (D127). An approval view that holds a take (D105) asks `leave without
-  approving? the run ends rejected, declined [y/N]` for Esc, `q` and Ctrl-C alike; `y` declines (reason `declined`,
-  exit 5 for `wait`), anything else stays in the view. Closing the terminal window, a logoff and a signal cannot be
-  refused: they are the crash path above. On a close the console kills its process trees first and ignores errors while
-  it restores the terminal: the terminal may be gone (V39: EIO on Linux), and in conhost the handler ends at its first
-  terminal write, so nothing may depend on code after that.
+  tab; an input form; a choices command; an executor check; a leftover retry; a prune; a refresh (D157). An open
+  recovery offer refuses nothing: it stays for the next start (D127). An approval view that holds a take (D105) asks
+  `leave without approving? the run ends rejected, declined [y/N]` for Esc, `q` and Ctrl-C alike; `y` declines (reason
+  `declined`, exit 5 for `wait`), anything else stays in the view. Closing the terminal window, a logoff and a signal
+  cannot be refused: they are the crash path above. On a close the console kills its process trees first and ignores
+  errors while it restores the terminal: the terminal may be gone (V39: EIO on Linux), and in conhost the handler ends
+  at its first terminal write, so nothing may depend on code after that.
 - Project switch (D106): refused as a close is, and also while a run of this console could not be repaired (D128),
   naming the runs: closing the console ends what is left of them, and the next start repairs them. A switch to another
   root of the same project id (a declared clone, section 4.3) uses the same `console.lock`: the console keeps it and
@@ -1450,6 +1466,9 @@ listener: the request is a file.
   `"requester": { "by", "pid", "tty", "verified": false }`; additive, `record_schema` stays 1 (D55). It is the first
   cancel; later ones are in the journal.
 
+A refresh: section 16.6. A request for a run of it that has not started ends that run `cancelled`, and no step of it
+runs.
+
 What a cancel does at each point, derived from line mode at `671925c` (a request does the same, without the y/N; in the
 finally phase only one that names the step):
 
@@ -1490,6 +1509,10 @@ At operator-client start, for each run whose journal has no end event:
    or with a mismatch, gets a warning and is listed by `status` and `doctor`, and nothing of it is deleted (D85);
 2. mark the run `interrupted`, in-flight steps `interrupted` or `unknown_on_target`;
 3. offer its finally steps (`always` first, highlighted).
+
+A run without a `step-started` event is not offered: its finally steps would not have run either (D46), and the event is
+synced to disk before the spawn. A run with `recovers` is exempt and is offered in turn, for the run it recovers is not
+offered again (D156). Runs of kind `probe` are offered as pipelines are; the recovery run has kind `pipeline`.
 
 No step runs automatically. There is no resume in v1. An error while the runs to offer are listed is shown, never read
 as "no offers" (D127).
@@ -1610,6 +1633,10 @@ main phase ended), written when the run arrives at a finally step, before that s
   reason `journal-failed` and the run goes on as after any failed step. The same holds for every event crash
   recovery reads.
 
+- P3 adds, for a run of a probe: `probe: { id, value }` in `created`, so a run that was refused early can be traced, and
+  in `approved` with `refresh: { id, sha256 }` (D146). In the `created` of a run that is made to record a command the value
+  is absent: it is not known yet.
+
 - A last line without its newline is one that a crash or a full disk cut short. Readers skip it; the next append cuts it
   off first (D138).
 
@@ -1679,6 +1706,10 @@ main phase ended), written when the run arrives at a finally step, before that s
   absent when there was none. The run need not have ended `cancelled`: a cancel at the run approval, the input form or a
   choices command ends it `rejected`, `declined`, and one of a finally step can leave it `failed` (D66). `requester` only for
   `source` `request`, with the requester's own labels, which nothing verifies.
+- P3 additions (additive, the schema stays 1; each is omitted when absent, so the release hash of an older record
+  holds): kind `probe`; `refresh: { "id", "sha256" }`; `probe: { "id", "value", "definition_sha256" }`, with `value`
+  null without `for_each`; `choices_run`, the run that holds the record of the command that gave the value (D149). The
+  run reasons `lock-busy`, `lock-order`, `blackout` and `refresh-cancelled`.
 - Steps without a process (D72): the fields that only a process has (`executor`, `handoff`, `io`, `killed`,
   `normaliser`, `lossy_chars`, `output`) are optional in record_schema 1 and absent for approve steps and for run
   steps that were never spawned. Steps that ran carry them as before.
@@ -1700,13 +1731,12 @@ main phase ended), written when the run arrives at a finally step, before that s
   complete gate table (`name | expected | actual | result`), infos, warnings, waivers. `--output` appends the
   normalised output. `--json` prints `record.json` (while running: a record built from the journal).
 - Before release (when release is required): state, rc and gate pass/fail only; no output, actual values, parsed
-  values, vars or infos (main and finally steps). For pipeline runs each step's `text` and each gate's `resolved`
-  operand are withheld as well (D71): a text carries earlier steps' `::set` values (D28) and a resolved operand can
-  carry an earlier gate's actual value (section 10.4). The `choices.command` output (its values stay) and the
-  executor check's output (its status stays) are withheld too, and `log` exits 8 for parser stderr (D93). `show`
-  exits 0 with the withheld parts omitted and a line
-  `output withheld until release`;
-  `show --json` exits 0 with the withheld fields absent and `"released": false`; `show --output` exits 8.
+  values, vars or infos (main and finally steps). For runs of pipelines and probes each step's `text` and each gate's
+  `resolved` operand are withheld as well (D71): a text carries earlier steps' `::set` values (D28) and a resolved
+  operand can carry an earlier gate's actual value (section 10.4). The `choices.command` output (its values stay) and
+  the executor check's output (its status stays) are withheld too, and `log` exits 8 for parser stderr (D93). `show`
+  exits 0 with the withheld parts omitted and a line `output withheld until release`; `show --json` exits 0 with the
+  withheld fields absent and `"released": false`; `show --output` exits 8.
 - `ordo log <run> [--step N] [--stream out|err|merged] [--text|--raw] [--tail N]`: `--tail` prints a header line
   `-- <M> earlier lines omitted --`. With `--raw` the line goes to stderr: stdout has stored bytes only. Before
   release: exit 8.
@@ -1716,7 +1746,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 ### 12.5 Retention
 
 Pruning only through `ordo prune` (interactive) or the console's offer; rules from `[retention]`; records with open
-obligations are kept. A run's artifact directories are deleted before `runs/<id>/`, so a failure keeps the record (D120).
+obligations are kept, and the results of probes that section 6.6 names. A run's artifact directories are deleted
+before `runs/<id>/`, so a failure keeps the record (D120).
 
 ## 13. CLI
 
@@ -1732,6 +1763,7 @@ obligations are kept. A run's artifact directories are deleted before `runs/<id>
 | `ordo withdraw <sub-id>` | safe | P0 |
 | `ordo wait <id> [--until terminal\|released] [--timeout <dur>] [--json]` | safe | P0 |
 | `ordo status [<id>]` | safe | P0 |
+| `ordo status --probes [--json]` | safe | P3 |
 | `ordo runs [--state <s>] [--limit N] [--json]` | safe | P0 |
 | `ordo show <id> [--json] [--output]` | safe | P0 |
 | `ordo log <id> ...` | safe | P0 |
@@ -1740,6 +1772,7 @@ obligations are kept. A run's artifact directories are deleted before `runs/<id>
 | `ordo claude hook <hook>`, `ordo claude context`, `ordo claude plugin [--check]` | safe | P4 |
 | `ordo approve [<sub-id>]` | interactive | P0 |
 | `ordo start <pipeline> [--input k=v...]` | interactive | P1 |
+| `ordo refresh [<probe>...]` | interactive | P3 |
 | `ordo dismiss <name>` | interactive | P1 |
 | `ordo release <run>` | interactive | P0 |
 | `ordo cancel <id> [--timeout <dur>]` | interactive | P2 (in P0/P1: Ctrl-C in the approve terminal) |
@@ -1784,6 +1817,25 @@ P2 command details:
   result of loading them. It stays non-mutating: `mode` stays `read-write (not probed)`; the console shows its own
   write probe next to it, each labelled.
 
+P3 command details:
+
+- `ordo refresh [<probe>...]` (section 16.2): refreshes the probes that are named, or all of them. Its hash prompt also
+  takes `v <number>`, which prints that run's approval text in full and asks again. It prints one line per run when that
+  run ends. Its start sequence is `approve`'s, the recovery offers included. Its exit code is the first that applies:
+
+  | Exit | When |
+  |---|---|
+  | 14, 13 | as for `start`; 13 also when the line in `refreshes.jsonl` cannot be written |
+  | 10, 11 | the definitions cannot be loaded, as for `start` |
+  | 12 | a named probe is not defined |
+  | 5 | the human declined the document, or left every probe out |
+  | 4 | a run was interrupted or is `unknown_on_target` |
+  | 3 | the whole refresh was cancelled |
+  | 1 | a run failed or was cancelled, or a chosen probe was not prepared |
+  | 0 | every run succeeded, or no probe is defined |
+
+- `ordo status --probes [--json]`: section 16.8. It takes no id.
+
 Every command carries `after_help = "Agent: <mode>"` (C4). Interactive commands refuse (exit 14) when stdin or stdout
 is not a TTY or `CLAUDECODE` is set; this is not enforcement (section 14.3). What `isatty` reports under the Claude
 Code Bash tool on Windows: stdin, stdout and stderr all report not a terminal, and `CLAUDECODE=1` (V11).
@@ -1804,11 +1856,11 @@ section 9.2).
 | Code | Meaning |
 |---|---|
 | 0 | done; `wait`/`approve`: run succeeded |
-| 1 | `wait`/`approve`: run failed |
+| 1 | `wait`/`approve`: run failed; `refresh`: a run failed or was cancelled, or a probe was not prepared |
 | 2 | usage error |
-| 3 | `wait`/`approve`: run cancelled |
+| 3 | `wait`/`approve`: run cancelled; `refresh`: all of it was cancelled |
 | 4 | `wait`/`approve`: interrupted, `unknown_on_target`, or the operator client died during the run |
-| 5 | `wait`/`approve`: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); `dismiss`: the human gave no note (D90) |
+| 5 | `wait`/`approve`: rejected (the human declined) or withdrawn; after a decline at an approve step, earlier steps may have run and the record lists them (D29); `dismiss`: the human gave no note (D90); `refresh`: declined |
 | 6 | `wait`: timeout before the condition held |
 | 8 | output withheld (not released) |
 | 10 | invalid definition, config or submission; `wait`/`approve`: the block was invalid when taken |
@@ -1924,14 +1976,207 @@ sandbox status where detectable.
 
 ## 16. Probes and status page (P3)
 
-- A probe pipeline (`kind = "probe"`) runs only from the operator client; "refresh" starts every probe (and every
-  `for_each` value) as one human action, each as its own run with its own record.
-- The status page (console view, and `ordo status --probes` for the agent) shows per probe and value: last result,
-  the age of that probe run, infos, and a stale marker when the probe run is older than its declared
-  `stale_after` (pipeline field, required for probes).
-- Open obligations are shown on the same page.
-- Guidance for probe authors: compute ages on the target's clock and gate them as `int`; derive timer outcomes from
-  the journal, not a unit's `Result` alone.
+A probe is a pipeline with `kind = "probe"`: it reads a target and says what it found. ordo cannot verify that a probe
+only reads (D10). The status page, the view of a refresh and `ordo status --probes` say so.
+
+### 16.1 What a probe may contain (D148)
+
+`validate` and every load refuse, exit 10, a probe with:
+
+| Refused | Why |
+|---|---|
+| an approve step, a `tty` step, a waivable gate | it would wait for a human in the middle of a refresh |
+| a finally step with `when = "offer"` | the same, after a failure; `always` is allowed |
+| `opens`, `closes` | a check that only reads changes no obligation |
+| `for_each` on a `multi = true` choice | it is not clear whether a value or a set is meant |
+| any input other than the one that `for_each` names | nothing fills it in: no input has a default (D35) |
+| a run step (finally steps included) or a parser script without `timeout` | one hung probe would hold up the rest |
+
+Artifacts, sensitive ones included, parsers, locks and `sets` are allowed. `stale_after` is required; its grammar is
+that of every duration, without days.
+
+### 16.2 A refresh
+
+A probe runs only from a refresh in an operator client: `ordo refresh`, or `r` in 5 Status of the console. `start`,
+`submit pipeline`, `approve` and `validate` of a start request refuse it (exit 10, D52). Nothing refreshes by itself:
+not a timer, not opening the page, not `ordo status`. An agent cannot ask for a refresh; it sees `stale` and asks the
+human.
+
+In order:
+
+1. The human chooses the probes; all is the default. In line mode the arguments choose them.
+2. ordo reserves the refresh and then looks: it refuses while a recovery offer is open, while the executor checks run,
+   and while another refresh is open (D157). From the choice of probes until the last run has ended, running the checks
+   again is refused (D111).
+3. The definitions are read again (D129). The values of each `for_each` are found: from the glob, or from its command,
+   which asks its own y/N (section 16.3).
+4. Every probe and value is prepared as a run, with a run id and an approval document of its own.
+5. The human sees the refresh document (section 16.4) and types the first 8 hex digits of its sha256 (D146), or
+   declines.
+6. One line is appended to `refreshes.jsonl`. When that fails, nothing starts (exit 13).
+7. Every run is created: its `created` and `approved` events, `approval.json` and `refresh.json`. Only then does the
+   first one start.
+8. The runs go one after another (section 16.5).
+
+The order is that of the document: by probe id, then by value, both in byte order.
+
+### 16.3 Values from a command (D149)
+
+A `for_each` over `choices.command` keeps the rules of section 7.5, with these differences:
+
+- One question per probe, in order of probe id, before the document. `n` leaves the probe out, as if the human had not
+  chosen it: its last result stays. Ctrl-C at the question declines the whole refresh.
+- A command that was approved and failed, timed out, was cancelled or gave no values makes the probe "not prepared"
+  (section 16.4). So does one that could not start: its executor's check or tree, a busy lock, a blackout window. No
+  override is offered. The other probes go on.
+- The run that records the command is created when the command is offered (D36). When there are values it becomes the
+  run of the first value. Otherwise, and when the refresh is declined, it ends `rejected` and is no result.
+- Every run of the probe has the command's values in its own approval document, and `choices_run` in it names the run
+  that holds the command's record. The first value's run names itself.
+
+### 16.4 The refresh document and its view (D146)
+
+Canonical JSON:
+
+```json
+{
+  "schema": 1, "id": "f-20270110T101500Z-3f2a",
+  "runs": [ { "run": "r-...", "probe": "disk", "value": "alpha", "approval_sha256": "..." } ],
+  "not_prepared": [ { "probe": "timers", "value": null, "reason": "choices-timeout" } ]
+}
+```
+
+- `value` is null for a probe without `for_each`, and in `not_prepared` for a failure that holds for the whole probe.
+- `reason` is one of a closed set of codes:
+
+  | Code | Meaning |
+  |---|---|
+  | `no-values` | the glob or the command gave no value |
+  | `choices-failed`, `choices-timeout`, `choices-cancelled` | how the command ended |
+  | `choices-invalid` | a duplicate, a `-`, or a value that a redaction rule changes |
+  | `stream-left-open` | the command's output was not complete (D147) |
+  | `lock-busy`, `blackout` | the command's executor lock |
+  | `policy-definitions`, `policy-head`, `policy-dirty`, `policy-dirty-check-failed`, `policy-filter`, `policy-executor-check` | as for a run |
+  | `invalid` | a lock name or a value that cannot be used |
+  | `prepare-failed` | anything else |
+
+- The details of a reason, such as the duplicate value, git's message or stderr, are shown to the operator only. They
+  are redacted before they are shown, and they are in none of the refresh's files. What the command wrote is in its own
+  run's record, withheld as D93 says.
+- When no run could be prepared the document is shown and no hash is asked. When the human left out every probe there is
+  no document.
+
+The view, made from the prepared documents in memory, never from templates:
+
+1. "ordo cannot verify that a probe only reads".
+2. The probes that were not prepared, each with its code and details; then those left out by `n`.
+3. Per probe its runs, numbered. Runs of one probe are folded: a line that all of them have in common stands once,
+   marked as shared; a line that differs stands in its place once per run, marked with that run's number. Every line of
+   the approval text takes part: titles, inputs, step and parser texts, locks, gates, trees, lints, release. Runs whose
+   texts differ in their number of lines are each shown in full.
+
+Any single run can be opened in full before the hash is typed. There is no mark "same as last time".
+
+### 16.5 The runs (D151)
+
+- One after another. A main step tries its locks and does not wait: the pipeline locks at the start, the step's and the
+  executor's locks before the step, and the admission of section 11.2. A lock that is busy ends the run `failed`, reason
+  `lock-busy`, naming the holder; a refused admission ends it `failed`, reason `lock-order`, naming the runs. A blackout
+  window ends it `failed`, reason `blackout`, with the end of the window. There is no override for it.
+- Finally steps wait for their locks and for a blackout window as they do in every run, because a clean-up is not
+  skipped. The human can override or cancel there.
+- Before a run starts, its document in memory is hashed and compared with its entry in the refresh document in memory. A
+  difference ends the run `interrupted`, reason `internal-error`.
+- The tree re-checks (D30) and the check for a blackout (D88) stay per run and per step.
+- A run that fails, times out or is cancelled does not stop the next one (D152). Neither does a recovery offer that
+  appears meanwhile (D128): the runs were approved before it, and only a new refresh is refused (D157). A lock that an
+  unrepaired run still holds is busy.
+
+### 16.6 Cancel (D152)
+
+- Ctrl-C, and `c` on the refresh in the console, asks `cancel <run> (y), the whole refresh (a), or nothing [N]`. In the
+  finally phase the question names the step, as section 11.5 has it.
+- `y` cancels the run as section 11.5 says; the next one starts.
+- `a` cancels it in the same way, and every run that did not start ends `cancelled`, reason `refresh-cancelled`, with
+  its own record.
+- `ordo cancel <run>` from another terminal does `y`, also for a run that has not started. There is no request for the
+  whole refresh.
+
+### 16.7 Which result counts (D154)
+
+The newest attempt of a probe and value is its result. An older one stands under it as "previous", never in its place.
+
+| Newest attempt | Shown |
+|---|---|
+| succeeded | succeeded |
+| failed, any reason | failed, with the reason |
+| cancelled, interrupted | that; "not run" when no step started |
+| approved and not ended, the operator client lives | "running since", or "waiting" when it has not started |
+| the same, `console.lock` is free | "the operator client died; the outcome is recorded at the next start" |
+| the same, locks cannot be observed (D15) | "operator client status unknown" |
+| not prepared, in a refresh that was approved or where nothing could be prepared | "not prepared", with the code; for the whole probe it counts for every value |
+| named by a refresh that was approved, without a run folder | "no record of this attempt" |
+
+These are no attempts: a run that ended `rejected`, a run without an `approved` event, everything in a declined refresh,
+and a recovery run (its kind is `pipeline`).
+
+Attempts are ordered by the line of their refresh in `refreshes.jsonl`, never by a clock. A last line without its newline
+is skipped (D138).
+
+When that file cannot be read, or a line in it does not parse, every result counts as stale and prune offers no run of a
+probe. The page, `status --probes` and `ordo prune` name the file and the line number. ordo never repairs or deletes the
+file. The human can move it aside; `docs/cli.md` says how. Then:
+
+- A run whose refresh is in no line is older than every run whose refresh is in one. It is always stale ("not in the
+  refresh history"), so it never counts as fresh, and one new refresh of its probe puts that right.
+- Such runs are ordered among themselves by run id, which starts with the time of their creation. That order only decides
+  which of several stale results is shown first.
+- A file that is missing while runs with a `refresh` exist is told as missing. It does not read as "no history".
+
+Whether the operator client lives is the observation that `wait` makes (section 13.4), from the same code (D101).
+
+A result is stale when one of these holds; the page names each that does:
+
+- its age is `stale_after` or more. The age is the time from the run's `started` to now, on the wall clock of the
+  machine that shows it. `stale_after` is that of the definition as it is now;
+- it did not start, or there is no attempt;
+- its start is in the future: "dated in the future: check the clock";
+- its refresh is not in the history;
+- it has not ended and its operator client is gone, or nobody can tell (below);
+- the definition changed since: `probe.definition_sha256` in the record differs from today's. It covers the pipeline
+  file, its scripts and the snapshots of its executors;
+- the refresh history cannot be read.
+
+A value that the glob no longer finds stands under "no longer listed". For a list from a command, which the page never
+runs, the page says when the value was last seen. A probe that is no longer defined stands under "no longer defined"
+until its runs are pruned. None of these is ever shown as fresh.
+
+### 16.8 The status page (D153)
+
+- 5 Status of the console: the probes on top, the open obligations below. Per probe and value: state, reason, age, stale
+  or not and why, gates with pass or fail, infos, and the previous result. The age is worked out again at every drawing.
+- `ordo status --probes [--json]` prints the same for the agent. It withholds what `ordo-store::view` withholds (D101,
+  D150): of an unreleased run no infos, no actual values, and the word `withheld`; also of the previous one. It starts
+  nothing and runs no command. It exits 0 when it printed the page, whatever the page says.
+- JSON: `schema: 1`, `read_only_verified: false`, `operator_client`, `history_error` (null, or `path`, `line` and
+  `problem`; `line` is null when it is not about one line), `probes[]` with `id`, `title`, `defined`,
+  `stale_after` and `results[]`, and `obligations`. A result has `value`, `listed` (`yes`, `no`, `unknown`),
+  `last_seen`, `run`, `refresh`, `state`, `reason`, `started`, `ended`, `age_seconds`, `stale`, `stale_because[]`,
+  `released`, `gates[]`, `infos[]` and `previous`.
+
+### 16.9 After a crash (D156)
+
+Recovery ends every unfinished run of a refresh `interrupted`, reason `operator-client-died`. Nothing goes on by itself;
+the human refreshes again. A crash while the runs are being created leaves some without a folder; the line in
+`refreshes.jsonl` names them. Section 11.6 says which runs get a recovery offer.
+
+`refresh.json` is history. Whoever reads it checks its sha256 first: against the record, or against the `approved` event
+when there is no record.
+
+### 16.10 For the authors of probes
+
+Compute ages on the target's clock and gate them as `int`. Derive the outcome of a timer from the journal, not from a
+unit's `Result` alone. Set `release = "none"` when the agent should see the infos.
 
 ## 17. TUI (P2)
 
@@ -1946,8 +2191,8 @@ runs several runs at once (D102). Line mode stays available (D100).
    `wait`, `withdraw`) have no key, but every effect is shown: queue entries in every state, the submission as
    written, and per run what `wait --json` returns. The exceptions, each with its decision: `ordo schema --write`
    (D117, a build step that writes under the current directory), `ordo cancel --timeout` and the messages `wait` and
-   `submit` print for the agent (D132). The `routed` executor column and `ordo claude ...` (P4) and `ordo status
-   --probes` (P3) get their place in their phase (D132). Parity holds from the end of P2c (D126).
+   `submit` print for the agent (D132). The `routed` executor column and `ordo claude ...` get their place in P4
+   (D132); `ordo status --probes` has it in 5 Status (D153). Parity holds from the end of P2c (D126).
 2. Same gates as line mode. Approval by the first 8 hex digits of the document's sha256; y/N with N the default; a
    non-empty note for waivers, overrides and dismissals (empty does nothing); Ctrl-] in passthrough. No key, key
    combination or mouse action skips one, and the console adds no gate line mode lacks. Every prompt's keys map onto
@@ -1968,7 +2213,7 @@ Designed at 140×40; the minimum is 100×30.
 ```
 ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state RW │ ! 3 need you │ ► 2 running ‖ 1 blocked ◆ 1 obligation ▲ 1 health
 ────────────────────────────────────────────────────────────────────────
- 1 Needs you  2 Queue  3 Runs  4 Pipelines  5 Obligations  6 Project  7 Health  8 Tools  9 Settings
+ 1 Needs you  2 Queue  3 Runs  4 Pipelines  5 Status  6 Project  7 Health  8 Tools  9 Settings
 ────────────────────────────────────────────────────────────────────────
  list pane, next to or above its detail pane                        (Tab moves the focus)
 ────────────────────────────────────────────────────────────────────────
@@ -2023,11 +2268,11 @@ One operator job per tab:
 
 | Tab | The operator ... | CLI it covers |
 |---|---|---|
-| 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, then records that were not released. A recovery that could not be prepared is listed with its reason and refuses nothing; `Enter` tries again. A run that could not be repaired is listed (D128). `m` shows the messages of the console: everything that belongs to no run (D142). The header counts what waits for an answer; records to release and blocked runs are counted in the tab. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
+| 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, then records that were not released; those of probes are one line with their number, and `Enter` lists them (releasing stays per run). A recovery that could not be prepared is listed with its reason and refuses nothing; `Enter` tries again. A run that could not be repaired is listed (D128). `m` shows the messages of the console: everything that belongs to no run (D142). The header counts what waits for an answer; records to release and blocked runs are counted in the tab. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
 | 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission, with its lints and the refusal a take would end in now, and its file as written (`J`, byte for byte, escaped per D110, a byte that is not UTF-8 as `\xNN`); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
 | 3 Runs | watches runs (state filter `s`, limit `l`, newest first), streams a step's stored output, cancels, gives a tty step the terminal, opens records, reads the text a run's flow wrote (`m`, D136). Queue entries that never became a run stand between the runs of their time: the agent waits for them too. A typed `:status <id>`, `:log <id>` or `:cancel <id>` selects that run, by its submission too, whatever the filter and the limit are; per run shows what `wait --json` returns and the exit code it would return | `runs`, `show`, `log`, `cancel`, `wait`, `status <id>` |
 | 4 Pipelines | lists pipelines (id, kind, untemplated title, file path, inputs with type and pattern, discovered glob choices, the "needs definitions ref" marker) and starts one: input form, choices commands, then the approval view. A pipeline that needs a definitions ref is offered and refused with its reason (`policy-definitions`, exit 11), never hidden | `pipelines`, `start` |
-| 5 Obligations | sees open obligations (opener run and step, when, earlier openers), dismissed ones from `obligations/dismissed.jsonl`, the obligation warnings of runs; dismisses with a note | `dismiss`, `status` |
+| 5 Status | reads the results of the probes (section 16.7), refreshes them, and below that sees open obligations (opener run and step, when, earlier openers), dismissed ones from `obligations/dismissed.jsonl`, the obligation warnings of runs; dismisses with a note. The head of the page says that ordo cannot verify that a probe only reads | `status --probes`, `refresh`, `dismiss`, `status` |
 | 6 Project | reads the executors (every `ordo executors` field, the check state, rc, detail and output of this console's checks, the snapshot sha256), the policy, resources and allowed lock patterns, held locks with their holders and what waits for them (O13), and the blackout windows with the bundled tz database version | `executors`, `doctor` (project part) |
 | 7 Health | reads every `ordo doctor` field, labelled as doctor's, next to the console's own facts (its write probe, its outer job); handles sensitive leftovers (retry now, D112), the start report (crash recovery, orphaned takes, recoveries that deleted nothing), unreadable runs, integrity warnings, and pruning | `doctor`, `status` (leftovers), `prune`, `--version` |
 | 8 Tools | validates a file (path typed or picked from the definitions tree, or a pasted buffer for `-`; detected kind and the `k` override; diagnostics with codes and the exit code), reads the schemas as `ordo schema <name>` prints them, reads the exit-code table from the binary's table (`ordo help exit-codes`), reads every command's long help with its agent mode | `validate`, `schema <name>`, `help` |
@@ -2061,18 +2306,18 @@ Global keys:
 
 Pane keys (each also in the footer; a key belongs to the focused pane; the one table of all keys is
 `crates/ordo-tui/src/keys.rs`): 1 Needs you `a` answer, `Enter` the full view, `r` release (on a release item), `f`
-give the terminal (on a waiting tty step), `g` go to the run, `m` the messages of the console
-(D142); 2 Queue `Enter` take, `w` show or hide withdrawn
-entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and the previous step in the log
-pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the flow's messages (D136), `s`
-state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Obligations `d` dismiss, `g` go to the opening
-run; 6 Project `Enter` check output and snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health
-`Enter` details, `x` retry deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste
-buffer (typed or pasted text, line breaks included; F2 validates it as `validate -` reads stdin, Esc drops it), `k`
-kind override, `Enter` view a schema or a command's help; 9 Settings `Enter` edit or switch, `S` save to
-`console.toml`, `u` undo unsaved changes, `D` show the defaults, `r` look at the known projects again (their locks are
-tried once per opening of the tab and per `r`, never in a loop, D122); record view ← → tabs, `A`, `r`, `n`, `p`, `o`,
-`R`, `J`, Esc back.
+give the terminal (on a waiting tty step), `g` go to the run, `m` the messages of the console (D142); 2 Queue `Enter`
+take, `w` show or hide withdrawn entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and
+the previous step in the log pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the
+flow's messages (D136), `s` state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Status, probes: `r`
+refresh, `Enter` the record; in the choice of probes `Space` marks one, `Enter` goes on, Esc leaves; in the view of a
+refresh `v` a run in full, `c` cancel; obligations: `d` dismiss, `g` go to the opening run; 6 Project `Enter` check
+output and snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health `Enter` details, `x` retry
+deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste buffer (typed or pasted
+text, line breaks included; F2 validates it as `validate -` reads stdin, Esc drops it), `k` kind override, `Enter`
+view a schema or a command's help; 9 Settings `Enter` edit or switch, `S` save to `console.toml`, `u` undo unsaved
+changes, `D` show the defaults, `r` look at the known projects again (their locks are tried once per opening of the
+tab and per `r`, never in a loop, D122); record view ← → tabs, `A`, `r`, `n`, `p`, `o`, `R`, `J`, Esc back.
 
 The command palette (`:`) is the parity index (D115): it lists every `ordo` command and flag with the tab and key that
 does it in the console, so the CLI's vocabulary works as navigation (`:show <run-id>`, `:approve <sub-id>`,
@@ -2113,6 +2358,9 @@ wrong hash): the document covers the flow's own text.
 | waiver | `<step>: gate <gate> failed and is waivable; note to waive it (empty: do not waive) >` with the actual and expected value | a note waives (`waiver:<step>/<gate>`); empty and Esc do not waive; Ctrl-C cancels (D118) |
 | finally offer | `run finally step <id> (<n>)? [y/N] >`, with `ALWAYS` and `TREE CHANGED` lines when they apply (D46) | `y` runs it (`finally:<id>`); anything else, Esc included, skips it; Ctrl-C skips it and every later one (D66) |
 | recovery offer | the recovery run's approval view and hash prompt (D47) | the 8 digits approve; `n` declines; Ctrl-C asks D105's question; Esc and `q` leave the offer open (D127) |
+| refresh: values from a command | `run choices command for <probe>? [y/N] >`, after what a choices command shows | `y` runs it; anything else leaves the probe out; Ctrl-C declines the refresh (D149) |
+| refresh | `refresh <id>: type the first 8 hex digits of the document sha256, v <number> to read a run in full, or n to decline >` | the 8 digits approve every run; `n` declines; Esc, `q`, Ctrl-C ask `leave without approving? the refresh is declined; no probe's result changes [y/N] >` (D105) |
+| cancel in a refresh | `cancel <run> (y), the whole refresh (a), or nothing [N] >`; in the finally phase it names the step | `y` this run; `a` this run and all that did not start; anything else keeps them (D152) |
 | cancel | `cancel the run <id>? [y/N] >`; in the finally phase `the run <id> is in its finally phase; cancel its finally step <step> (<n>)? [y/N] >`, as `ordo cancel` asks; with `remote executor: its outcome will be unknown_on_target` and `finally phase: remaining steps are offered` when they apply | `y` cancels; anything else keeps the run |
 | release | the run's gates, then `release the full record (output, gate values, infos) to the agent? [y/N] >`; a raw-file mismatch refuses first (D54) | `y` releases |
 | dismiss | the obligation, then `dismissal note (empty: dismiss nothing) >` | a note dismisses; empty, Esc, Ctrl-C dismiss nothing |
@@ -2221,6 +2469,30 @@ operator library and line mode, P2-T1..P2-T12), P2b (the console up to the real 
 P2-T13..P2-T33, then P2-T44) and P2c (P2-T45, then the other tabs and the project switch, P2-T34..P2-T43) (D57, D126,
 D144, D145).
 P2's exit criteria hold after P2c.
+
+P3 is one phase with this spec's section 16 and three plans, task numbers continuous (`P3-T<n>`): P3-1 (repairs,
+P3-T1..P3-T3), P3-2 (the operator library and line mode, P3-T4..P3-T13) and P3-3 (the console, retention and the exit,
+P3-T14..P3-T18). In commit order; a command that is built before its place in the console
+stands in the palette without one, with D153 as the reason, until P3-T14 and P3-T15. The parity rule (17.1) is not met
+for those two until then, and P3 does not end before it is:
+
+| Task | Contents | Proof |
+|---|---|---|
+| P3-T4 | this amendment of the spec, the decisions, the planned rows of `docs/console.md` | read |
+| P3-T5 | kind `probe` everywhere it is matched: records, `ordo-store::view` (every kind but a block is withheld), recovery offers, `runs`; the additive fields of the record and the events | `show`, `show --json` and the Agent view of an unreleased probe run withhold; the release hash of an older record still verifies |
+| P3-T6 | the strict probe (16.1) | one refusal per row of the table, and a probe with all that is allowed loads |
+| P3-T7 | no offer without a started step, recovery runs exempt (11.6) | the chain: a run dies after a step, its recovery run dies before its first; the recovery run is offered. A run that started nothing is not |
+| P3-T8 | the refresh document and its folded view (16.4) | the printed view is parsed back; for every run the result equals, byte for byte, what the approval view prints for it alone: one value, three, a script line that looks like a marker, empty lines, runs with a different number of lines |
+| P3-T9 | `refreshes.jsonl`, the attempts and which one counts, staleness (16.7) | a table test over every row; the clock is injected; a damaged line in the middle makes all stale and is named with its number; the file moved aside, then one refresh; a missing file |
+| P3-T10 | values from a glob and from a command (16.3) | `n` keeps the last result; every code of 16.4; no detail in any file of the refresh; every run's document has the values |
+| P3-T11 | the runs of a refresh (16.5) and `ordo refresh` (13.1); the refusal of a probe names it (D52) | a busy pipeline, step and executor lock, a lock-order refusal and a blackout each end one run and the next starts; a line that cannot be written starts nothing; a changed document in memory ends its run; a kill halfway, then a new start; the checks and a refresh refuse each other, with a stop between the steps |
+| P3-T12 | the cancel of a refresh (16.6) | `y`, `a`, a request for a running and for a waiting run, the finally phase |
+| P3-T13 | `ordo status --probes` (16.8) | released, unreleased, stale for each reason, a vanished value; a kill halfway and then the page, before the next start; nothing of an unreleased run but what `show` gives |
+| P3-T14 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
+| P3-T15 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
+| P3-T16 | 1 Needs you: one line for the unreleased runs of probes | many probe runs do not push out another item |
+| P3-T17 | retention (D155) | a damaged and a missing history keep every run of a probe, and prune says why; the attempt that counts stays when a newer rejected run exists; `keep_min_runs` does not count probe runs |
+| P3-T18 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
 
