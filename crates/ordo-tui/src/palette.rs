@@ -189,6 +189,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     entry("status <id>", Safe, &[tab(Runs, SEES, "")]),
     entry("status --json", Safe, &[tab(Health, "status", "J")]),
+    none("status --probes", Safe, "D153"),
     entry("runs", Safe, &[tab(Runs, "", "")]),
     entry("runs --state <state>", Safe, &[tab(Runs, "", "s")]),
     entry("runs --limit <n>", Safe, &[tab(Runs, "", "l")]),

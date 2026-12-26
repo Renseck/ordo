@@ -429,7 +429,7 @@ fn told(status: &Status) {
 }
 
 /// Prints the open obligations, highlighted: they never run anything (section 11.7).
-fn print_obligations(obligations: &Obligations) {
+pub fn print_obligations(obligations: &Obligations) {
     let list = match obligations {
         Obligations::Open(list) => list,
         Obligations::Unreadable { error } => {

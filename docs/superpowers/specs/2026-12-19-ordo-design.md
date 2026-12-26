@@ -2128,6 +2128,7 @@ The newest attempt of a probe and value is its result. An older one stands under
 | the same, locks cannot be observed (D15) | "operator client status unknown" |
 | not prepared, in a refresh that was approved or where nothing could be prepared | "not prepared", with the code; for the whole probe it counts for every value |
 | named by a refresh that was approved, without a run folder | "no record of this attempt" |
+| named by a refresh that was approved, and its journal or record cannot be read | "its journal or record cannot be read" |
 
 These are no attempts: a run that ended `rejected`, a run without an `approved` event that no approved refresh names,
 everything in a declined refresh, and a recovery run (its kind is `pipeline`). A run that an approved refresh names is an
@@ -2158,7 +2159,7 @@ A result is stale when one of these holds; the page names each that does:
 
 - its age is `stale_after` or more. The age is the time from the run's `started` to now, on the wall clock of the
   machine that shows it. `stale_after` is that of the definition as it is now;
-- it did not start, or there is no attempt;
+- it did not start, there is no attempt, or its run cannot be read;
 - its value is no longer found, or its probe is no longer defined;
 - its start is in the future: "dated in the future: check the clock";
 - its refresh is not in the history;
@@ -2181,7 +2182,8 @@ pruned. None of these is ever shown as fresh.
   nothing and runs no command. It exits 0 when it printed the page, whatever the page says.
 - JSON: `schema: 1`, `read_only_verified: false`, `operator_client`, `history_error` (null, or `path`, `line` and
   `problem`; `line` is null when it is not about one line), `probes[]` with `id`, `title`, `defined`,
-  `stale_after` and `results[]`, and `obligations`. A result has `value`, `listed` (`yes`, `no`, `unknown`),
+  `stale_after`, `values_error` (why a glob failed, or null) and `results[]`, `unreadable_runs[]` as in `status --json`,
+  `project` and `obligations`. A result has `value`, `listed` (`yes`, `no`, `unknown`),
   `last_seen`, `run`, `refresh`, `state`, `reason`, `started`, `ended`, `age_seconds`, `stale`, `stale_because[]`,
   `released`, `gates[]`, `infos[]` and `previous`.
 
