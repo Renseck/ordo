@@ -254,18 +254,21 @@ pub(crate) struct Desk {
     #[cfg(test)]
     pub(crate) read_runs: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// Called at every [`Point`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) at_point: Mutex<Option<AtPoint>>,
 }
 
 /// What a test does at a [`Point`].
-#[cfg(test)]
-pub(crate) type AtPoint = Box<dyn FnMut(Point) + Send>;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) type AtPoint = Arc<dyn Fn(Point) + Send + Sync>;
 
 /// A place between two steps whose order matters, where a test can do something.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Point {
+pub enum Point {
+    /// A flow's question has its answer, or a cancel request ended the wait; the flow did not go on
+    /// yet.
+    Woken,
     /// The checks or the leftover files again: the human said yes.
     Answered,
     /// The same: the chore is reserved, and what it relies on was not looked for yet.
@@ -299,10 +302,12 @@ impl Desk {
     }
 
     /// A flow is at `point`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn reached(&self, point: Point) {
-        let mut hook = self.at_point.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = &mut *hook {
+        // Called without the lock: a flow that a test holds here must not hold the others.
+        let hook = self.at_point.lock();
+        let hook = hook.unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(f) = hook {
             f(point);
         }
     }
@@ -461,13 +466,19 @@ impl Human for Routed {
             }
             version = self.desk.wait(version, POLL);
         };
+        #[cfg(any(test, feature = "testing"))]
+        self.desk.reached(Point::Woken);
         self.desk.with(|s| {
             let mut all = s.questions.iter_mut();
             if let Some(open) = all.find(|o| o.question.id == id) {
                 open.answer = Some(line.clone());
             }
             s.close(|o| o.question.id == id && !o.holds());
-            s.withdraw_own(flow);
+            // The human's own answer withdrew what was asked before it. What was asked since then
+            // stays until it is answered (D158).
+            if line == Line::Requested {
+                s.withdraw_own(flow);
+            }
         });
         question.answer(line)
     }

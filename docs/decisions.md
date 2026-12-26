@@ -2621,3 +2621,31 @@ only reads.
 Rejected:
 
 - Refusing only when the offer and a probe share an executor or a lock: a dependency that nobody declared stays unseen.
+
+## D158 A cancel question stays until it is answered (amends D107, D124)
+
+Decision: the human's answer to a question of a flow withdraws the questions of the console about that flow that were open
+at that moment. What the human asks after it (`c`, Ctrl-C) stays open until the human answers it, also when the flow takes
+the answer only then. Withdrawn without an answer are: every such question when a cancel request ends the flow's wait
+(D107), when the run comes to or leaves a finally step, when its step gets the terminal (D104), and when the flow ends.
+(S11.5, S17.4)
+
+What that means at each place:
+
+- `y` to a choices command, then `c`: the question stays while the command runs, and `y` cancels it (D124).
+- The right hash, then `c`: the run is approved, so the question is whether to cancel it, not D105's. `y` cancels the run,
+  also when the flow has not taken the hash yet.
+- A wrong hash, then `c`: the flow asks for the hash again behind the open question. `y` ends the run without approval,
+  anything else goes back to the hash with nothing typed.
+- `leave without approving?` is open and a cancel request arrives: the question is withdrawn, also when the request does
+  not apply and the hash is asked again.
+
+No gate is weaker for it: the question whether to cancel approves nothing, and a hash or a yes still reaches only the
+question that it was typed for.
+
+Rationale: until P3-T24 the flow withdrew them when it woke up. A `c` that came between the answer and that moment was
+shown and then disappeared, and the human who had wanted to cancel had to notice it (seen in a test of D124).
+
+Rejected:
+
+- Withdrawing nothing at a cancel request: the open question would ask about a wait that is over.

@@ -11,7 +11,7 @@ Amended for P2 (2026-12-21): D100-D125, in sections 3, 4.3, 4.4, 7.5, 9.2, 11.2,
 the console is `docs/console.md`. Path:line citations in these amendments refer to commit `671925c`; the tasks that
 move the code update them.
 
-Amended for P3 (2026-12-25): D146 and D148-D157, in sections 4.3, 6.6, 6.8, 7.1, 7.5, 11.1, 11.2, 11.5, 11.6, 12, 13,
+Amended for P3 (2026-12-25): D146 and D148-D158, in sections 4.3, 6.6, 6.8, 7.1, 7.5, 11.1, 11.2, 11.5, 11.6, 12, 13,
 16, 17 and 19.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
@@ -2370,7 +2370,8 @@ into the question that is shown works, up to its first line break.
 Where keys go. The view of a flow (a take, a start, a recovery, a release) has the keys on the prompt line while that
 flow asks something; Tab gives them to the view, where the global keys work, and `a` or Tab gives them back. A question
 is answered only with its flow's view on the screen; the prompt line names one that waits elsewhere, and takes no key
-for it. The exceptions are the questions a key has just asked for: whether to cancel, and D105's.
+for it. The exceptions are the questions a key has just asked for: whether to cancel, and D105's. Such a question stays
+until it is answered, also when the flow takes an earlier answer meanwhile (D158).
 
 ### 17.5 Prompts
 
@@ -2528,6 +2529,7 @@ for those two until then, and P3 does not end before it is:
 | P3-T19 | 1 Needs you: one line for the unreleased runs of probes | many probe runs do not push out another item |
 | P3-T20 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
 | P3-T23 | the quiet moment ends before the next drawing (D141) | a script of input with something to draw at every look: no drawing between the two empty looks, and the key after them counts |
+| P3-T24 | a cancel question stays until it is answered (D158) | with the flow held between the answer and its wake: after a yes to a choices command, a right and a wrong hash, and a cancel request |
 | P3-T21 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
 | P3-T22 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 

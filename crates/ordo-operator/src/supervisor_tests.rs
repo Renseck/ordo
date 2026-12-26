@@ -9,7 +9,7 @@ use crate::desk::Point;
 use crate::exit::Exit;
 use crate::human::{Human, Interrupt, Kind, Line, Phase, Sink};
 use crate::supervisor::{About, Asked, Cause, Chore, Ended, Supervisor};
-use crate::testing::Fixture;
+use crate::testing::{Fixture, Stops};
 
 /// One step that runs until the file `stop` exists, and a clean-up.
 const LOOPS: &str = r#"schema = 1
@@ -300,6 +300,110 @@ fn a_step_that_ends_withdraws_the_cancel_question_and_its_timeout_goes_on() {
     c.say(flow, true, "y");
     assert_eq!(c.end(flow).exit, Exit::Failed);
     assert_eq!(c.record(flow).cancel, None);
+}
+
+/// A block that runs until it is cancelled, taken and with its hash asked.
+fn asks_its_hash(c: &Console, n: u8) -> (u64, String) {
+    let sub = c.queue(n, "while :; do :; done");
+    let flow = ok(c.s.take(&sub));
+    c.question(flow, true);
+    (flow, sub)
+}
+
+#[test]
+fn a_cancel_after_the_right_hash_is_asked_until_it_is_answered_d158() {
+    let Some(c) = Console::new("after-hash") else {
+        return;
+    };
+    c.s.find_offers();
+    // The answer comes while the run goes on, or before the flow took the hash.
+    for (n, late) in [(1, true), (2, false)] {
+        let (flow, _) = asks_its_hash(&c, n);
+        let stops = Stops::at_answers(&c.s);
+        c.approve(flow);
+        stops.wait(Point::Woken);
+        ok(c.s.cancel(flow));
+        let asked = c.question(flow, false);
+        let prompt = format!("cancel the run {}? [y/N] ", c.run(flow));
+        assert_eq!(asked.question.prompt, prompt);
+        if late {
+            stops.go_on();
+            c.until("running step", |s| {
+                let all = s.flows();
+                let f = all.iter().find(|f| f.id == flow)?;
+                matches!(f.phase, Phase::Step { .. }).then_some(())
+            });
+            assert_eq!(c.question(flow, false), asked, "it stays");
+        }
+        c.say(flow, false, "y");
+        drop(stops);
+        assert_eq!(c.end(flow).exit, Exit::Cancelled);
+        assert!(c.record(flow).cancel.is_some());
+    }
+}
+
+#[test]
+fn an_answer_withdraws_what_was_asked_before_it_d158() {
+    let Some(c) = Console::new("before-hash") else {
+        return;
+    };
+    c.s.find_offers();
+    let (flow, _) = asks_its_hash(&c, 1);
+    ok(c.s.cancel(flow));
+    let leave = c.question(flow, false);
+    let stops = Stops::at_answers(&c.s);
+    c.approve(flow);
+    stops.wait(Point::Woken);
+    assert!(why(c.s.answer(&leave, Line::Text("y".into()))).contains("withdrawn"));
+    ok(c.s.cancel(flow));
+    c.say(flow, false, "y");
+    drop(stops);
+    assert_eq!(c.end(flow).exit, Exit::Cancelled);
+}
+
+#[test]
+fn a_cancel_request_withdraws_the_question_whether_to_leave_d158() {
+    let Some(c) = Console::new("leave-request") else {
+        return;
+    };
+    c.s.find_offers();
+    let (flow, sub) = asks_its_hash(&c, 1);
+    ok(c.s.cancel(flow));
+    let leave = c.question(flow, false);
+    assert!(
+        leave
+            .question
+            .prompt
+            .starts_with("leave without approving?")
+    );
+    let stops = Stops::at_answers(&c.s);
+    let ask = |step| {
+        let asked = Request {
+            step,
+            ..request(&sub)
+        };
+        let written = c.f.store().request_cancel(&asked);
+        written.unwrap_or_else(|e| panic!("{e}"));
+    };
+    // One that does not apply here: the flow asks for the hash again, so it did not just end.
+    ask(Some(ordo_store::cancel::FinallyStep {
+        n: 2,
+        id: "tidy".into(),
+    }));
+    stops.wait(Point::Woken);
+    assert_eq!(c.question(flow, false), leave, "the flow did not go on yet");
+    stops.go_on();
+    c.until("the hash alone", |s| {
+        let all = s.questions();
+        let [only] = all.as_slice() else {
+            return None;
+        };
+        (only.about == About::Flow && only.active).then_some(())
+    });
+    assert!(why(c.s.answer(&leave, Line::Text("y".into()))).contains("withdrawn"));
+    drop(stops);
+    ask(None);
+    assert_eq!(c.end(flow).exit, Exit::Rejected);
 }
 
 #[test]
@@ -817,40 +921,13 @@ fn checks_ran(c: &Console) -> usize {
     ran.unwrap_or_default().lines().count()
 }
 
-/// Lets a flow go on from a [`Point`] only when the test says so.
-struct Stops {
-    at: std::sync::mpsc::Receiver<Point>,
-    on: std::sync::mpsc::Sender<()>,
-}
-
-impl Stops {
-    fn new(c: &Console) -> Stops {
-        let (tell, at) = std::sync::mpsc::channel();
-        let (on, go) = std::sync::mpsc::channel();
-        c.s.when_reached(move |point| {
-            let _ = tell.send(point);
-            let _ = go.recv_timeout(Duration::from_secs(20));
-        });
-        Stops { at, on }
-    }
-
-    fn wait(&self, point: Point) {
-        let at = self.at.recv_timeout(Duration::from_secs(20));
-        assert_eq!(at, Ok(point));
-    }
-
-    fn go_on(&self) {
-        self.on.send(()).unwrap_or_else(|e| panic!("{e}"));
-    }
-}
-
 #[test]
 fn what_starts_before_the_checks_are_reserved_refuses_them_d111() {
     let Some(c) = with_a_check("check-late") else {
         return;
     };
     assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
-    let stops = Stops::new(&c);
+    let stops = Stops::at_chores(&c.s);
     let check = ok(c.s.check_again());
     c.say(check, true, "y");
     stops.wait(Point::Answered);
@@ -882,7 +959,7 @@ fn nothing_with_an_approval_starts_while_the_checks_are_reserved_d111() {
         return;
     };
     assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
-    let stops = Stops::new(&c);
+    let stops = Stops::at_chores(&c.s);
     let check = ok(c.s.check_again());
     c.say(check, true, "y");
     stops.wait(Point::Answered);
@@ -943,7 +1020,7 @@ fn a_file_that_is_left_after_the_answer_refuses_the_retry_d112() {
     let Some((c, first)) = with_leftover("left-late") else {
         return;
     };
-    let stops = Stops::new(&c);
+    let stops = Stops::at_chores(&c.s);
     let retry = ok(c.s.retry_leftovers());
     c.say(retry, true, "y");
     stops.wait(Point::Answered);
@@ -976,7 +1053,7 @@ fn the_retry_deletes_the_files_of_its_question_only_d112() {
     let Some((c, first)) = with_leftover("left-only") else {
         return;
     };
-    let stops = Stops::new(&c);
+    let stops = Stops::at_chores(&c.s);
     let retry = ok(c.s.retry_leftovers());
     c.say(retry, true, "y");
     for point in [Point::Answered, Point::Reserved] {
@@ -1028,7 +1105,7 @@ fn a_refresh_and_the_executor_checks_refuse_each_other_between_every_step_d111()
         return;
     };
     assert_eq!(checks_ran(&c), 1, "the start sequence ran it");
-    let stops = Stops::new(&c);
+    let stops = Stops::at_chores(&c.s);
     // The refresh is there before the checks are reserved: they look once more, and give way.
     let check = ok(c.s.check_again());
     c.say(check, true, "y");

@@ -2,6 +2,8 @@
 //! client.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ordo_exec::stream::Stream;
@@ -14,6 +16,8 @@ use crate::failure::OnFailure;
 use crate::human::{Answer, Human, Interrupt, Kind, Line, Question, Sink};
 use crate::session::Session;
 use crate::supervisor::Supervisor;
+
+pub use crate::desk::Point;
 
 const PROJECT: &str = r#"schema = 1
 id = "example"
@@ -387,5 +391,50 @@ impl Human for Says {
     fn write_passthrough(&mut self, _: &[u8]) {}
     fn passthrough_keys(&mut self) -> Option<Vec<u8>> {
         None
+    }
+}
+
+/// Lets a flow go on from a [`Point`] only when the test says so. Once it is dropped, no flow waits
+/// any more.
+pub struct Stops {
+    at: Receiver<Point>,
+    on: Sender<()>,
+}
+
+impl Stops {
+    /// At every [`Point::Woken`].
+    pub fn at_answers(s: &Supervisor) -> Stops {
+        Stops::when(s, |point| point == Point::Woken)
+    }
+
+    /// At every other point.
+    pub fn at_chores(s: &Supervisor) -> Stops {
+        Stops::when(s, |point| point != Point::Woken)
+    }
+
+    fn when(s: &Supervisor, stops: fn(Point) -> bool) -> Stops {
+        let (tell, at) = channel();
+        let (on, go) = channel();
+        let go = Mutex::new(go);
+        s.when_reached(move |point| {
+            if !stops(point) {
+                return;
+            }
+            let _ = tell.send(point);
+            let go = go.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = go.recv_timeout(Duration::from_secs(20));
+        });
+        Stops { at, on }
+    }
+
+    /// Waits until a flow is at `point`.
+    pub fn wait(&self, point: Point) {
+        let at = self.at.recv_timeout(Duration::from_secs(20));
+        assert_eq!(at, Ok(point));
+    }
+
+    /// Lets the flow that waits go on.
+    pub fn go_on(&self) {
+        self.on.send(()).unwrap_or_else(|e| panic!("{e}"));
     }
 }
