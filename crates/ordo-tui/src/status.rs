@@ -19,6 +19,7 @@ use ratatui::text::Line;
 use serde_json::Value;
 
 use crate::board::{Act, Board, Lines, Look, Tabbed};
+use crate::choice::Choice;
 use crate::items::{Item, Items};
 use crate::list::{Cell, Column};
 use crate::obligations::ObligationList;
@@ -31,6 +32,7 @@ use crate::token::{Mark, Token};
 pub(crate) const PROBES: &str = "probes";
 pub(crate) const OBLIGATIONS: &str = "obligations";
 const DETAIL: &str = "detail";
+const CHOICE: &str = "choice of probes";
 
 /// From this width on the detail is next to the lists.
 const WIDE: u16 = 140;
@@ -49,6 +51,14 @@ pub(crate) struct StatusTab {
     pub(crate) obligations: ObligationList,
     /// The list that has the focus, or had it before the detail.
     last: Last,
+    /// The choice of probes for a refresh, in the place of the detail.
+    choice: Option<Choice>,
+    /// What a choice is to open with, once the probes are read.
+    wants: Option<Vec<String>>,
+    /// Why it did not open.
+    refused: Option<String>,
+    /// Who or what held up a run of a refresh, by run.
+    held: Vec<(String, String)>,
 }
 
 /// Which list.
@@ -121,7 +131,54 @@ impl StatusTab {
                 false => Last::Probes,
             };
         }
+        let held = runs.runs.iter().filter(|r| r.not_waited.is_some());
+        let held = held.filter_map(|r| Some((r.run.clone(), clock.text(&r.why()?))));
+        self.held = held.collect();
         self.fill(true);
+        self.open_choice();
+    }
+
+    /// Opens the choice of probes, `names` or all of them, as soon as the probes are read.
+    pub(crate) fn choose(&mut self, names: Vec<String>) {
+        self.wants = Some(names);
+        self.open_choice();
+    }
+
+    fn open_choice(&mut self) {
+        let Some(read) = self.seen.as_ref().map(|s| s.read.as_ref()) else {
+            return;
+        };
+        let Some(names) = self.wants.take() else {
+            return;
+        };
+        let pages = match read {
+            Ok(pages) => pages,
+            Err(why) => return self.refused = Some(told(why)),
+        };
+        let mut choice = match Choice::new(pages, &names) {
+            Ok(choice) => choice,
+            Err(why) => return self.refused = Some(why),
+        };
+        let on = self.items.selected().filter(|_| names.is_empty());
+        let of = |p: &&ProbeFacts| {
+            let rest = on.and_then(|i| i.id.strip_prefix(&p.id));
+            rest.is_some_and(|r| r.is_empty() || r.starts_with([' ', ':']))
+        };
+        let first = pages.human.probes.iter().find(of).map(|p| &p.id);
+        if let Some(id) = first.or(names.first()) {
+            choice.board.select(id);
+        }
+        self.choice = Some(choice);
+    }
+
+    /// Why the choice that was asked for did not open.
+    pub(crate) fn refused(&mut self) -> Option<String> {
+        self.refused.take()
+    }
+
+    /// The refresh of what was chosen began.
+    pub(crate) fn chosen_runs(&mut self) {
+        self.choice = None;
     }
 
     /// The rows and their details as they are now: an age grows between two readings.
@@ -148,6 +205,7 @@ impl StatusTab {
                     result: r,
                     age: r.age_seconds.map(|s| s.saturating_add(since)),
                     clock: &self.clock,
+                    held: &self.held,
                     wide,
                 };
                 let id = about.id();
@@ -163,6 +221,9 @@ impl StatusTab {
             }
         }
         self.items.set(all);
+        if let Some(choice) = &mut self.choice {
+            choice.update(pages, since);
+        }
     }
 
     fn on_probes(&self) -> bool {
@@ -258,7 +319,7 @@ impl StatusTab {
             empty: &empty,
             entry: "",
         };
-        let focused = self.on_probes() && !self.reads();
+        let focused = self.on_probes() && !self.reads() && self.choice.is_none();
         self.items.board.draw_list(f, area, look, focused, theme);
     }
 }
@@ -349,6 +410,7 @@ struct About<'a> {
     result: &'a ResultFacts,
     age: Option<i64>,
     clock: &'a Clock,
+    held: &'a [(String, String)],
     wide: bool,
 }
 
@@ -429,7 +491,10 @@ impl About<'_> {
     fn attempt(&self, out: &mut Detail, a: &ProbeAttempt, indent: &str) {
         let name = |n: &str| format!("{indent}{n}");
         let state = a.state.map_or("no attempt", ProbeState::text);
-        let reason = a.reason.as_ref().map(|r| format!(" ({r})"));
+        let mut held = self.held.iter();
+        let held = held.find(|(run, _)| Some(run) == a.run.as_ref());
+        let reason = held.map(|(_, why)| why).or(a.reason.as_ref());
+        let reason = reason.map(|r| format!(" ({r})"));
         let result = format!("{state}{}", reason.unwrap_or_default());
         let mut of = vec![(name("result"), result)];
         if a.ended.is_some() {
@@ -522,11 +587,17 @@ fn heights(height: u16, probes: usize, obligations: usize) -> (u16, u16) {
 
 impl Tabbed for StatusTab {
     fn board(&mut self) -> &mut Board {
-        &mut self.chosen().board
+        let own = self.on_probes();
+        match &mut self.choice {
+            Some(choice) => &mut choice.board,
+            None if own => &mut self.items.board,
+            None => &mut self.obligations.items.board,
+        }
     }
 
     fn pane(&self) -> &'static str {
         match self.last {
+            _ if self.choice.is_some() => CHOICE,
             _ if self.reads() => DETAIL,
             Last::Obligations => OBLIGATIONS,
             Last::Unset | Last::Probes => PROBES,
@@ -534,6 +605,7 @@ impl Tabbed for StatusTab {
     }
 
     fn show_pane(&mut self, name: &'static str) {
+        self.choice = None;
         match name {
             PROBES => self.focus(Last::Probes, false),
             OBLIGATIONS => self.focus(Last::Obligations, false),
@@ -542,6 +614,9 @@ impl Tabbed for StatusTab {
     }
 
     fn next_pane(&mut self, back: bool) {
+        if self.choice.is_some() {
+            return;
+        }
         let (last, detail) = match (self.pane(), back) {
             (PROBES, false) => (Last::Obligations, false),
             (OBLIGATIONS, false) => (Last::Obligations, true),
@@ -552,7 +627,25 @@ impl Tabbed for StatusTab {
         self.focus(last, detail);
     }
 
+    fn leave(&mut self) -> bool {
+        let Some(choice) = &mut self.choice else {
+            return false;
+        };
+        match choice.board.list.filtered() {
+            "" => self.choice = None,
+            _ => choice.board.filter(""),
+        }
+        true
+    }
+
     fn enter(&self) -> Option<Act> {
+        if let Some(choice) = &self.choice {
+            let chosen = choice.chosen();
+            return Some(match chosen.is_empty() {
+                true => Act::Say("no probe is chosen".to_owned()),
+                false => Act::Refresh(chosen),
+            });
+        }
         if !self.on_probes() {
             return None;
         }
@@ -565,6 +658,18 @@ impl Tabbed for StatusTab {
     }
 
     fn key(&mut self, key: char) -> Option<Option<Act>> {
+        if let Some(choice) = &mut self.choice {
+            match key {
+                ' ' => choice.toggle(),
+                'a' => choice.all_or_none(),
+                _ => return None,
+            }
+            return Some(None);
+        }
+        if key == 'r' {
+            self.choose(Vec::new());
+            return Some(self.refused().map(Act::Say));
+        }
         if !self.on_probes() {
             return self.obligations.key(key);
         }
@@ -579,6 +684,7 @@ impl Tabbed for StatusTab {
 
     /// Only an obligation is named by a command.
     fn select(&mut self, id: &str) -> bool {
+        self.choice = None;
         self.focus(Last::Obligations, false);
         self.obligations.select(id)
     }
@@ -608,8 +714,13 @@ impl Tabbed for StatusTab {
         };
         self.draw_probes(f, above, wide, theme);
         let (own, reads) = (self.on_probes(), self.reads());
+        let chooses = self.choice.is_some();
         self.obligations
-            .draw(f, below(lists, first), !own && !reads, theme);
+            .draw(f, below(lists, first), !own && !reads && !chooses, theme);
+        if let Some(choice) = &mut self.choice {
+            choice.draw(f, detail, theme);
+            return;
+        }
         let entry = if own { "" } else { "Obligation:" };
         let board = &mut self.chosen().board;
         board.draw_detail(f, detail, entry, reads, theme);

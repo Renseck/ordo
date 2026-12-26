@@ -194,6 +194,9 @@ pub(crate) fn setup(f: &Fixture) -> Setup {
                 .arg(Arg::new("pipeline").required(true))
                 .arg(Arg::new("inputs").long("input").action(ArgAction::Append)),
         )
+        .subcommand(
+            Command::new("refresh").arg(Arg::new("probes").action(ArgAction::Append).num_args(0..)),
+        )
         .subcommand(Command::new("status").arg(Arg::new("id")))
         .subcommand(
             Command::new("show")

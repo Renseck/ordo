@@ -9,6 +9,7 @@ use ordo_exec::stream::Stream;
 use ordo_exec::visible::{RESET, field};
 use ordo_model::ProjectConfig;
 use ordo_model::record::{CancelRecord, CancelSource, Requester};
+use ordo_model::refresh::RefreshDocument;
 use ordo_store::cancel::{FinallyStep, Request, Taken};
 use ordo_store::{Event, ProjectStore};
 use serde_json::{Value, json};
@@ -91,7 +92,7 @@ impl<H: Human> Attended<H> {
 
     /// Whether the human cancelled the whole refresh.
     pub(crate) fn refresh_cancelled(&self) -> bool {
-        self.requests.whole
+        self.requests.whole || self.human.all_cancelled()
     }
 
     /// The client itself.
@@ -198,6 +199,19 @@ pub fn cancel_question(target: &str, step: Option<&FinallyStep>, events: &[Event
         field(&s.id),
         s.n
     )
+}
+
+/// What a cancel in a refresh asks: this run or its finally step, all of it, or nothing (D152).
+pub(crate) fn cancel_in_refresh(run: &str, step: Option<&FinallyStep>) -> String {
+    const OR: &str = "(y), the whole refresh (a), or nothing [N] ";
+    match step {
+        None => format!("cancel {run} {OR}"),
+        Some(s) => format!(
+            "{run} is in its finally phase; cancel its finally step {} ({}) {OR}",
+            field(&s.id),
+            s.n
+        ),
+    }
 }
 
 /// The requester's labels for the operator: nobody verified them.
@@ -404,6 +418,18 @@ impl<H: Human> Human for Attended<H> {
         self.human.passthrough_keys()
     }
 
+    fn at_run(&mut self, run: Option<&str>) {
+        self.human.at_run(run);
+    }
+
+    fn refreshes(&mut self, document: &RefreshDocument) {
+        self.human.refreshes(document);
+    }
+
+    fn in_full(&mut self, title: &str, text: &str) {
+        self.human.in_full(title, text);
+    }
+
     fn cancel_request(&mut self, run: &str) -> bool {
         let polled = self.requests.poll(run, false);
         if polled != Polled::Nothing {
@@ -439,18 +465,9 @@ impl<H: Human> Human for Attended<H> {
     }
 
     fn cancel_in_refresh(&self, run: &str) -> Option<String> {
-        const OR: &str = "(y), the whole refresh (a), or nothing [N] ";
-        if !self.requests.refresh {
-            return None;
-        }
-        Some(match self.requests.finally.get(run) {
-            None => format!("cancel {run} {OR}"),
-            Some(s) => format!(
-                "{run} is in its finally phase; cancel its finally step {} ({}) {OR}",
-                field(&s.id),
-                s.n
-            ),
-        })
+        let step = self.requests.finally.get(run);
+        let refresh = self.requests.refresh;
+        refresh.then(|| cancel_in_refresh(run, step))
     }
 
     fn cancel_refresh(&mut self) {

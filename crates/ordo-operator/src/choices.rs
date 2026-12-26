@@ -264,8 +264,10 @@ pub fn for_refresh(
     human: &mut dyn Human,
     checks: &Checks,
 ) -> Result<Vec<String>, Halt> {
+    human.at_run(Some(&pre.run_id));
     human.phase(Phase::Choices);
     let values = run_in(project, store, pre, name, cmd, human, checks, false);
+    human.at_run(None);
     human.phase(Phase::Taken);
     values
 }

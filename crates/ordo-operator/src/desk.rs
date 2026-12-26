@@ -9,6 +9,7 @@ use std::time::Duration;
 use ordo_exec::redact::Rules;
 use ordo_exec::stream::Stream;
 use ordo_model::ProjectConfig;
+use ordo_model::refresh::RefreshDocument;
 use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
 
@@ -37,15 +38,36 @@ pub(crate) struct Flow {
     pub(crate) view: Option<String>,
     /// Where in the text it belongs.
     view_at: usize,
-    /// A cancel the human confirmed, for the run or for this finally step of it.
-    pub(crate) cancel: Option<Option<FinallyStep>>,
+    /// A cancel the human confirmed.
+    pub(crate) cancel: Option<Cancel>,
+    /// In a refresh: the run whose turn it is. All of them are made before the first one starts, so
+    /// the one that was made last says nothing.
+    pub(crate) at: Option<String>,
+    /// The refresh that was approved.
+    pub(crate) refresh: Option<RefreshDocument>,
+    /// The human cancelled the whole refresh (D152).
+    pub(crate) whole: bool,
+    /// A run of the document in full, over the document: its title and its text, never kept.
+    pub(crate) full: Option<(String, String)>,
     pub(crate) pressed: bool,
     pub(crate) ended: Option<Ended>,
 }
 
+/// What the human said is to be cancelled. It counts only there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cancel {
+    /// In a refresh: this run.
+    pub(crate) run: Option<String>,
+    /// This finally step, or the run before it.
+    pub(crate) step: Option<FinallyStep>,
+}
+
 impl Flow {
-    /// The run it made, or prepares.
+    /// The run it made, or prepares; of a refresh the one whose turn it is.
     pub(crate) fn run(&self) -> Option<String> {
+        if self.kind == FlowKind::Refresh {
+            return self.at.clone();
+        }
         self.store.noted().pop().or_else(|| self.prepared.clone())
     }
 
@@ -131,6 +153,10 @@ impl State {
             view: None,
             view_at: 0,
             cancel: None,
+            at: None,
+            refresh: None,
+            whole: false,
+            full: None,
             pressed: false,
             ended: None,
         };
@@ -200,6 +226,13 @@ impl State {
     /// Closes the client's own questions about `flow`: what they ask is no longer true.
     pub(crate) fn withdraw_own(&mut self, flow: u64) {
         self.close(|o| o.flow == flow && o.about != About::Flow);
+    }
+
+    /// The same when its run or its finally step is another one now. Whether to cancel a whole refresh
+    /// is still a question then.
+    fn withdraw_place(&mut self, flow: u64) {
+        let of_place = |a: &About| !matches!(a, About::Flow | About::Refresh);
+        self.close(|o| o.flow == flow && of_place(&o.about));
     }
 
     /// What `open`'s flow said last under the document that covers its text: why the same is
@@ -389,7 +422,10 @@ impl Routed {
     /// The document goes into the text, where line mode leaves it on the screen: what was
     /// refused or declined can still be read.
     fn put_view_away(&mut self) {
-        let taken = self.change(|f| f.view.take());
+        let taken = self.change(|f| {
+            f.full = None;
+            f.view.take()
+        });
         let Some(view) = taken.flatten() else {
             return;
         };
@@ -407,12 +443,22 @@ impl Routed {
     /// place is dropped, and the flow's text says so (D107's rule for requests).
     fn confirmed(&mut self) -> bool {
         let taken = self.change(|f| {
+            // Nothing of the refresh is approved yet: every question of it is declined.
+            if f.whole && f.refresh.is_none() {
+                return Some((true, None, None));
+            }
             let cancel = f.cancel.take()?;
-            Some((cancel == f.finally, f.finally.clone()))
+            let gone = cancel.run.filter(|r| f.at.as_ref() != Some(r));
+            let fits = gone.is_none() && cancel.step == f.finally;
+            Some((fits, gone, f.finally.clone()))
         });
-        let Some(Some((fits, now))) = taken else {
+        let Some(Some((fits, gone, now))) = taken else {
             return false;
         };
+        if let Some(run) = gone {
+            crate::out::note!(self, "ordo: the cancel is not applied: {run} has ended");
+            return false;
+        }
         if !fits {
             let at = now.map_or("past its finally step".into(), |s| {
                 format!("now at its finally step {}", s.id)
@@ -544,9 +590,35 @@ impl Human for Routed {
             };
             if f.finally != step {
                 f.finally = step;
-                s.withdraw_own(flow);
+                s.withdraw_place(flow);
             }
         });
+    }
+
+    fn at_run(&mut self, run: Option<&str>) {
+        let flow = self.flow;
+        self.desk.with(|s| {
+            let Some(f) = s.flows.get_mut(&flow) else {
+                return;
+            };
+            if f.at.as_deref() != run {
+                f.at = run.map(str::to_owned);
+                s.withdraw_place(flow);
+            }
+        });
+    }
+
+    fn refreshes(&mut self, document: &RefreshDocument) {
+        self.change(|f| f.refresh = Some(document.clone()));
+    }
+
+    fn all_cancelled(&self) -> bool {
+        let whole = |s: &State| s.flows.get(&self.flow).is_some_and(|f| f.whole);
+        self.desk.read(whole)
+    }
+
+    fn in_full(&mut self, title: &str, text: &str) {
+        self.change(|f| f.full = Some((title.to_owned(), text.to_owned())));
     }
 
     fn phase(&mut self, phase: Phase) {

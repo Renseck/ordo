@@ -2009,7 +2009,9 @@ human.
 
 In order:
 
-1. The human chooses the probes; all is the default. In line mode the arguments choose them.
+1. The human chooses the probes; all is the default. In line mode the arguments choose them. In the console the choice
+   approves nothing and starts nothing: it hands the names over to step 2. When that refuses, the choice stays open under
+   the reason, which is that of line mode.
 2. ordo reserves the refresh and then looks: it refuses while a recovery offer is open, while the executor checks run,
    and while another refresh is open (D157). From the choice of probes until the last run has ended, running the checks
    again is refused (D111).
@@ -2107,7 +2109,10 @@ Any single run can be opened in full before the hash is typed. There is no mark 
 ### 16.6 Cancel (D152)
 
 - Ctrl-C, and `c` on the refresh in the console, asks `cancel <run> (y), the whole refresh (a), or nothing [N]`. In the
-  finally phase the question names the step, as section 11.5 has it.
+  finally phase the question names the step, as section 11.5 has it. `<run>` is the run whose turn it is. When its turn
+  ends, or it comes to another finally step, the question is withdrawn, for it was about that run or step.
+- In the console a cancel can come between the approval and the first run. Then it asks `cancel the whole refresh? [y/N]`,
+  and that question stays while the runs go on. `y` does what `a` does; a clean-up that a run is at then goes on.
 - `y` cancels the run as section 11.5 says; the next one starts.
 - `a` cancels it in the same way, and every run that did not start ends `cancelled`, reason `refresh-cancelled`, with
   its own record.
@@ -2341,8 +2346,10 @@ give the terminal (on a waiting tty step), `g` go to the run, `m` the messages o
 take, `w` show or hide withdrawn entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and
 the previous step in the log pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the
 flow's messages (D136), `s` state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Status, probes: `r`
-refresh, `Enter` the record, `J` the JSON as the agent gets it; in the choice of probes `Space` marks one, `Enter` goes on, Esc leaves; in the view of a
-refresh `v` a run in full, `c` cancel; obligations: `d` dismiss, `g` go to the opening run; 6 Project `Enter` check
+refresh (also in the obligations and the detail), `Enter` the record, `J` the JSON as the agent gets it; in the choice of
+probes `Space` marks one, `a` all or none, `Enter` goes on, Esc leaves; in the view of an approved refresh the arrows
+choose a run, `Enter` its record, `m` the messages or the output, `c` cancel, Esc closes the view and the refresh goes
+on; obligations: `d` dismiss, `g` go to the opening run; 6 Project `Enter` check
 output and snapshot, `c` run checks again (D111), `g` go to the holding run; 7 Health `Enter` details, `x` retry
 deletion now (D112), `p` prune, `g` go to the run; 8 Tools `v` validate a path, `p` a paste buffer (typed or pasted
 text, line breaks included; F2 validates it as `validate -` reads stdin, Esc drops it), `k` kind override, `Enter`
@@ -2391,8 +2398,9 @@ wrong hash): the document covers the flow's own text.
 | finally offer | `run finally step <id> (<n>)? [y/N] >`, with `ALWAYS` and `TREE CHANGED` lines when they apply (D46) | `y` runs it (`finally:<id>`); anything else, Esc included, skips it; Ctrl-C skips it and every later one (D66) |
 | recovery offer | the recovery run's approval view and hash prompt (D47) | the 8 digits approve; `n` declines; Ctrl-C asks D105's question; Esc and `q` leave the offer open (D127) |
 | refresh: values from a command | `run choices command for <probe>? [y/N] >`, after what a choices command shows | `y` runs it; anything else leaves the probe out; Ctrl-C declines the refresh (D149) |
-| refresh | `refresh <id>: type the first 8 hex digits of the document sha256, v <number> to read a run in full, or n to decline >` | the 8 digits approve every run; `n` declines; Esc, `q`, Ctrl-C ask `leave without approving? the refresh is declined; no probe's result changes [y/N] >` (D105) |
+| refresh | `refresh <id>: type the first 8 hex digits of the document sha256, v <number> to read a run in full, or n to decline >` | the 8 digits approve every run; `n` declines; Esc and `q` first close a run in full; Esc, `q`, Ctrl-C ask `leave without approving? the refresh is declined; no probe's result changes [y/N] >` (D105) |
 | cancel in a refresh | `cancel <run> (y), the whole refresh (a), or nothing [N] >`; in the finally phase it names the step | `y` this run; `a` this run and all that did not start; anything else keeps them (D152) |
+| cancel in a refresh, before its first run | `cancel the whole refresh? [y/N] >` | `y` all of it; anything else keeps it (D152) |
 | cancel | `cancel the run <id>? [y/N] >`; in the finally phase `the run <id> is in its finally phase; cancel its finally step <step> (<n>)? [y/N] >`, as `ordo cancel` asks; with `remote executor: its outcome will be unknown_on_target` and `finally phase: remaining steps are offered` when they apply | `y` cancels; anything else keeps the run |
 | release | the run's gates, then `release the full record (output, gate values, infos) to the agent? [y/N] >`; a raw-file mismatch refuses first (D54) | `y` releases |
 | dismiss | the obligation, then `dismissal note (empty: dismiss nothing) >` | a note dismisses; empty, Esc, Ctrl-C dismiss nothing |

@@ -423,7 +423,10 @@ fn a_confirmed_cancel_counts_only_where_the_run_was_then() {
     let set = |cancel| {
         desk.with(|s| {
             if let Some(f) = s.flows.get_mut(&id) {
-                f.cancel = Some(cancel);
+                f.cancel = Some(crate::desk::Cancel {
+                    run: None,
+                    step: cancel,
+                });
             }
         });
     };
@@ -1170,4 +1173,41 @@ fn an_open_recovery_offer_refuses_a_refresh_d157() {
         message.contains(&format!("answer the recovery offer first: {run}")),
         "{message}"
     );
+}
+
+#[test]
+fn a_cancel_before_the_first_run_of_a_refresh_is_for_all_of_it_d152() {
+    let Some(c) = with_a_probe("refresh-gap") else {
+        return;
+    };
+    c.s.find_offers();
+    // The answer comes before the flow took the hash, or while the run goes on.
+    for late in [false, true] {
+        let refresh = ok(c.s.refresh(&[]));
+        c.question(refresh, true);
+        let stops = Stops::at_answers(&c.s);
+        approve_refresh(&c, refresh);
+        stops.wait(Point::Woken);
+        ok(c.s.cancel(refresh));
+        let asked = c.question(refresh, false);
+        assert_eq!(asked.about, About::Refresh);
+        assert_eq!(asked.question.prompt, "cancel the whole refresh? [y/N] ");
+        if late {
+            stops.go_on();
+            c.until("running step", |s| {
+                let all = s.flows();
+                let f = all.iter().find(|f| f.id == refresh)?;
+                matches!(f.phase, Phase::Step { .. }).then_some(())
+            });
+            assert_eq!(c.question(refresh, false), asked, "it stays");
+        }
+        c.say(refresh, false, "y");
+        drop(stops);
+        assert_eq!(c.end(refresh).exit, Exit::Cancelled);
+        let doc = c.s.refreshed(refresh);
+        let doc = doc.unwrap_or_else(|| panic!("it was approved"));
+        let record = c.f.store().read_record(&doc.runs[0].run);
+        let record = record.unwrap_or_else(|e| panic!("{e}"));
+        assert!(record.is_some_and(|r| r.cancel.is_some()));
+    }
 }

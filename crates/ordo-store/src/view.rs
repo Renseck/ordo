@@ -118,9 +118,14 @@ pub struct Seen {
     pub blackout_until: Option<String>,
     /// While blocked: by what, as the journal says it.
     pub blocked: Option<String>,
+    /// What a run of a refresh did not wait for (D151), once it ended.
+    pub not_waited: Option<String>,
 }
 
-/// Why a `blocked` event says a run waits.
+/// The journal event that says what a run of a refresh did not wait for: the fields of `blocked`.
+pub const NOT_WAITED: &str = "not-waited";
+
+/// Why a `blocked` event says a run waits, or [`NOT_WAITED`] that it did not.
 fn blocked_by(e: &Event) -> String {
     let text = |k: &str| e.str_field(k).unwrap_or("unknown");
     match e.str_field("reason") {
@@ -166,6 +171,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             .str_field("state")
             .and_then(|s| serde_json::from_value(Value::String(s.into())).ok())
             .unwrap_or(RunState::Failed);
+        let not_waited = events.iter().rev().find(|e| e.ev == NOT_WAITED);
         return Ok(Seen {
             state,
             reason: str_of(end, "reason"),
@@ -181,6 +187,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
             next: None,
             blackout_until: None,
             blocked: None,
+            not_waited: not_waited.map(blocked_by),
         });
     }
     let last_block = events.iter().rposition(|e| e.ev == "blocked");
@@ -223,6 +230,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         next,
         blackout_until,
         blocked,
+        not_waited: None,
     })
 }
 

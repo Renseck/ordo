@@ -3,6 +3,9 @@
 
 mod common;
 
+use common::console::{
+    answer, asks, close, console, go, hash_at, press, press_until, quit, viewing,
+};
 use common::{Fixture, code, document_hash, err, out};
 use serde_json::Value;
 
@@ -360,4 +363,72 @@ fn a_client_that_was_killed_halfway_reads_as_died_before_the_next_start_d154() {
     let runs = runs.unwrap_or_else(|e| panic!("{e}")).flatten();
     let open = runs.filter(|r| !r.path().join("record.json").exists());
     assert_eq!(open.count(), 2);
+}
+
+/// The question for the hash of a refresh of `n` runs.
+fn hash_of(n: usize) -> String {
+    let runs = if n == 1 { "run" } else { "runs" };
+    format!("approve {n} {runs}: type the first 8 hex digits")
+}
+
+#[test]
+fn a_refresh_in_the_console_passes_the_gates_of_line_mode_and_a_cancel_is_for_one_run_d153() {
+    let f = Fixture::new("refresh-console");
+    let stop = f.root.join("stop").to_string_lossy().replace('\\', "/");
+    let wait =
+        format!("echo here; PATH=/usr/bin:/bin:$PATH; while [ ! -e '{stop}' ]; do sleep 0.2; done");
+    define(&f, &[("a", &wait), ("b", &wait), ("c", "echo c")]);
+    let mut pty = console(&f);
+    go(&mut pty, "5 Status");
+    pty.shows_that("the first probe selected", |t| t.contains("stale 3"));
+    let page = |t: &str| t.contains("[5 Status]") && !viewing(t);
+    press(&mut pty, b"r", "3 of 3 chosen", page);
+    // The last one is left out by its mark; nothing exists yet.
+    let on = |t: &str| t.contains("> [x] a");
+    press_until(
+        &mut pty,
+        b"\x1b[F",
+        "c selected",
+        |t| t.contains("> [x] c"),
+        on,
+    );
+    press(&mut pty, b" ", "2 of 3 chosen", |t| {
+        t.contains("3 of 3 chosen")
+    });
+    let runs = || std::fs::read_dir(f.project_state().join("runs")).map_or(0, Iterator::count);
+    assert_eq!(runs(), 0);
+    let prompt = hash_of(2);
+    press(&mut pty, b"\r", &prompt, |t| t.contains("2 of 3 chosen"));
+    // What is no hash approves nothing.
+    for wrong in ["a", "y", "00000000"] {
+        answer(&mut pty, &prompt, wrong);
+        pty.shows(&["that is not the refresh document's hash"]);
+    }
+    asks(&pty, &prompt);
+    assert_eq!(runs(), 0, "a run was approved");
+    let digits = hash_at(&mut pty, &prompt, "refresh document sha256: ");
+    answer(&mut pty, &prompt, &digits);
+
+    // y cancels the run that is named, and the next one starts.
+    let whole = "the whole refresh (a), or nothing [N]";
+    pty.shows(&["► running", "step look"]);
+    let running = |t: &str| t.contains("m messages or output");
+    press(&mut pty, b"c", whole, running);
+    answer(&mut pty, whole, "y");
+    pty.shows_that("the first one cancelled, the next at its step", |t| {
+        t.contains("cancelled") && t.contains("► running") && t.contains("step look")
+    });
+    std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
+    pty.shows(&["ended, exit 1"]);
+    assert_eq!(record(&f, "a")["state"], "cancelled");
+    let b = record(&f, "b");
+    assert_eq!(b["state"], "succeeded", "{b}");
+    assert_eq!(
+        b["refresh"],
+        record(&f, "a")["refresh"],
+        "one approval for both"
+    );
+    assert_eq!(runs(), 2);
+    close(&mut pty);
+    quit(&mut pty);
 }

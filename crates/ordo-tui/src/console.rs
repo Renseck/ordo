@@ -37,7 +37,7 @@ use crate::read::{Snapshot, Watching};
 use crate::record::{RecordTab, RecordView};
 use crate::runs::RunsTab;
 use crate::settings::SettingsTab;
-use crate::status::StatusTab;
+use crate::status::{PROBES, StatusTab};
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::Token;
@@ -126,7 +126,7 @@ struct Reading {
 /// What lies over a tab.
 enum View {
     /// One flow.
-    Flow(FlowPane),
+    Flow(Box<FlowPane>),
     Reading(Reading),
     /// A run's record.
     Record(Box<RecordView>),
@@ -290,10 +290,18 @@ impl Console {
                 ..Watching::default()
             };
         }
+        let runs = match self.views.last() {
+            Some(View::Flow(pane)) => pane.runs(),
+            _ => None,
+        };
         let open = |tab| self.start.is_none() && self.tab == tab;
+        let selected = || open(Tab::Runs).then(|| self.runs.watch()).flatten();
         let defined = [Tab::Pipelines, Tab::Project, Tab::Health, Tab::Tools];
         Watching {
-            output: open(Tab::Runs).then(|| self.runs.watch()).flatten(),
+            output: match runs {
+                Some(runs) => runs.watch(self.view.log_tail),
+                None => selected(),
+            },
             record: None,
             definitions: defined.into_iter().any(open),
             places: open(Tab::Settings).then(|| self.settings.reading()),
@@ -376,14 +384,24 @@ impl Console {
             .update(probes, reminders, &self.seen.runs, &self.clock);
         let places = self.seen.places.as_ref().map(|(_, p)| p);
         self.settings.update(&self.supervisor, places);
+        if let Some(why) = self.status.refused() {
+            self.say(&why);
+        }
         if let Some(id) = self.status.obligations.missing() {
             self.not_there(Tab::Status, &id);
         }
         let needs = &mut self.needs;
         let (flows, asked) = (&self.flows, &self.asked);
         needs.update(&self.supervisor, flows, asked, &self.seen, &self.clock);
-        if let Some(View::Record(record)) = self.views.last_mut() {
-            record.update(&self.seen, self.theme);
+        match self.views.last_mut() {
+            Some(View::Record(record)) => record.update(&self.seen, self.theme),
+            Some(View::Flow(pane)) => {
+                let mut flows = self.flows.iter();
+                if let Some(flow) = flows.find(|f| f.id == pane.flow) {
+                    pane.update(&self.supervisor, flow, &self.seen, &self.clock);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -460,7 +478,8 @@ impl Console {
     pub fn watch(&mut self, flow: u64, typing: bool) {
         let same = |v: &View| matches!(v, View::Flow(p) if p.flow == flow);
         self.views.retain(|v| !same(v));
-        self.views.push(View::Flow(FlowPane::new(flow, typing)));
+        self.views
+            .push(View::Flow(Box::new(FlowPane::new(flow, typing))));
     }
 
     fn flow(&self, id: u64) -> Option<&FlowView> {
@@ -575,6 +594,11 @@ impl Console {
     /// Esc at a document: an offer stays open, an approve step keeps its question, a take is
     /// not left without D105's question.
     fn put_aside(&mut self, asked: &Asked) {
+        // A run in full lies over its document: that is what is closed.
+        if self.supervisor.close_full(asked.flow) {
+            self.quiet.start();
+            return;
+        }
         let offer = self.flow(asked.flow).map(|f| &f.kind);
         if matches!(offer, Some(FlowKind::Offer(_))) {
             self.supervisor.leave_offer(asked.flow);
@@ -660,6 +684,14 @@ impl Console {
             Went::To { at, .. } if at.area == Area::Console => {
                 self.palette = None;
                 self.say("this is the console");
+            }
+            Went::To { entry, args, .. } if entry.usage.starts_with("refresh") => {
+                self.palette = None;
+                self.open(Tab::Status);
+                self.status.show_pane(PROBES);
+                let names = args.as_ref().map(|a| a.try_get_many::<String>("probes"));
+                let names = names.and_then(|n| n.ok().flatten()).into_iter().flatten();
+                self.status.choose(names.cloned().collect());
             }
             Went::To { at, args, .. } => {
                 self.palette = None;
@@ -754,6 +786,15 @@ impl Console {
             return self.record_key(key);
         };
         let flow = pane.flow;
+        if let (KeyCode::Enter, Some(runs)) = (key.code, pane.runs()) {
+            if let Some(run) = runs.run() {
+                self.act(Act::Record(run, None));
+            }
+            return true;
+        }
+        if typed_char(key) == Some('m') && pane.messages() {
+            return true;
+        }
         let live = self.flow(flow).is_some_and(|f| f.ended.is_none());
         match key.code {
             KeyCode::Esc => {
@@ -898,6 +939,10 @@ impl Console {
                 None
             }
             (KeyCode::Enter, _) => tab.enter(),
+            (KeyCode::Esc, _) if tab.leave() => {
+                self.says.clear();
+                return true;
+            }
             _ if is_ctrl_c(key) => match tab.cancel() {
                 Some(act) => Some(act),
                 None => return false,
@@ -928,6 +973,13 @@ impl Console {
             Act::Start(id) => {
                 let flow = self.supervisor.start(&id, &[]);
                 self.launched(&FlowKind::Start(id), flow);
+            }
+            Act::Refresh(probes) => {
+                let flow = self.supervisor.refresh(&probes);
+                if flow.is_ok() {
+                    self.status.chosen_runs();
+                }
+                self.launched(&FlowKind::Refresh, flow);
             }
             Act::Offer(run) => {
                 let flow = self.supervisor.open_offer(&run);
@@ -1114,6 +1166,9 @@ impl Console {
         } else {
             match self.views.last() {
                 Some(View::Reading(reading)) => reading.pane,
+                Some(View::Flow(p)) if p.runs().is_some() => {
+                    (Area::Tab(Tab::Status), flow::RUNNING)
+                }
                 Some(View::Flow(_)) => (Area::Approval, "reading"),
                 Some(View::Record(_)) => (Area::Record, ""),
                 Some(View::Typed(..)) => (Area::Tab(Tab::Tools), "text to validate"),
@@ -1267,6 +1322,8 @@ mod project;
 mod queue;
 #[cfg(test)]
 mod record;
+#[cfg(test)]
+mod refresh;
 #[cfg(test)]
 mod runs;
 #[cfg(test)]

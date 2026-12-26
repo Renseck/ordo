@@ -276,6 +276,8 @@ pub struct RunSummary {
     pub next: Option<String>,
     /// While blocked: by what.
     pub blocked: Option<String>,
+    /// What it did not wait for as a run of a refresh, and who holds it or until when.
+    pub not_waited: Option<String>,
     /// What its steps warned of about obligations (D50).
     pub obligations: Vec<Warning>,
     /// Its record's time and length when it was read: an ended run changes only by a release.
@@ -283,6 +285,17 @@ pub struct RunSummary {
 }
 
 impl RunSummary {
+    /// Why it ended; for a run that did not wait, who holds the lock or until when it would have
+    /// waited.
+    pub fn why(&self) -> Option<String> {
+        let reason = self.reason.as_ref()?;
+        Some(match &self.not_waited {
+            Some(held) if held.starts_with(reason.as_str()) => held.clone(),
+            Some(held) => format!("{reason}: {held}"),
+            None => reason.clone(),
+        })
+    }
+
     /// Its row in `ordo runs`.
     pub fn row(&self) -> RunRow {
         RunRow {
@@ -358,6 +371,7 @@ fn summary(run: String, s: Seen, stamp: Option<(SystemTime, u64)>) -> RunSummary
         release_mismatch: s.release_mismatch,
         next: s.next,
         blocked: s.blocked,
+        not_waited: s.not_waited,
         stamp,
     }
 }
