@@ -2308,7 +2308,8 @@ Decision, from the retro of P2b (P2-T45):
   Since P3-T1 `cargo` (20 minutes) and `repeat` (10 minutes for all its runs) have the same limit and the same end.
 - `repeat -Expect fail` is a planned red run: it does not count towards SET ASIDE, and it is red when no test fails.
 - `-Crash` is gone. A crash of rustc, clippy-driver or the linker is `toolCrash` in the ledger; `-Because` allows the
-  rerun. The crash rule for `planrun generate` stays in `docs/planrun.md`. (P3-T1 took away `crashes.txt`, which held
+  rerun. It is allowed once, and only when the lowest commit in that moment was under 1 GB and memory was freed; else the
+  agent stops and reports (Rens, 2026-12-26: the same rule as row 5 of `docs/planrun.md`, instead of two reruns). (P3-T1 took away `crashes.txt`, which held
   the same.)
 - Every ledger entry of a run holds the lowest free physical memory and commit that were seen while it ran, in MB
   (P3-T1): a build that dies for want of memory looks like a crash of the compiler.
@@ -2317,12 +2318,18 @@ Decision, from the retro of P2b (P2-T45):
   `target/dev/blocked.jsonl`. When that line cannot be written the call is blocked all the same.
 - The console's tests send a key together with what proves its effect, and again every 3 s while the screen is as it was
   before the key, until 30 s are over (P3-T14; three times at most since P3-T2). A console that stands still in a quiet
-  moment drops all the keys that waited (D141), so one stall can take three keys. That is reproduced, and it is the
-  likely cause of CI run 51925033580. A wait that fails tells when each key was typed, what the terminal showed since,
-  and whether the process lives. At a question they first type one letter until it shows, and erase it. Before, they
+  moment drops all the keys that waited (D141), so one stall can take three keys. That is reproduced with a suspended
+  console. Whether it was the cause of CI run 51925033580 is not known: run 51941062386, with ten keys in 30 s, was red
+  in the same way, and no byte came from the terminal in all that time. At a question they first type one letter until it shows, and erase it. Before, they
   waited 600 ms after a question, which a stalled machine outlasted: two gates in a row were red in nine tests, each on
   one lost key. Every repeat is a line `key repeated: <test>: <what>`; the gate, `repeat` and `stress` count them into
   the ledger. A repeat is no failure.
+- A wait that fails tells what stands still (P3-T17): when each key was typed and what the terminal showed since; the
+  bytes themselves; whether the thread that reads them lives, what it is in and what ended it; per thread of the console,
+  its console host and that reader the state, the wait, the system call and the CPU time, twice, one second apart; whether
+  `ordo status` answers in another process within 5 s; and when the other terminals of the test program got bytes. It
+  asks Windows which console host serves the process. It takes 45 s at most, whatever stands still. The three cases, a
+  suspended console, a suspended console host and a reader that stopped, were made once and differ in the text.
 
 What the stress step does not catch: races that only Linux has (CI is the only place for most of those tests), defects
 that need a stall, as D141's did, and races that are rarer than its runs. Green says "not seen".
