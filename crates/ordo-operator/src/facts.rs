@@ -22,7 +22,7 @@ use ordo_model::facts::{
 };
 use ordo_model::pipeline::{InputValue, Pipeline, PipelineKind, StartRequest};
 use ordo_model::project::{Blackout, Executor, Handoff};
-use ordo_model::record::{ApprovalLint, RunState, Warning};
+use ordo_model::record::{ApprovalLint, RunKind, RunState, Warning};
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{Seen, exit_for, seen, state_name};
 use ordo_store::{ProjectStore, QueueState};
@@ -254,6 +254,8 @@ pub struct RunSummary {
     pub run: String,
     /// Its title.
     pub title: String,
+    /// Whether its record is one of a probe.
+    pub probe: bool,
     /// The submission it was taken from.
     pub submission: Option<String>,
     /// Its state.
@@ -344,6 +346,7 @@ fn summary(run: String, s: Seen, stamp: Option<(SystemTime, u64)>) -> RunSummary
     RunSummary {
         exit: s.ended.then(exit),
         obligations: of_obligations.cloned().collect(),
+        probe: s.record.as_ref().is_some_and(|r| r.kind == RunKind::Probe),
         withheld: s.withheld(),
         run,
         title: s.title,
