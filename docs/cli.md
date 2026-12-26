@@ -15,6 +15,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo withdraw <sub-id>` | safe | withdraws a queued submission the operator client has not taken |
 | `ordo wait <id> [--until terminal\|released] [--timeout <dur>] [--json]` | safe | waits for a block or run to end, or to be released |
 | `ordo status [<id>] [--json]` | safe | the queue, active runs (a run blocked by a blackout window highlighted), sensitive artifacts not deleted, runs whose recovery deleted nothing, and open obligations; or one id |
+| `ordo status --probes [--json]` | safe | the newest result of every probe and value, whether it is stale and why, the one before it, and the open obligations |
 | `ordo runs [--state <s>] [--limit N] [--json]` | safe | runs, newest first |
 | `ordo show <id> [--json] [--output]` | safe | a run's record; output and values only after release |
 | `ordo log <id> [--step N] [--stream out\|err\|merged] [--text\|--raw] [--tail N]` | safe | a step's stored output; exit 8 before release |
@@ -222,6 +223,23 @@ failed or was cancelled, or a probe could not be prepared; 0 when every run succ
 
 When the operator client dies during a refresh, nothing goes on by itself. The next start marks every run without an end
 `interrupted` and offers the clean-up of those that had started a step. Refresh again.
+
+## The results of the probes
+
+`ordo status --probes` shows per probe and value the newest attempt, never an older success in its place; the one before
+it stands under it as `previous`. It runs nothing, a command that lists values included, and exits 0 whatever it shows.
+
+A result is `fresh`, or `STALE` with every reason: it is as old as `stale_after` or older, it did not start or was never
+refreshed, the definition changed since, the value or the probe is gone, it is dated in the future, its run cannot be
+read, its operator client died or cannot be seen, or the history below does not name it or cannot be read.
+
+Of an unreleased run it shows what `show` does: the state, the reason and the gates' pass or fail, with no actual values
+and no infos. That holds for the previous one too. A probe whose infos the agent should see sets `release = "none"`.
+
+`--json` has `schema`, `project`, `read_only_verified` (always false), `operator_client`, `history_error`, `probes[]`,
+`unreadable_runs[]` and `obligations`. A probe has `id`, `title`, `defined`, `stale_after`, `values_error` and
+`results[]`; a result has `value`, `listed`, `last_seen`, `run`, `refresh`, `state`, `reason`, `started`, `ended`,
+`age_seconds`, `stale`, `stale_because[]`, `released`, `gates[]`, `infos[]` and `previous`.
 
 ## The history of refreshes
 

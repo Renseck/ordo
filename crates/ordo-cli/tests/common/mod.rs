@@ -206,6 +206,14 @@ impl Fixture {
         std::fs::write(&path, text.replacen(from, to, 1)).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// Replaces `from`, which must be there, in the file `rel` of the repo.
+    pub fn edit(&self, rel: &str, from: &str, to: &str) {
+        let path = self.repo().join(rel);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains(from), "{from}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap_or_else(|e| panic!("{e}"));
+    }
+
     /// Makes the repo a git repository with everything committed on `main`.
     pub fn commit_all(&self) {
         if !self.repo().join(".git").exists() {

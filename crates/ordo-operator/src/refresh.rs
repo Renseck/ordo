@@ -5,6 +5,7 @@ pub(crate) mod flow;
 #[cfg(test)]
 mod flow_tests;
 mod fold;
+pub mod page;
 pub mod prepare;
 #[cfg(test)]
 mod prepare_tests;

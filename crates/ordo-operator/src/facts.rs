@@ -78,7 +78,7 @@ fn status_of(
 
 /// Whether an operator client runs, and why its lock could not be probed: it is then taken as
 /// running, as every reader of the lock does.
-fn operator_client(state: &State) -> (OperatorClient, Option<String>) {
+pub(crate) fn operator_client(state: &State) -> (OperatorClient, Option<String>) {
     if !observable(state) {
         return (OperatorClient::Unknown, None);
     }
