@@ -88,7 +88,7 @@ fn a_pipeline_started_from_its_tab_passes_the_gates_and_its_obligation_and_recor
     // 5: a note dismisses the obligation.
     let open = status(&f)["obligations"].clone();
     assert!(open.to_string().contains("arm:x"), "{open}");
-    go(&mut pty, "5 Obligations");
+    go(&mut pty, "5 Status");
     pty.shows_that("the open one selected", |t| selected(t, "arm:x"));
     press(&mut pty, b"d", "dismissal note", |t| selected(t, "arm:x"));
     answer(&mut pty, "dismissal note", "done by hand");

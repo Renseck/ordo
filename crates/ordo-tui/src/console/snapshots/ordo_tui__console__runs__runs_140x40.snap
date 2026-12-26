@@ -3,7 +3,7 @@ source: crates/ordo-tui/src/console/runs.rs
 expression: "below.join(\"\\n\").replace(&run, \"r-20260101T000000Z-0000\")"
 ---
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
-" 1 Needs you  2 Queue [3 Runs] 4 Pipelines  5 Obligations  6 Project  7 Health  8 Tools  9 Settings                                         "
+" 1 Needs you  2 Queue [3 Runs] 4 Pipelines  5 Status  6 Project  7 Health  8 Tools  9 Settings                                              "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 "─ Runs: 1 of 1 · state all · limit 50 ──────────────────────────────────────────────────────────────────────────────────────────────────────"
 "  state           run or entry               title                                        step, next or reason              exit agent sees "

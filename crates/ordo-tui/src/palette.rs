@@ -115,10 +115,12 @@ const fn none(usage: &'static str, mode: Mode, why: &'static str) -> Entry {
 }
 
 use Mode::{AgentOnly, All, Interactive, Safe};
-use Tab::{Health, NeedsYou, Obligations, Pipelines, Project, Queue, Runs, Settings, Tools};
+use Tab::{Health, NeedsYou, Pipelines, Project, Queue, Runs, Settings, Status, Tools};
 
 const LOG: &str = "log pane";
 const SEES: &str = "agent sees";
+const PROBES: &str = "probes";
+const OBLIGATIONS: &str = "obligations";
 
 /// Every command and argument, in the order of `docs/console.md`.
 pub const ENTRIES: &[Entry] = &[
@@ -183,13 +185,14 @@ pub const ENTRIES: &[Entry] = &[
             at(Area::Header, "", ""),
             tab(Queue, "", ""),
             tab(Runs, "", ""),
-            tab(Obligations, "", ""),
+            tab(Status, OBLIGATIONS, ""),
             tab(Health, "", ""),
         ],
     ),
     entry("status <id>", Safe, &[tab(Runs, SEES, "")]),
     entry("status --json", Safe, &[tab(Health, "status", "J")]),
-    none("status --probes", Safe, "D153"),
+    entry("status --probes", Safe, &[tab(Status, PROBES, "")]),
+    entry("status --probes --json", Safe, &[tab(Status, PROBES, "J")]),
     entry("runs", Safe, &[tab(Runs, "", "")]),
     entry("runs --state <state>", Safe, &[tab(Runs, "", "s")]),
     entry("runs --limit <n>", Safe, &[tab(Runs, "", "l")]),
@@ -241,7 +244,11 @@ pub const ENTRIES: &[Entry] = &[
         &[tab(NeedsYou, "", "r"), at(Area::Record, "", "r")],
     ),
     entry("prune", Interactive, &[tab(Health, "", "p")]),
-    entry("dismiss <name>", Interactive, &[tab(Obligations, "", "d")]),
+    entry(
+        "dismiss <name>",
+        Interactive,
+        &[tab(Status, OBLIGATIONS, "d")],
+    ),
     entry(
         "cancel <id>",
         Interactive,

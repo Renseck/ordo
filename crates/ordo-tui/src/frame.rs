@@ -28,8 +28,8 @@ pub enum Tab {
     Runs,
     /// Pipelines and their start.
     Pipelines,
-    /// Open and dismissed obligations.
-    Obligations,
+    /// The results of the probes, and the obligations.
+    Status,
     /// Executors, policy, locks, windows.
     Project,
     /// What doctor reports, leftovers, retention.
@@ -47,7 +47,7 @@ impl Tab {
         Tab::Queue,
         Tab::Runs,
         Tab::Pipelines,
-        Tab::Obligations,
+        Tab::Status,
         Tab::Project,
         Tab::Health,
         Tab::Tools,
@@ -61,7 +61,7 @@ impl Tab {
             Tab::Queue => "2 Queue",
             Tab::Runs => "3 Runs",
             Tab::Pipelines => "4 Pipelines",
-            Tab::Obligations => "5 Obligations",
+            Tab::Status => "5 Status",
             Tab::Project => "6 Project",
             Tab::Health => "7 Health",
             Tab::Tools => "8 Tools",

@@ -26,7 +26,6 @@ use crate::input::Input;
 use crate::keys::{self, Hint, pane_of};
 use crate::list::Move;
 use crate::needs::NeedsTab;
-use crate::obligations::ObligationsTab;
 use crate::palette::{Palette, Went};
 use crate::pane::pane;
 use crate::pipelines::PipelinesTab;
@@ -38,6 +37,7 @@ use crate::read::{Snapshot, Watching};
 use crate::record::{RecordTab, RecordView};
 use crate::runs::RunsTab;
 use crate::settings::SettingsTab;
+use crate::status::StatusTab;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::token::Token;
@@ -163,7 +163,7 @@ pub struct Console {
     queue: QueueTab,
     runs: RunsTab,
     pipelines: PipelinesTab,
-    obligations: ObligationsTab,
+    status: StatusTab,
     project: ProjectTab,
     health: HealthTab,
     tools: ToolsTab,
@@ -218,7 +218,7 @@ impl Console {
             queue: QueueTab::default(),
             runs: RunsTab::new(&view),
             pipelines: PipelinesTab::default(),
-            obligations: ObligationsTab::default(),
+            status: StatusTab::default(),
             project: ProjectTab::default(),
             health: HealthTab::default(),
             tools: ToolsTab::default(),
@@ -300,7 +300,9 @@ impl Console {
             validate: open(Tab::Tools).then(|| self.tools.wants()).flatten(),
             health: open(Tab::Health),
             in_use: open(Tab::Project),
-            obligations: open(Tab::Obligations),
+            // 7 Health tells of a refresh history that cannot be read.
+            probes: open(Tab::Status) || open(Tab::Health),
+            obligations: open(Tab::Status),
         }
     }
 
@@ -369,12 +371,13 @@ impl Console {
         let validated = self.seen.validated.as_ref();
         self.tools.update(defined, validated, &self.setup.root);
         let reminders = self.seen.reminders.as_ref();
-        self.obligations
-            .update(reminders, &self.seen.runs, &self.clock);
+        let probes = self.seen.probes.as_ref();
+        self.status
+            .update(probes, reminders, &self.seen.runs, &self.clock);
         let places = self.seen.places.as_ref().map(|(_, p)| p);
         self.settings.update(&self.supervisor, places);
-        if let Some(id) = self.obligations.missing() {
-            self.not_there(Tab::Obligations, &id);
+        if let Some(id) = self.status.obligations.missing() {
+            self.not_there(Tab::Status, &id);
         }
         let needs = &mut self.needs;
         let (flows, asked) = (&self.flows, &self.asked);
@@ -862,7 +865,7 @@ impl Console {
             Tab::Queue => &mut self.queue,
             Tab::Runs => &mut self.runs,
             Tab::Pipelines => &mut self.pipelines,
-            Tab::Obligations => &mut self.obligations,
+            Tab::Status => &mut self.status,
             Tab::Project => &mut self.project,
             Tab::Health => &mut self.health,
             Tab::Tools => &mut self.tools,
@@ -874,6 +877,7 @@ impl Console {
     fn tab_pane(&self) -> &'static str {
         match self.tab {
             Tab::Runs => self.runs.pane(),
+            Tab::Status => self.status.pane(),
             _ => "",
         }
     }
@@ -1267,6 +1271,8 @@ mod record;
 mod runs;
 #[cfg(test)]
 mod settings;
+#[cfg(test)]
+mod status;
 #[cfg(test)]
 mod switch;
 #[cfg(test)]

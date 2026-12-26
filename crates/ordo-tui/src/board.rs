@@ -209,17 +209,47 @@ impl Board {
     }
 
     pub(crate) fn draw(&mut self, f: &mut Frame, area: Rect, look: Look, theme: Theme) {
+        let (above, under) = stacked(area, self.list.len() + 2);
+        let (entry, reading) = (look.entry, self.reading);
+        self.draw_list(f, above, look, !reading, theme);
+        self.draw_detail(f, under, entry, reading, theme);
+    }
+
+    /// Whether the detail has the focus.
+    pub(crate) fn reads(&self) -> bool {
+        self.reading
+    }
+
+    /// The list alone; `focused` is whether the keys go to it.
+    pub(crate) fn draw_list(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        look: Look,
+        focused: bool,
+        theme: Theme,
+    ) {
         let mut title = look.title;
         let filter = self.list.filtered();
         if !filter.is_empty() {
             title.push_str(&format!(" {} filter: {}", theme.dot(), field(filter)));
         }
-        let (above, under) = stacked(area, self.list.len() + 2);
-        let above = pane(f, above, &title, !self.reading, theme);
-        self.list.draw(f, above, look.columns, look.empty, theme);
-        let title = self.of.as_ref().map(|id| format!("{} {id}", look.entry));
-        let title = title.unwrap_or_else(|| look.entry.to_owned());
-        let under = pane(f, under, title.trim(), self.reading, theme);
+        let area = pane(f, area, &title, focused, theme);
+        self.list.draw(f, area, look.columns, look.empty, theme);
+    }
+
+    /// The detail alone.
+    pub(crate) fn draw_detail(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        entry: &str,
+        focused: bool,
+        theme: Theme,
+    ) {
+        let title = self.of.as_ref().map(|id| format!("{entry} {id}"));
+        let title = title.unwrap_or_else(|| entry.to_owned());
+        let under = pane(f, area, title.trim(), focused, theme);
         self.detail.draw(f, under, theme);
     }
 }

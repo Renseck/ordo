@@ -4,7 +4,7 @@ expression: "draw(100, 30, |f| screen(f, &header(), &keys(), ascii))"
 ---
 "ordo | example ref main@0123456 | state RW | ! 3 need you  > 2 running  || 1 blocked  * 1 obligation"
 "----------------------------------------------------------------------------------------------------"
-" 1 Needs you [2 Queue] 3 Runs  4 Pipelines  5 Obligations  6 Project  7 Health  8 Tools  9 Settings "
+" 1 Needs you [2 Queue] 3 Runs  4 Pipelines  5 Status  6 Project  7 Health  8 Tools  9 Settings      "
 "----------------------------------------------------------------------------------------------------"
 "- Queue --------------------------------|- Submission ----------------------------------------------"
 "                                        |                                                           "

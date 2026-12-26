@@ -17,6 +17,8 @@ use ordo_operator::facts::{
     self, Integrity, Kind, Places, QueueEntry, Reminders, RunList, WindowFacts,
 };
 use ordo_operator::human::Phase;
+use ordo_operator::refresh::page::{self, Pages};
+use ordo_operator::refresh::results;
 use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
 use ordo_operator::{Exit, Fail};
@@ -37,6 +39,8 @@ pub struct Watching {
     pub record: Option<String>,
     /// The definitions, for a tab that tells of them.
     pub definitions: bool,
+    /// The results of the probes.
+    pub probes: bool,
     /// The obligations, the dismissed ones too.
     pub obligations: bool,
     /// What the console itself knows of the project: its checks and locks.
@@ -209,6 +213,48 @@ impl Defined {
     }
 }
 
+/// The results of the probes at one moment (spec 16.8).
+#[derive(Debug)]
+pub struct Probes {
+    /// When.
+    pub at: Instant,
+    /// The probes as they are defined, which can take several calls of git.
+    defined: Arc<(Instant, Vec<results::Defined>)>,
+    /// The page, for the agent and for the human; or why there is none.
+    pub read: Result<Pages, Fail>,
+}
+
+impl Probes {
+    fn now(supervisor: &Supervisor, before: Option<&Arc<Probes>>) -> Probes {
+        let session = supervisor.session();
+        let known = before.filter(|b| b.read.is_ok());
+        let kept = known.map(|b| &b.defined);
+        let kept = kept.filter(|d| d.0.elapsed() < DEFINITIONS_EVERY).cloned();
+        let defined = kept.map_or_else(
+            || {
+                let project = load_project(Some(&session.project().root))?;
+                let probes = results::defined(&project);
+                Ok(Arc::new((Instant::now(), probes)))
+            },
+            Ok,
+        );
+        // Before the look, so that an age is never too low.
+        let at = Instant::now();
+        match defined {
+            Ok(defined) => {
+                let before = known.and_then(|b| b.read.as_ref().ok());
+                let read = Ok(page::of_console(session, &defined.1, before));
+                Probes { at, defined, read }
+            }
+            Err(why) => Probes {
+                at,
+                defined: Arc::new((at, Vec::new())),
+                read: Err(why),
+            },
+        }
+    }
+}
+
 /// One reading.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -224,6 +270,8 @@ pub struct Snapshot {
     pub record: Option<Arc<RecordRead>>,
     /// The definitions, while a tab tells of them.
     pub defined: Option<Arc<Defined>>,
+    /// The results of the probes, while a tab tells of them.
+    pub probes: Option<Arc<Probes>>,
     /// The obligations, while their tab is open.
     pub reminders: Option<Reminders>,
     /// The console's checks and locks, while the tab that tells of them is open.
@@ -247,6 +295,7 @@ impl Default for Snapshot {
             watched: None,
             record: None,
             defined: None,
+            probes: None,
             reminders: None,
             in_use: None,
             diagnosis: None,
@@ -313,6 +362,9 @@ impl Snapshot {
             watched: (watching.output.as_ref()).map(|w| watched(store, w, before.watched.as_ref())),
             record: (watching.record.as_ref()).map(|r| record(store, r, before.record.as_ref())),
             defined,
+            probes: watching
+                .probes
+                .then(|| Arc::new(Probes::now(supervisor, before.probes.as_ref()))),
             reminders: watching.obligations.then(|| facts::reminders(store)),
         }
     }

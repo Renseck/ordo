@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::fit;
 use crate::pane::{below, row};
 use crate::theme::Theme;
-use crate::token::Mark;
+use crate::token::{Mark, Token};
 
 /// A column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum Cell {
     Text(String),
     /// A state.
     Mark(Mark),
+    /// A state, and the glyphs of what else holds for it.
+    Marks(Mark, Vec<Token>),
 }
 
 /// A row.
@@ -42,7 +44,7 @@ impl Row {
     fn has(&self, filter: &str) -> bool {
         let text = |c: &Cell| match c {
             Cell::Text(t) => t.to_lowercase(),
-            Cell::Mark(m) => m.word.to_lowercase(),
+            Cell::Mark(m) | Cell::Marks(m, _) => m.word.to_lowercase(),
         };
         self.cells.iter().any(|c| text(c).contains(filter))
     }
@@ -221,6 +223,12 @@ fn draw_row(f: &mut Frame, at: Rect, r: &Row, widths: &[usize], selected: bool, 
                 let mark = theme.mark(*m);
                 Span::styled(cell(&mark.content, *w, theme), mark.style)
             }
+            Cell::Marks(m, with) => {
+                let mark = theme.mark(*m);
+                let with = with.iter().map(|t| format!(" {}", theme.glyph(*t)));
+                let text = std::iter::once(mark.content.into_owned()).chain(with);
+                Span::styled(cell(&text.collect::<String>(), *w, theme), mark.style)
+            }
         });
     }
     if selected {
@@ -262,7 +270,6 @@ fn cell(text: &str, width: usize, theme: Theme) -> String {
 mod tests {
     use super::*;
     use crate::testing::{draw, plain};
-    use crate::token::Token;
 
     const COLUMNS: [Column; 3] = [
         Column {
