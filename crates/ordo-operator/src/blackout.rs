@@ -36,6 +36,16 @@ pub fn check(config: &ProjectConfig, locks: &[String], expected: Option<&str>) -
     blocked(windows, locks, Timestamp::now(), expected)
 }
 
+/// A window for a human: what it is on and when it ends.
+pub fn told(hit: &Hit) -> String {
+    format!(
+        "blackout on {} (window {}) until {}",
+        field(&hit.lock),
+        field(&hit.resource),
+        hit.until
+    )
+}
+
 /// The window the human overrode with a note, and for which step: a repeated check of that step
 /// does not ask for the note again (D123).
 #[derive(Default)]
@@ -189,10 +199,8 @@ pub fn for_choices(
     let hit = check(config, locks, None)?;
     say!(
         human,
-        "blackout on {} (window {}) until {}: the choices command for {input} does not run",
-        field(&hit.lock),
-        field(&hit.resource),
-        hit.until
+        "{}: the choices command for {input} does not run",
+        told(&hit)
     );
     let prompt = "override note (empty: stop the form): ";
     let note = match note(human, &Subject::run(run), prompt) {

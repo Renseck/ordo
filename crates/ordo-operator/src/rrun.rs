@@ -347,7 +347,7 @@ pub fn prepare(
         }),
         pre: None,
         probe: None,
-        choices_run: None,
+        from: None,
         refresh: None,
     };
     p.doc_sha256 = ordo_exec::process::sha256_hex(document(&p, project).to_string().as_bytes());

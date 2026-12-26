@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use ordo_model::facts::{Leftover, Unreadable};
 use ordo_model::record::{
-    Definition, DefinitionSource, ObligationsRecord, RefreshRef, RunKind, RunRecord, RunState,
+    Definition, DefinitionSource, ObligationsRecord, ProbeRef, RefreshRef, RunKind, RunRecord,
+    RunState,
 };
 use ordo_store::{Event, ProjectStore};
 use serde_json::Value;
@@ -196,6 +197,16 @@ pub fn refresh_of(events: &[Event]) -> Option<RefreshRef> {
     serde_json::from_value(approved.fields.get("refresh")?.clone()).ok()
 }
 
+/// What a run probes. The `approved` event goes before `created`: the run of a choices command is
+/// created before there is a value (D149).
+pub fn probe_of(events: &[Event]) -> Option<ProbeRef> {
+    let field = |ev: &str| {
+        let e = events.iter().find(|e| e.ev == ev)?;
+        serde_json::from_value(e.fields.get("probe")?.clone()).ok()
+    };
+    field("approved").or_else(|| field("created"))
+}
+
 /// The reason of a run its operator client did not live to end.
 pub const CLIENT_DIED: &str = "operator-client-died";
 /// The reason of a run that failed inside an operator client that lives on (D128).
@@ -228,6 +239,10 @@ pub(crate) fn interrupt(
     (record.approvals, record.choices) = crate::choices::from_events(events);
     record.cancel = crate::requests::from_events(events);
     record.refresh = refresh_of(events);
+    record.probe = probe_of(events);
+    let approved = events.iter().find(|e| e.ev == "approved");
+    let choices_run = approved.and_then(|e| e.str_field("choices_run"));
+    record.choices_run = choices_run.map(str::to_owned).or(record.choices_run);
     Ok((report, store.write_record(&record)))
 }
 
