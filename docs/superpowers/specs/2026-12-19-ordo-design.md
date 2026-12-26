@@ -2510,12 +2510,12 @@ P2-T13..P2-T33, then P2-T44) and P2c (P2-T45, then the other tabs and the projec
 D144, D145).
 P2's exit criteria hold after P2c.
 
-P3 is one phase with this spec's section 16 and three plans, task numbers continuous (`P3-T<n>`): P3-1 (repairs,
+P3 is one phase with this spec's section 16 and three parts, task numbers continuous (`P3-T<n>`): P3-1 (repairs,
 P3-T1..P3-T3), P3-2 (the operator library and line mode, P3-T4..P3-T16) and P3-3 (the console, retention and the exit,
 P3-T17..P3-T25). In commit order, which is not the order of the numbers at one place: P3-T23, P3-T24 and P3-T25 came
-from two red CI runs and stand after P3-T20 and before P3-T21. A command that is built before its place in the console
-stands in the palette without one, with D153 as the reason, until P3-T20 and P3-T21. The parity rule (17.1) is not met
-for those two until then, and P3 does not end before it is:
+from two red CI runs and stand after P3-T20 and before P3-T21, so P3-3 has two generated plans (D153). A command that
+is built before its place in the console stands in the palette without one, with D153 as the reason, until P3-T20 and
+P3-T21. The parity rule (17.1) is not met for those two until then, and P3 does not end before it is:
 
 | Task | Contents | Proof |
 |---|---|---|

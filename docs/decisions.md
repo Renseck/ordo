@@ -2554,6 +2554,10 @@ Met since P3-T21: `r` in 5 Status opens the choice of probes, and `:refresh [<pr
 choice approves nothing. The probes that are chosen go by name, for a refresh without a name is one of every probe, and an
 empty choice goes nowhere. The hash, the commands' questions and the refusals (D157) are those of line mode.
 
+P3-3 has two generated plans: `2026-12-26-p3-3a-status-page.md` with P3-T17..P3-T20 and P3-T23..P3-T25, and
+`2026-12-26-p3-3b-refresh.md` with P3-T21 and P3-T22. P3-T23..P3-T25 repair what two red CI runs showed and were committed
+before P3-T21, and planrun wants task numbers that rise in commit order (row 8 of `docs/planrun.md`), as with P2c (D126).
+
 Rationale: section 16 wants both on one page, and line mode can do what the console can (D100).
 
 Rejected:
