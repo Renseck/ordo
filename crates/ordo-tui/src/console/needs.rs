@@ -266,7 +266,8 @@ id = "only"
 fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
     let Some(mut o) = Operated::with("needs-probes", |f| {
         f.put("pipelines/disk.toml", DISK);
-        for n in 1..=40 {
+        // More than the list has rows for; each is a real run, so no more than that.
+        for n in 1..=12 {
             f.put(&format!("hosts/h{n:02}"), "");
         }
     }) else {
@@ -282,7 +283,7 @@ fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
     }
     let refresh = o.s.refresh(&[]).unwrap_or_else(|f| panic!("{}", f.message));
     o.c.watch(refresh, true);
-    o.until("approve 40 runs: type");
+    o.until("approve 12 runs: type");
     o.approve();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !ended(&o, refresh) {
@@ -293,11 +294,11 @@ fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
     o.until("ended, exit 0");
     o.key(KeyCode::Esc);
     o.typed("1");
-    let seen = o.until("not released 41");
+    let seen = o.until("not released 13");
     // The other run is still in sight, and the probes' runs are one line under it.
     let at = |text: &str| seen.find(text).unwrap_or_else(|| panic!("{text}:\n{seen}"));
     assert!(
-        at("block 1 (succeeded)") < at("40 runs of probes"),
+        at("block 1 (succeeded)") < at("12 runs of probes"),
         "{seen}"
     );
     assert!(!seen.contains("disk of h"), "{seen}");
@@ -308,7 +309,7 @@ fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
     o.key(KeyCode::Enter);
     let seen = o.see();
     assert!(
-        seen.contains("disk of h") && seen.contains("40 runs of probes"),
+        seen.contains("disk of h") && seen.contains("12 runs of probes"),
         "{seen}"
     );
     // Each is released on its own.
@@ -320,14 +321,14 @@ fn the_unreleased_runs_of_probes_are_one_line_that_opens() {
     o.key(KeyCode::Enter);
     o.until("ended, exit 0");
     o.key(KeyCode::Esc);
-    let seen = o.until("not released 40");
-    assert!(seen.contains("39 runs of probes"), "{seen}");
+    let seen = o.until("not released 12");
+    assert!(seen.contains("11 runs of probes"), "{seen}");
     // Hidden again.
     o.key(KeyCode::Home);
     o.key(KeyCode::Down);
     let seen = o.see();
     assert!(
-        seen.contains("> ⊘ not released            39 runs"),
+        seen.contains("> ⊘ not released            11 runs"),
         "{seen}"
     );
     o.key(KeyCode::Enter);
