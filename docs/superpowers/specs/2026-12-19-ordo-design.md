@@ -2530,6 +2530,7 @@ for those two until then, and P3 does not end before it is:
 | P3-T20 | 5 Status: the page | the page and `status --probes` give the same rows from the same code; the age changes without a key |
 | P3-T23 | the quiet moment ends before the next drawing (D141) | a script of input with something to draw at every look: no drawing between the two empty looks, and the key after them counts |
 | P3-T24 | a cancel question stays until it is answered (D158) | with the flow held between the answer and its wake: after a yes to a choices command, a right and a wrong hash, and a cancel request |
+| P3-T25 | console tests on a slow machine (D145): typed text that still grows, steps that wait without taking a core, no git left behind by a commit | the rule for typed text on its own; the keys sent again in the stress step, before and after |
 | P3-T21 | the refresh in the console, and what it refuses and is refused by (D157) | on a real terminal, through the helpers of P3-T2 |
 | P3-T22 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 

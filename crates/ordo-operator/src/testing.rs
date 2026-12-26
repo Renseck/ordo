@@ -142,6 +142,9 @@ impl Fixture {
     pub fn commit(&self) {
         for args in [
             &["init", "-q", "-b", "main"][..],
+            // No commit leaves a git behind that still works in `.git`.
+            &["config", "maintenance.auto", "false"],
+            &["config", "gc.auto", "0"],
             &["add", "-A"],
             &["commit", "-qm", "one"],
         ] {

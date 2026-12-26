@@ -304,7 +304,7 @@ fn a_step_that_ends_withdraws_the_cancel_question_and_its_timeout_goes_on() {
 
 /// A block that runs until it is cancelled, taken and with its hash asked.
 fn asks_its_hash(c: &Console, n: u8) -> (u64, String) {
-    let sub = c.queue(n, "while :; do :; done");
+    let sub = c.queue(n, "PATH=/usr/bin:/bin:$PATH; while :; do sleep 0.2; done");
     let flow = ok(c.s.take(&sub));
     c.question(flow, true);
     (flow, sub)

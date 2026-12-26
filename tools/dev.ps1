@@ -9,7 +9,7 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
   repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [-Minutes 10] [cargo test options, such as -p <crate>]
                             -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails.
                             The time is for all runs together; one that still runs then is killed
-  stress [-Copies 6] [-Runs <n>] [-Minutes 15] [cargo test options, such as -p ordo-cli --test console]
+  stress [-Copies 6] [-Runs <n>] [-Minutes 30] [cargo test options, such as -p ordo-cli --test console]
                             the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
                             one with six copies or more, without -Runs and cargo options, counts for push-review.
                             It does not catch: races that only Linux has, defects that need a stall, and races that
@@ -370,7 +370,7 @@ function Get-Program([string[]]$Words) {
 }
 
 function Invoke-Stress {
-    $given = @{ '-Copies' = 6; '-Runs' = 0; '-Minutes' = 15 }; $more = [Collections.Generic.List[string]]$rest
+    $given = @{ '-Copies' = 6; '-Runs' = 0; '-Minutes' = 30 }; $more = [Collections.Generic.List[string]]$rest
     foreach ($name in @($given.Keys)) {
         $at = $more.IndexOf($name)
         if ($at -lt 0) { continue }

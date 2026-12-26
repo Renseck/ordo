@@ -224,6 +224,10 @@ impl Fixture {
     pub fn commit_all(&self) {
         if !self.repo().join(".git").exists() {
             self.git(&["init", "-q", "-b", "main"]);
+            // A commit starts `git maintenance run --auto --detach`, which goes on in `.git` while a
+            // test copies or deletes it.
+            self.git(&["config", "maintenance.auto", "false"]);
+            self.git(&["config", "gc.auto", "0"]);
         }
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", "c"]);
@@ -603,6 +607,6 @@ pub fn holds_the_streams(f: &Fixture, tag: &str) -> String {
     let mark = mark.display();
     format!(
         "PATH=/usr/bin:/bin:$PATH\nsetsid sh -c 'echo $$ > \"{mark}\"; exec sleep 20' &\n\
-         while [ ! -s \"{mark}\" ]; do :; done"
+         while [ ! -s \"{mark}\" ]; do sleep 0.2; done"
     )
 }
