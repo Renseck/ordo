@@ -15,6 +15,7 @@ use ordo_exec::shells::{self, Shell};
 use ordo_exec::visible;
 use ordo_model::ProjectConfig;
 use ordo_model::Submission;
+use ordo_model::claude::Commands;
 use ordo_model::facts::{
     ActiveRun, DefinitionsFacts, Doctor, ExecutorFacts, ExecutorReadiness, Executors, InputFacts,
     Obligations, OpenObligation, OperatorClient, PipelineFacts, Pipelines, RunRow, Runs, SCHEMA,
@@ -1028,22 +1029,28 @@ pub fn integrity(
     out
 }
 
-/// `ordo doctor`; `agent_context` is the client's own finding. It changes nothing outside this
-/// process.
-pub fn doctor(flag: Option<&Path>, agent_context: bool) -> Result<Doctor, Fail> {
-    doctor_of(&ctx::facts()?, flag, agent_context)
+/// `ordo doctor`; `agent_context` is the client's own finding, and `commands` are those of its
+/// command line. It changes nothing outside this process.
+pub fn doctor(
+    flag: Option<&Path>,
+    agent_context: bool,
+    commands: &Commands,
+) -> Result<Doctor, Fail> {
+    doctor_of(&ctx::facts()?, flag, agent_context, commands)
 }
 
 /// The same from inside the operator client that has `session`; a console does not start in an
 /// agent's context (exit 14).
-pub fn diagnose(session: &Session) -> Result<Doctor, Fail> {
-    doctor_of(&session.facts()?, Some(&session.project().root), false)
+pub fn diagnose(session: &Session, commands: &Commands) -> Result<Doctor, Fail> {
+    let root = &session.project().root;
+    doctor_of(&session.facts()?, Some(root), false, commands)
 }
 
 fn doctor_of(
     facts: &ordo_store::statedir::Facts,
     flag: Option<&Path>,
     agent_context: bool,
+    commands: &Commands,
 ) -> Result<Doctor, Fail> {
     let resolved = ordo_store::statedir::resolve(facts);
     let project = ctx::load_project(flag);
@@ -1059,6 +1066,13 @@ fn doctor_of(
         _ => None,
     };
     let resolved = resolved.as_ref();
+    let project_facts = project.as_ref().ok();
+    let claude = crate::claude::facts(&crate::claude::Asked {
+        commands,
+        config_dir: facts.claude_dir.as_deref(),
+        state_dir: resolved.ok().map(|r| r.root.as_path()),
+        project: project_facts.map(|p| (p.root.as_path(), &p.config)),
+    });
     Ok(Doctor {
         schema: SCHEMA,
         version: env!("CARGO_PKG_VERSION").into(),
@@ -1078,6 +1092,7 @@ fn doctor_of(
         shells,
         agent_context,
         outer_job: outer_job(),
+        claude,
         store,
     })
 }

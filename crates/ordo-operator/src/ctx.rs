@@ -323,6 +323,7 @@ pub fn facts() -> Result<Facts, Fail> {
         user_state_dir,
         os_default: statedir::os_default(&lookup),
         in_wsl: statedir::in_wsl(&lookup, osrelease.as_deref()),
+        claude_dir: crate::claude::config_dir(&lookup),
     })
 }
 

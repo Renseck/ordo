@@ -205,6 +205,7 @@ impl Fixture {
     fn state(&self, name: &str) -> State {
         let facts = Facts {
             override_dir: Some(self.root.join(name)),
+            claude_dir: Some(self.root.join("claude")),
             ..Facts::default()
         };
         let resolved = ordo_store::statedir::resolve(&facts).unwrap_or_else(|e| panic!("{e}"));
