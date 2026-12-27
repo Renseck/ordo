@@ -86,6 +86,7 @@ pub fn ordo_at(root: &Path, args: &[&str]) -> Command {
         .env("ORDO_STATE_DIR", root.join("state"))
         .env("APPDATA", root.join("config"))
         .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("CLAUDE_CONFIG_DIR", root.join("claude"))
         .env_remove("CLAUDECODE");
     c
 }
@@ -121,6 +122,11 @@ impl Fixture {
     /// The definitions tree.
     pub fn repo(&self) -> PathBuf {
         self.root.join("repo")
+    }
+
+    /// The folder that is Claude Code's for this fixture; nothing makes it.
+    pub fn claude_dir(&self) -> PathBuf {
+        self.root.join("claude")
     }
 
     /// The project's state dir.
@@ -305,6 +311,7 @@ impl Fixture {
         cmd.env("ORDO_STATE_DIR", self.root.join("state"));
         cmd.env("APPDATA", self.root.join("config"));
         cmd.env("XDG_CONFIG_HOME", self.root.join("config"));
+        cmd.env("CLAUDE_CONFIG_DIR", self.root.join("claude"));
         cmd.env_remove("CLAUDECODE");
         for (name, value) in env {
             cmd.env(name, value);

@@ -9,6 +9,7 @@ pub mod approve;
 mod artifacts;
 mod blackout;
 mod choices;
+pub mod claude;
 pub mod ctx;
 mod desk;
 mod driver;

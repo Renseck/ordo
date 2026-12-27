@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ordo_model::ProjectConfig;
+use ordo_model::claude::Commands;
 use ordo_model::facts::{
     Doctor, ExecutorReadiness, Executors, Obligations, Pipelines, Status, Unreadable,
 };
@@ -45,8 +46,8 @@ pub struct Watching {
     pub obligations: bool,
     /// What the console itself knows of the project: its checks and locks.
     pub in_use: bool,
-    /// What `ordo doctor` says, and the hashes of the released output.
-    pub health: bool,
+    /// What `ordo doctor` says with these commands, and the hashes of the released output.
+    pub health: Option<Arc<Commands>>,
     /// What the human wants validated.
     pub validate: Option<Arc<Validate>>,
     /// Which reading of the state dir's projects is wanted; each is made once.
@@ -139,8 +140,8 @@ pub struct Diagnosis {
 }
 
 impl Diagnosis {
-    fn now(supervisor: &Supervisor) -> Diagnosis {
-        let read = facts::diagnose(supervisor.session());
+    fn now(supervisor: &Supervisor, commands: &Commands) -> Diagnosis {
+        let read = facts::diagnose(supervisor.session(), commands);
         let at = Instant::now();
         Diagnosis { at, read }
     }
@@ -326,10 +327,10 @@ impl Snapshot {
                 locks: supervisor.locks(),
             }
         };
-        let diagnosis = || {
+        let diagnosis = |commands: &Arc<Commands>| {
             let known = before.diagnosis.as_ref();
             let kept = known.filter(|d| d.at.elapsed() < DEFINITIONS_EVERY);
-            let now = || Arc::new(Diagnosis::now(supervisor));
+            let now = || Arc::new(Diagnosis::now(supervisor, commands));
             kept.cloned().unwrap_or_else(now)
         };
         let status = Some(facts::overview(supervisor.session()));
@@ -353,8 +354,8 @@ impl Snapshot {
         Snapshot {
             places: watching.places.map(places),
             validated: watching.validate.as_ref().map(validated),
-            diagnosis: watching.health.then(diagnosis),
-            integrity: watching.health.then(integrity),
+            diagnosis: watching.health.as_ref().map(diagnosis),
+            integrity: watching.health.is_some().then(integrity),
             in_use: watching.in_use.then(in_use),
             status,
             queue,

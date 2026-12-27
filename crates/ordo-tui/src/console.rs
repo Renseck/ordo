@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use clap::{ArgMatches, Command};
+use ordo_model::claude::Commands;
 use ordo_operator::ctx::Source;
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
@@ -19,6 +20,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::area::Area;
 use crate::board::{Act, LineFor, Tabbed, outcome};
+use crate::commands::commands;
 use crate::flow::{self, FlowPane};
 use crate::frame::{Chrome, Header, Tab};
 use crate::health::HealthTab;
@@ -62,6 +64,8 @@ pub struct Setup {
 /// What the console keeps for as long as it runs, whichever project it shows.
 struct Kept {
     root: Command,
+    /// Its commands by agent mode, for what doctor says.
+    commands: Arc<Commands>,
     no_color: bool,
     dumb: bool,
     state_override: Option<String>,
@@ -196,6 +200,7 @@ impl Console {
         let settings = SettingsTab::new(setup.view, setup.found);
         let view = settings.view();
         let setup = Kept {
+            commands: Arc::new(commands(&setup.root)),
             root: setup.root,
             no_color: setup.no_color,
             dumb: setup.dumb,
@@ -306,7 +311,7 @@ impl Console {
             definitions: defined.into_iter().any(open),
             places: open(Tab::Settings).then(|| self.settings.reading()),
             validate: open(Tab::Tools).then(|| self.tools.wants()).flatten(),
-            health: open(Tab::Health),
+            health: open(Tab::Health).then(|| Arc::clone(&self.setup.commands)),
             in_use: open(Tab::Project),
             // 7 Health tells of a refresh history that cannot be read.
             probes: open(Tab::Status) || open(Tab::Health),

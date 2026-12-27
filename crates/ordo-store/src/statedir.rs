@@ -42,6 +42,8 @@ pub struct Facts {
     pub os_default: Option<PathBuf>,
     /// Whether this process runs on Linux inside WSL.
     pub in_wsl: bool,
+    /// The folder of Claude Code's settings, which only `doctor` reads (spec 14.4).
+    pub claude_dir: Option<PathBuf>,
 }
 
 /// A resolved state-dir root.
@@ -208,6 +210,7 @@ mod tests {
             user_state_dir: None,
             os_default: Some(PathBuf::from("default")),
             in_wsl: false,
+            claude_dir: None,
         }
     }
 

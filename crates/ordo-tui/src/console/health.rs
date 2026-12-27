@@ -51,7 +51,7 @@ fn doctor_and_status_show_every_field_and_their_json() {
         return;
     };
     let watching = Watching {
-        health: true,
+        health: Some(std::sync::Arc::default()),
         definitions: true,
         ..Watching::default()
     };
@@ -77,7 +77,9 @@ fn doctor_and_status_show_every_field_and_their_json() {
     }
     o.typed(":doctor");
     o.key(KeyCode::Enter);
-    o.see();
+    let seen = o.see();
+    // The two rules of the state dir at the least: the fixture has no settings file.
+    assert!(seen.contains("rules missing"), "{seen}");
     o.typed("J");
     let seen = o.see();
     assert!(seen.contains("ordo doctor --json") && seen.contains("\"agent_context\":false"));

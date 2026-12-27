@@ -470,13 +470,18 @@ fn print_leftovers(status: &Status) {
 
 /// `ordo doctor [--json]`: what this ordo sees; changes nothing outside this process.
 pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
-    let facts = facts::doctor(flag, crate::term::agent_context())?;
+    let commands = ordo_tui::commands::commands(&<crate::Cli as clap::CommandFactory>::command());
+    let facts = facts::doctor(flag, crate::term::agent_context(), &commands)?;
     if as_json {
         return print_json(serde_json::to_value(&facts));
     }
     let v = serde_json::to_value(&facts).map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    for (k, v) in v.as_object().into_iter().flatten() {
+    let rest = v.as_object().into_iter().flatten();
+    for (k, v) in rest.filter(|(k, _)| *k != "claude") {
         say!("{k}: {v}");
+    }
+    for line in facts.claude.lines() {
+        say!("{}", field(&line));
     }
     Ok(Exit::Ok)
 }

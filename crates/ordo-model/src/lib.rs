@@ -4,6 +4,7 @@
 //! Every type that is read from a file denies unknown fields. The schema files under
 //! `schema/v1/` are generated from these types by [`schema_json`] and checked by a drift test.
 
+pub mod claude;
 pub mod facts;
 pub mod gate;
 pub mod names;

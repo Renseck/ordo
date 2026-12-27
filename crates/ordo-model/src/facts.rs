@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::claude::ClaudeFacts;
 use crate::pipeline::{InputType, PipelineKind};
 use crate::project::{Dialect, Handoff, Os, Target};
 use crate::record::RunState;
@@ -398,6 +399,8 @@ pub struct Doctor {
     pub agent_context: bool,
     /// Whether the operator client can put itself in its own job (D27).
     pub outer_job: String,
+    /// Claude Code: the permission rules ordo expects, and which settings files have them (D164).
+    pub claude: ClaudeFacts,
     /// The state dir's facts; none without a project and a state dir.
     #[serde(flatten)]
     pub store: Option<StoreFacts>,
@@ -472,6 +475,8 @@ mod tests {
             "obligations.error",
             "operator_client_running",
             "executors.why_not",
+            "claude.rules.project.misplaced",
+            "claude.settings.why",
         ] {
             assert!(has("doctor", name), "{name}: {:?}", field_names("doctor"));
         }

@@ -1,0 +1,224 @@
+//! doctor on Claude Code (spec 14.4, D164): the rules it expects, by the settings file they
+//! belong in, and what the settings files have. The files are the fixture's own.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{Fixture, code, err, out};
+use serde_json::Value;
+
+const INTERACTIVE: [&str; 8] = [
+    "approve", "start", "refresh", "release", "cancel", "prune", "console", "dismiss",
+];
+
+fn doctor(f: &Fixture) -> Value {
+    let o = f.run(&["doctor", "--json"], "");
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let v: Value = serde_json::from_str(&out(&o)).unwrap_or_else(|e| panic!("{e}"));
+    v["claude"].clone()
+}
+
+/// Writes one of the settings files.
+fn settings(f: &Fixture, scope: &str, text: &str) -> PathBuf {
+    let path = match scope {
+        "user" => f.claude_dir().join("settings.json"),
+        "project" => f.repo().join(".claude/settings.json"),
+        _ => f.repo().join(".claude/settings.local.json"),
+    };
+    let dir = path.parent().unwrap_or_else(|| panic!("{path:?}"));
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
+    path
+}
+
+fn rule<'a>(claude: &'a Value, group: &str, text: &str) -> &'a Value {
+    let all = claude["rules"][group].as_array();
+    let found = all.and_then(|a| a.iter().find(|r| r["rule"] == text));
+    found.unwrap_or_else(|| panic!("no {text} in {group}: {claude:#}"))
+}
+
+/// A project that routes `ssh` through two executors.
+fn routed(tag: &str) -> Fixture {
+    let f = Fixture::new(tag);
+    let os = if cfg!(windows) { "windows" } else { "linux" };
+    let one = |name: &str, program: &str| {
+        format!(
+            "[executors.{name}]\nprogram = '{program}'\nargs = []\nhandoff = \"stdin\"\n\
+             dialect = \"bash\"\nos = \"{os}\"\ntarget = \"remote\"\nrouted = true\n\n"
+        )
+    };
+    let more = one("host", "ssh") + &one("db", "/usr/bin/ssh") + &one("odd", "my tool");
+    f.edit_project("[resources]\n", &format!("{more}[resources]\n"));
+    f
+}
+
+#[test]
+fn every_command_has_its_rules_for_both_shells() {
+    let f = Fixture::new("claude-rules");
+    let c = doctor(&f);
+    for command in INTERACTIVE {
+        for tool in ["Bash", "PowerShell"] {
+            let r = rule(&c, "user", &format!("{tool}(ordo {command} *)"));
+            assert_eq!(r["list"], "deny");
+            assert_eq!(r["state"], "missing");
+        }
+    }
+    let r = rule(&c, "user", "Bash(ordo submit *)");
+    assert_eq!(r["list"], "allow");
+    let all = c["rules"]["user"].as_array().cloned().unwrap_or_default();
+    assert!(!all.iter().any(|r| r["rule"] == "Bash(ordo *)"), "{c:#}");
+    let denied = |r: &&Value| r["list"] == "deny" && r["for"] != "state dir";
+    assert_eq!(all.iter().filter(denied).count(), 2 * INTERACTIVE.len());
+    for tool in ["Read", "Edit"] {
+        let of = |r: &&Value| r["rule"].as_str().is_some_and(|t| t.starts_with(tool));
+        let r = all.iter().find(of).unwrap_or_else(|| panic!("{c:#}"));
+        let text = r["rule"].as_str().unwrap_or_default();
+        assert!(text.starts_with(&format!("{tool}(//")), "{text}");
+        assert!(text.ends_with("/state/**)"), "{text}");
+    }
+    assert_eq!(c["rules"]["project"].as_array().map(Vec::len), Some(0));
+    assert!(!f.claude_dir().exists() && !f.repo().join(".claude").exists());
+}
+
+#[test]
+fn a_routed_program_belongs_in_the_settings_of_its_project_only() {
+    let f = routed("claude-routed");
+    let c = doctor(&f);
+    let r = rule(&c, "project", "Bash(ssh *)");
+    assert_eq!(
+        (&r["for"], &r["state"]),
+        (&"executor db, host".into(), &"missing".into())
+    );
+    assert_eq!(c["rules"]["none"][0]["for"], "executor odd", "{c:#}");
+    let user = c["rules"]["user"].as_array().cloned().unwrap_or_default();
+    assert!(!user.iter().any(|r| r["rule"] == "Bash(ssh *)"));
+
+    settings(&f, "user", r#"{"permissions":{"deny":["Bash(ssh *)"]}}"#);
+    settings(
+        &f,
+        "local",
+        r#"{"permissions":{"deny":["PowerShell(ssh *)"]}}"#,
+    );
+    let c = doctor(&f);
+    let r = rule(&c, "project", "Bash(ssh *)");
+    assert_eq!(r["found_in"], serde_json::json!(["user"]));
+    let why = r["misplaced"].as_str().unwrap_or_default();
+    assert!(why.contains("every project"), "{r}");
+    let r = rule(&c, "project", "PowerShell(ssh *)");
+    assert_eq!(r["found_in"], serde_json::json!(["project-local"]));
+    assert!(r["misplaced"].is_null() && r["state"] == "there", "{r}");
+    let text = out(&f.run(&["doctor"], ""));
+    assert!(
+        text.contains("WARNING: Bash(ssh *): it is in the user settings"),
+        "{text}"
+    );
+    assert!(
+        text.contains("for the settings of this project only"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_rule_counts_only_with_its_exact_text_in_its_own_list() {
+    let f = Fixture::new("claude-exact");
+    settings(
+        &f,
+        "user",
+        r#"{"permissions":{"deny":["Bash(ordo approve *)","Bash(ordo start:*)"],
+            "allow":["Bash(ordo release *)","Bash(ordo wait *)"]}}"#,
+    );
+    let c = doctor(&f);
+    let state = |text: &str| rule(&c, "user", text)["state"].clone();
+    assert_eq!(state("Bash(ordo approve *)"), "there");
+    assert_eq!(state("Bash(ordo wait *)"), "there");
+    assert_eq!(state("PowerShell(ordo approve *)"), "missing");
+    assert_eq!(state("Bash(ordo start *)"), "missing");
+    assert_eq!(state("Bash(ordo release *)"), "missing");
+}
+
+#[test]
+fn a_file_that_cannot_be_used_makes_a_rule_not_known_never_there_or_missing() {
+    let f = Fixture::new("claude-unknown");
+    let there = r#"{"permissions":{"deny":["Bash(ordo approve *)"]}}"#;
+    let user = settings(&f, "user", there);
+    for bad in [
+        "",
+        "{",
+        "// hush-1\n{}",
+        "[]",
+        r#"{"permissions":{"deny":"hush-1"}}"#,
+    ] {
+        settings(&f, "project", bad);
+        let c = doctor(&f);
+        let file = &c["settings"][1];
+        assert_eq!(file["state"], "not-known", "{bad:?}: {file}");
+        assert!(file["why"].is_string(), "{file}");
+        // What another file has is there all the same.
+        assert_eq!(rule(&c, "user", "Bash(ordo approve *)")["state"], "there");
+        assert_eq!(rule(&c, "user", "Bash(ordo start *)")["state"], "not-known");
+        assert!(!c.to_string().contains("hush-1"), "{c}");
+        let text = out(&f.run(&["doctor"], ""));
+        assert!(
+            text.contains("NOT KNOWN: ") && !text.contains("hush-1"),
+            "{text}"
+        );
+        assert!(!text.contains("deny rules are missing"), "{text}");
+    }
+    settings(&f, "project", "{}");
+    // A folder where the file should be cannot be read either.
+    std::fs::remove_file(&user).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir(&user).unwrap_or_else(|e| panic!("{e}"));
+    let c = doctor(&f);
+    assert_eq!(c["settings"][0]["state"], "not-known", "{c:#}");
+    assert_eq!(
+        rule(&c, "user", "Bash(ordo approve *)")["state"],
+        "not-known"
+    );
+}
+
+#[test]
+fn nothing_of_a_settings_file_is_told_but_the_expected_rules_and_nothing_is_written() {
+    let f = Fixture::new("claude-quiet");
+    let text = r#"{"env":{"TOKEN":"hush-1"},"permissions":{"deny":["Bash(hush-2 *)"]}}"#;
+    let path = settings(&f, "user", text);
+    let all = out(&f.run(&["doctor"], "")) + &out(&f.run(&["doctor", "--json"], ""));
+    assert!(!all.contains("hush-"), "{all}");
+    let now = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(now, text);
+}
+
+#[test]
+fn the_lines_to_copy_are_a_json_list_and_missing_rules_do_not_change_the_exit_code() {
+    let f = Fixture::new("claude-copy");
+    let o = f.run(&["doctor"], "");
+    assert_eq!(code(&o), 0);
+    let text = out(&o);
+    let title = "for the user settings, permissions.deny, missing (18):\n";
+    let (_, after) = text.split_once(title).unwrap_or_else(|| panic!("{text}"));
+    let list: Vec<&str> = after.lines().take(18).collect();
+    let list: Vec<String> = serde_json::from_str(&format!("[{}]", list.join("\n")))
+        .unwrap_or_else(|e| panic!("{e}: {list:?}"));
+    assert!(list.contains(&"Bash(ordo approve *)".to_owned()));
+    assert!(
+        text.contains("WARNING: 18 deny rules are missing"),
+        "{text}"
+    );
+    settings(
+        &f,
+        "user",
+        &serde_json::json!({"permissions": {"deny": list}}).to_string(),
+    );
+    let text = out(&f.run(&["doctor"], ""));
+    assert!(!text.contains("deny rules are missing"), "{text}");
+    assert!(text.contains("permissions.deny, there (18):"), "{text}");
+}
+
+#[test]
+fn without_a_project_only_the_user_settings_are_looked_at() {
+    let f = Fixture::new("claude-alone");
+    std::fs::remove_file(f.repo().join(".ordo/project.toml")).unwrap_or_else(|e| panic!("{e}"));
+    let c = doctor(&f);
+    assert_eq!(c["settings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(rule(&c, "user", "Bash(ordo approve *)")["state"], "missing");
+}
