@@ -84,6 +84,7 @@ Every place below is built since P2-T43 (D126).
 |---|---|---|
 | `ORDO_STATE_DIR` | header, 9 Settings, 7 Health | its value in the header in the alarm colour with its word; not editable |
 | `CLAUDECODE`, stdin or stdout not a terminal | start refusal | `ordo console` refuses with exit 14, as every interactive command |
+| `CLAUDE_CONFIG_DIR` | 7 Health · doctor | the settings files and the list of plugins that doctor looked at |
 | user config `state_dir` | 9 Settings · state dir | the value and its source (user config, OS default); a change applies at the next start (D106) |
 | user config path | 9 Settings, 7 Health | the path doctor reports |
 | `console.toml` | 9 Settings · view defaults | every key, its value and source (`default`, `console.toml`, `session`); `S` saves after a diff and y/N (D108) |
