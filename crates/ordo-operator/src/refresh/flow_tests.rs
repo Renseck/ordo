@@ -223,6 +223,24 @@ fn an_approved_refresh_is_on_disk_before_its_first_run_starts_d146() {
         let names = |run| events(run).into_iter().map(|e| e.ev).collect::<Vec<_>>();
         let waiting = runs.iter().filter(|r| names(r) == ["created", "approved"]);
         assert_eq!(waiting.count(), 1);
+        // `status`, `runs` and `wait` read it so, and only the other one runs (D161).
+        let listed = |want| {
+            let list = crate::facts::runs(&store, want, 9);
+            let list = list.unwrap_or_else(|f| panic!("{}", f.message));
+            let rows = list.runs.into_iter();
+            rows.map(|r| (r.run, r.state)).collect::<Vec<_>>()
+        };
+        let waits = listed(Some("waiting"));
+        let [(run, RunState::Waiting)] = &waits[..] else {
+            panic!("{waits:?}");
+        };
+        assert_eq!(names(run), ["created", "approved"]);
+        let runs = listed(Some("running"));
+        assert!(matches!(&runs[..], [(r, _)] if r != run), "{runs:?}");
+        let o = ordo_store::view::observe(&store, false, run, false);
+        let o = o.unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!((o.facts.state, o.exit), (RunState::Waiting, None));
+        assert_eq!(o.facts.next, "none");
     });
     let (end, shown) = refresh(&s, &["two", "one"], human);
     assert_eq!(exit(end), Exit::Ok, "{shown}");
@@ -656,6 +674,9 @@ fn a_request_cancels_the_run_that_runs_or_one_that_waits_and_no_other_d152() {
             return;
         }
         let lines = store.refreshes().ok().flatten().unwrap_or_default();
+        let two = lines[0].runs.iter().find(|r| r.probe == "two");
+        let two = two.map(|r| ordo_store::view::seen(&store, &r.run));
+        assert!(matches!(two, Some(Ok(s)) if s.state == RunState::Waiting));
         for r in lines[0].runs.iter().filter(|r| r.probe != "three") {
             let request = ordo_store::cancel::Request {
                 schema: ordo_store::cancel::SCHEMA,

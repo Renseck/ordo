@@ -239,7 +239,8 @@ comes first, which approves nothing.
 
 Ctrl-C asks `cancel <run> (y), the whole refresh (a), or nothing [N]`. After `y` the next run starts. After `a` every run
 that did not start ends `cancelled`, reason `refresh-cancelled`. `ordo cancel <run>` from another terminal cancels that
-one run, also one that waits for its turn.
+one run, also one that waits for its turn. Until the first step of a run starts its state is `waiting`, in `ordo status`,
+`runs`, `show` and `wait` (D161).
 
 The exit code is the first that applies: 14, 13, 10, 11 as for `start` (13 also when the history below cannot be
 written: nothing starts then); 12 for a probe that is not defined; 5 when the human declined or left out every probe; 4

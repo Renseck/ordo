@@ -61,6 +61,7 @@ pub const KEYS: [Key; 10] = [
             "\"all\"",
             "\"queued\"",
             "\"awaiting_start\"",
+            "\"waiting\"",
             "\"blocked\"",
             "\"running\"",
             "\"waiting_human\"",

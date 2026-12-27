@@ -135,11 +135,11 @@ Every place below is built since P2-T43 (D126).
 | queue entry `.taken`, held by this console (D137) | 2 Queue, `! taken, in this console`, with the view that holds it |
 | an entry withdrawn or taken between the list and Enter (exit 12) | 2 Queue outcome line |
 | queue entry `.withdrawn` | 2 Queue, `– withdrawn` (shown or hidden with `w`) |
-| run states (`queued`, `awaiting_start`, `blocked`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled`, `interrupted`, `rejected`, `withdrawn`) | 3 Runs, each with its glyph and word (spec 17.2) |
+| run states (`queued`, `awaiting_start`, `waiting`, `blocked`, `running`, `waiting_human`, `succeeded`, `failed`, `cancelled`, `interrupted`, `rejected`, `withdrawn`) | 3 Runs, each with its glyph and word (spec 17.2) |
 | step outcomes (`passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted`, `unknown_on_target`) | record view · Steps and gates; 3 Runs · step list |
 | run, step and gate reasons, warning codes | 3 Runs and record view, verbatim with their codes wherever the outcome is shown (`docs/cli.md` lists the codes) |
 | run reasons of a refresh `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` (D151, D152) | 3 Runs; 5 Status · detail and refresh: the word, and the holder, the runs or the end of the window |
-| a run of a refresh that has not had its turn | 3 Runs, `waits for its turn`; 5 Status · refresh, `○ waiting` |
+| a run of a refresh that has not had its turn | 3 Runs, `○ waiting`, `waits for its turn`; 5 Status · refresh, `○ waiting`, and the header does not count it as running (D161) |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
 | a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
 | records that were not released | 1 Needs you · r (those of probes are one line with their number; Enter lists them) |

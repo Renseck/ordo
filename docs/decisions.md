@@ -2710,3 +2710,26 @@ Rejected:
 - A refusal: Rens may choose such an order, as in both cases.
 - Telling only what planrun refuses, a number that falls: the gap comes first. P3-T23 after P3-T20 was fine for planrun,
   and P3-T21 after it was not.
+
+## D161 A run of a refresh that did not start reads as `waiting` (amends D151, D153)
+
+Decision: a run whose `approved` event names a refresh, and after which its journal has no `step-started` and no
+`finally-step`, has the state `waiting` in `ordo status`, `runs`, `show`, `wait` and the console, from one place
+(`ordo-store::view`, D101). The console's header counts only what runs. `waiting` is a reading of the journal: no event
+and no record holds it, a record with it is refused, and `schema/v1/record.json` does not list it. Exit codes, blocks,
+cancels, recovery and prune do not look at it. (S11.3, S13.4, S17.2)
+
+- `ordo runs --state`, the filter of 3 Runs and `runs_state` in `console.toml` take the word.
+- It lasts until the first step starts, as in 5 Status (section 16.7). So the run whose turn it is reads as `waiting` while
+  its locks and its trees are looked at.
+- After a crash such a run reads as `waiting` until the next start of an operator client, with the note that `wait` gives
+  for every run without its client; then it is `interrupted`.
+- An ordinary run between its approval and its first step stays `running`: it has nothing to wait for but its own checks.
+
+Rationale: all runs of a refresh are approved at once, so a page of twenty probes said `20 running` while one ran.
+
+Rejected:
+
+- A journal event at the start of a turn: a new event for what the journal says already, and journals from before lack it.
+- `awaiting_start`: it stands for a run that no human approved yet.
+- The value in the record's schema: no record can have it, and a reader of records would have to handle it.
