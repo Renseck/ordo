@@ -266,5 +266,8 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | `ordo schema --write` | D117: a build step that writes under the current directory |
 | `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
-| the `routed` executor column | D132: due in P4 (spec 14.4) |
-| `ordo claude ...` | D132: due in P4 |
+| the `routed` executor column | D168: due in P4, in 6 Project |
+| doctor's `claude` field | D168: due in P4, in 7 Health |
+| `ordo claude context` | D168: due in P4, in 8 Tools |
+| `ordo claude hook <hook>` | D168: Claude Code is its reader |
+| `ordo claude plugin [--check]` | D168: a build step that writes into a clone of ordo |
