@@ -22,8 +22,8 @@ Every place below is built since P2-T43 (D126).
 | `ordo help exit-codes` | safe | 8 Tools · exit codes | the binary's exit-code table, from the same table |
 | `ordo schema <name>` | safe | 8 Tools · schemas · Enter | the schema as `ordo schema <name>` prints it |
 | `ordo schema --write` | safe | none (D117) | listed in the palette as CLI only: a build step that writes under the current directory |
-| `ordo executors` | safe | 6 Project · executors | the text form's fields: name, dialect, os, target, hand-off, tree |
-| `ordo executors --json` | safe | 6 Project · executors · J | every field of the JSON (name, dialect, os, target, handoff, tty, tree, locks, program_resolves) |
+| `ordo executors` | safe | 6 Project · executors | the text form's fields: name, dialect, os, target, hand-off, tree, routed |
+| `ordo executors --json` | safe | 6 Project · executors · J | every field of the JSON (name, dialect, os, target, handoff, tty, tree, locks, routed, program_resolves) |
 | `ordo validate <file>` | safe | 8 Tools · validate · v | a path typed or picked from the definitions tree; the detected kind; diagnostics with codes; the exit code |
 | `ordo validate -` | safe | 8 Tools · validate · p | a buffer, typed or pasted, read as stdin |
 | `ordo validate --kind <kind>` | safe | 8 Tools · validate · k | the kind override (block, start, pipeline, project) |
@@ -232,7 +232,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `sensitive_leftovers`, `unreadable_runs`, `unverified_recovery`, `obligations` | 7 Health; 5 Status · obligations |
 | `executors[].name`, `program_resolves`, `check_declared`, `can_be_verified`, `why_not` (D121) | 7 Health · doctor; 6 Project |
 | `definitions.source`, `ref`, `commit`, `policy`, `error` (D121) | 7 Health · doctor; header |
-| `claude` (D164) | 7 Health · doctor, in the words of `ordo doctor`, and how many deny rules are missing or not known |
+| `claude` (D164) | 7 Health · doctor, in the words of `ordo doctor`, with the plugin and the sandbox, and how many deny rules are missing or not known |
 
 ## Prompts
 
@@ -267,7 +267,6 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | `ordo schema --write` | D117: a build step that writes under the current directory |
 | `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
-| the `routed` executor column | D168: due in P4, in 6 Project |
 | `ordo claude context` | D168: due in P4, in 8 Tools |
 | `ordo claude hook <hook>` | D168: Claude Code is its reader |
 | `ordo claude plugin [--check]` | D168: a build step that writes into a clone of ordo |

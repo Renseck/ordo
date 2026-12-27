@@ -480,7 +480,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
     for (k, v) in rest.filter(|(k, _)| *k != "claude") {
         say!("{k}: {v}");
     }
-    for line in facts.claude.lines() {
+    for line in facts.claude.lines(&facts.version) {
         say!("{}", field(&line));
     }
     Ok(Exit::Ok)

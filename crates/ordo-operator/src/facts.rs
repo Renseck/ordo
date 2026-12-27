@@ -476,6 +476,7 @@ pub fn executors(project: &Project) -> Executors {
             TreeKind::None
         },
         locks: e.locks.clone(),
+        routed: e.routed,
         program_resolves: program_resolves(e),
     };
     Executors {
@@ -1068,6 +1069,7 @@ fn doctor_of(
     let resolved = resolved.as_ref();
     let project_facts = project.as_ref().ok();
     let claude = crate::claude::facts(&crate::claude::Asked {
+        version: env!("CARGO_PKG_VERSION"),
         commands,
         config_dir: facts.claude_dir.as_deref(),
         state_dir: resolved.ok().map(|r| r.root.as_path()),
