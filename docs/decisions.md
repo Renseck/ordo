@@ -2695,3 +2695,18 @@ Rejected:
 
 - Keeping the PC awake during a run: it changes how the machine of the human behaves, and a lid or a battery sleeps anyway.
 - Taking a jump of the clock for a sleep: a stall of the machine looks the same.
+
+## D160 The gate tells of a task number out of order (amends D144)
+
+Decision: `dev.ps1 gate` writes one line when a commit that origin/main does not have carries a task number that does not
+follow the last one of its phase. It refuses nothing, and the exit code is that of the gate. The line comes back at every
+gate until the commits are on main or renumbered.
+
+Rationale: `planrun generate` wants numbers that rise in commit order (row 8 of `docs/planrun.md`). The order was wrong in
+P2c and in P3-3, was seen only at the generate, and cost a second plan each time.
+
+Rejected:
+
+- A refusal: Rens may choose such an order, as in both cases.
+- Telling only what planrun refuses, a number that falls: the gap comes first. P3-T23 after P3-T20 was fine for planrun,
+  and P3-T21 after it was not.
