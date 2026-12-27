@@ -132,6 +132,9 @@ pub struct FlowView {
     pub run: Option<String>,
     /// The runs of a refresh that was approved, in the order they run.
     pub runs: Vec<String>,
+    /// Every run it put on disk, in order. In a refresh also the run of a values command, whatever
+    /// became of its probe.
+    pub made: Vec<String>,
     /// Where it is.
     pub phase: Phase,
     /// How it ended, when it did.
@@ -584,6 +587,7 @@ impl Supervisor {
             kind: f.kind.clone(),
             run: f.run(),
             runs: runs(f),
+            made: f.store.noted(),
             phase: f.phase.clone(),
             ended: f.ended.clone(),
         };

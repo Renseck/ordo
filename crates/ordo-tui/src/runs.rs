@@ -1,6 +1,7 @@
 //! 3 Runs (spec 17.3): every run and queue entry, what the agent sees of the selected one, its
 //! steps, and the stored output of a step while it is written.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::ArgMatches;
@@ -39,6 +40,8 @@ struct Flow {
     live: bool,
     /// It waits for its turn in a refresh.
     waits: bool,
+    /// It recorded the command of a refresh that the human did not answer yet.
+    open: bool,
     phase: Phase,
 }
 
@@ -160,18 +163,21 @@ impl RunsTab {
         let ended = |run: &str| seen.runs.runs.iter().any(|r| r.run == run && r.ended);
         let flow = |f: &FlowView, run: &String| {
             let (live, turn) = (f.ended.is_none(), f.run.as_ref() == Some(run));
+            let later = live && !turn && !ended(run);
+            let approved = f.runs.contains(run);
             let flow = Flow {
                 id: f.id,
                 live: live && turn,
-                waits: live && !turn && !ended(run),
+                waits: later && approved,
+                open: later && !approved,
                 phase: f.phase.clone(),
             };
             (run.clone(), flow)
         };
         let of = |f: &FlowView| {
-            let other = f.runs.iter().filter(|r| Some(*r) != f.run.as_ref());
-            let all = f.run.iter().chain(other);
-            all.map(|run| flow(f, run)).collect::<Vec<_>>()
+            let all: BTreeSet<_> = f.run.iter().chain(&f.runs).chain(&f.made).collect();
+            let all = all.into_iter().map(|run| flow(f, run));
+            all.collect::<Vec<_>>()
         };
         self.flows = flows.iter().flat_map(of).collect();
         let rows = self.rows();
@@ -335,6 +341,9 @@ impl RunsTab {
             Some(f) if f.live => Ok(f),
             Some(f) if f.waits => Err(format!(
                 "{run} waits for its turn in a refresh; m shows the refresh"
+            )),
+            Some(f) if f.open => Err(format!(
+                "{run} is of a refresh that is not answered yet; m shows it"
             )),
             Some(_) => Err(format!("{run} has ended; there is nothing to cancel")),
             None if run.starts_with("s-") => Err(format!("{run} has no run yet")),

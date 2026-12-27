@@ -63,7 +63,7 @@ Carried from the P0 review; P1's own contents are in the phase table.
 | O16 | Detecting a moved gitlink (e.g. `--ignore-submodules=dirty`), once a probe shows that it runs no git inside the submodule and writes nothing (D61). | open |
 | O17 | The hardened git module (`crates/ordo-exec/src/git.rs:182`, `wait_with_output`) waits without a limit for git and for its streams. D147 limits the wait after a step's end; git needs a decision of its own, for a limit on git itself limits work. | open |
 | O18 | The runs of a refresh that wait for their turn count as `running` in the console's header, in 3 Runs and in `ordo status`, because they are approved. 3 Runs adds `waits for its turn`. A state of their own changes both clients together. | closed by D161 (P4-T3) |
-| O19 | `m` in 3 Runs, on the run of a values command whose probe was left out of a refresh, says that the run did not run in this console. It did; its messages are those of the refresh. | open, repair plan at the start of P4 |
+| O19 | `m` in 3 Runs, on the run of a values command whose probe was left out of a refresh, says that the run did not run in this console. It did; its messages are those of the refresh. | closed (P4-T4): `m` knows every run that a flow of this console put on disk |
 | O20 | A run that began as the run of a choices command keeps the title it had then in 3 Runs, for example `unit {{ inputs.name }}`, also after its value is known. The record has the right one. The `created` event has the title as the definition writes it (`crates/ordo-operator/src/refresh/prepare.rs:221`), and the lists read that event. | open, repair plan at the start of P4 |
 
 ## VERIFY
