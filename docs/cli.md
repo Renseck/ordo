@@ -1,4 +1,4 @@
-# ordo command line (P0, P1, P2a, P2b)
+# ordo command line (P0 to P4)
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.
@@ -7,7 +7,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 
 | Command | Agent mode | What it does |
 |---|---|---|
-| `ordo executors [--json]` | safe | the project's executors |
+| `ordo executors [--json]` | safe | the project's executors, and which of them are routed: their program runs only through ordo |
 | `ordo pipelines [--json]` | safe | the project's pipelines: id, kind, title (untemplated), inputs with types, discovered glob choices, and whether one needs a definitions ref (D33) |
 | `ordo validate <file\|-> [--kind block\|start\|pipeline\|project]` | safe | checks a block, start request, pipeline or project config; queues nothing (D53) |
 | `ordo submit block <file\|-> [--json]` | safe | queues a block for the human; prints its submission id |
@@ -20,7 +20,7 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 | `ordo show <id> [--json] [--output]` | safe | a run's record; output and values only after release |
 | `ordo log <id> [--step N] [--stream out\|err\|merged] [--text\|--raw] [--tail N]` | safe | a step's stored output; exit 8 before release |
 | `ordo schema [<name>] [--write]` | safe | prints a JSON Schema, or regenerates `schema/v1` |
-| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, definitions source and policy result, executors (program resolves, can be verified; no check runs), shells, operator client, sensitive artifacts not deleted, open obligations |
+| `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, definitions source and policy result, executors (program resolves, can be verified; no check runs), shells, operator client, sensitive artifacts not deleted, open obligations; and for Claude Code the permission rules it expects and which are missing, the plugin and its version, the sandbox |
 | `ordo claude context` | safe | the lines that ordo's Claude Code plugin adds at the start of a session |
 | `ordo claude hook <hook>` | safe | answers a hook of the plugin (`session-start`, `skill-nudge`) for Claude Code; exits 0 whatever happens |
 | `ordo claude plugin [--check]` | safe | writes the generated files of the plugin, or names those that differ (exit 1); only at the top of a clone of ordo, elsewhere exit 13 |
@@ -331,6 +331,40 @@ can carry earlier steps' values.
 - `ORDO_STATE_DIR`: overrides the state dir, for tests and evals only. Every command then prints
   `ordo: state dir overridden by ORDO_STATE_DIR=<path>` on stderr.
 - `CLAUDECODE`: when set, interactive commands refuse (exit 14).
+- `CLAUDE_CONFIG_DIR`: the Claude Code folder that `ordo doctor` looks in and that the installers register the plugin
+  in; without it `.claude` in the home directory.
+- `ORDO_HOOK_LOG`: where the hooks write their log, instead of `~/.ordo/claude-hooks.log`.
+
+## Claude Code
+
+ordo has a Claude Code plugin of its own. It teaches an agent to submit, to wait and to read, and never to approve. It
+denies nothing (D163): the operator commands refuse by themselves, and the deny rules are yours to set.
+
+Install it from a clone, with the binary:
+
+    scripts/install.ps1 -FromSource [-Root <root>] [-NoClaude]        # Windows, PowerShell 7
+    scripts/install.sh --from-source [--root <root>] [--no-claude]    # Linux
+
+- The binary goes into `<root>/bin`. Without a root that is cargo's own folder: `CARGO_INSTALL_ROOT`, else `CARGO_HOME`,
+  else `~/.cargo`. The `install.root` of a cargo config is not looked at (D170).
+- Then the plugin, when `claude` is on PATH: a copy of the plugin's files goes to `ordo-claude-marketplace` beside the
+  binary, and Claude Code gets that folder as the marketplace `ordo`. The script says in which Claude Code folder. When
+  that fails it is a warning, and the binary stays.
+- To take it out: `claude plugin uninstall ordo@ordo`, `claude plugin marketplace remove ordo`, delete that folder, and
+  `cargo uninstall --root <root> ordo-cli`.
+
+After it, run `ordo doctor`. It prints the permission rules that it expects, ready to copy, in two groups: those for
+your user settings, and those for the settings of this project only, which name the programs of its routed executors. It
+says of each whether it is there, missing or not known. Neither doctor nor the installers write a settings file (D164).
+
+The plugin has two hooks, `session-start` and `skill-nudge`. Both only add lines to a session. They exit 0 whatever
+happens; an error is one line on stderr and the decision `error` in the log. The log has the hook, the event, the tool,
+the ids of the session and of the call, the decision and the time it took. It has no text of the session.
+
+The evals start Claude Code sessions, so only you start them, and only in a Claude Code folder of their own (spec 15.7):
+
+    $env:CLAUDE_CONFIG_DIR = '<the folder of the evals>'
+    claude-kit/tools/Invoke-Kit.ps1 eval -Project . -Model claude-opus-5-6
 
 ## Exit codes
 
