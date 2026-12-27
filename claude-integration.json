@@ -9,5 +9,14 @@
     "run": "cargo run -q -p ordo-cli -- claude plugin",
     "check": "cargo run -q -p ordo-cli -- claude plugin --check"
   },
-  "agentContract": { "files": ["crates/ordo-cli/src/main.rs"], "pattern": "after_help = \"Agent: (safe|interactive)\"" }
+  "agentContract": { "files": ["crates/ordo-cli/src/main.rs"], "pattern": "after_help = \"Agent: (safe|interactive)\"" },
+  "nonInteractive": { "files": ["crates/ordo-cli/src/term.rs"], "pattern": "var_os\\(\"CLAUDECODE\"\\)" },
+  "ruleEvidence": "tests/claude/command-rules.json",
+  "installer": { "files": ["scripts/install.ps1", "scripts/install.sh"], "pattern": "claude plugin (marketplace add|install)" },
+  "evals": "tests/claude/eval/scenarios.json",
+  "conformance": ["session-start", "skill-nudge"],
+  "tests": [
+    "cargo test",
+    "cargo test -p ordo-cli --features conformance --test claude_hook"
+  ]
 }
