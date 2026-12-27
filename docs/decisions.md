@@ -2673,3 +2673,25 @@ shown and then disappeared, and the human who had wanted to cancel had to notice
 Rejected:
 
 - Withdrawing nothing at a cancel request: the open question would ask about a wait that is over.
+
+## D159 A run during which the PC slept says nothing (amends D144, D145)
+
+Decision: after every run `dev.ps1` asks Windows' system log for the events 42 (sleep) and 506 (modern standby) of
+`Microsoft-Windows-Kernel-Power` since the run began. When there is one, the run is "unfinished", exit 4, with the times
+in the output and in the ledger (`slept`), also when its tests were green. Its failures do not count towards SET ASIDE, it
+is no green stress for `push-review`, and the same command may run again on the same tree without `-Because`.
+
+- When the log cannot be read, or begins after the run did, the output and the ledger (`sleepUnknown`) say so, and the
+  result of the run stays what it was.
+- The log is opened without a filter first. `Get-WinEvent -FilterHashtable` says `NoMatchingEventsFound` also of a log that
+  the user may not read (seen with the Security log, PowerShell 7.6.11), so that answer alone does not mean "did not
+  sleep".
+- (I): whether a PC with modern standby writes event 506.
+
+Rationale: a stress run of P3 stood still for more than seven hours while the PC slept, and its two red tests looked like
+defects.
+
+Rejected:
+
+- Keeping the PC awake during a run: it changes how the machine of the human behaves, and a lid or a battery sleeps anyway.
+- Taking a jump of the clock for a sleep: a stall of the machine looks the same.
