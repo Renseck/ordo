@@ -723,7 +723,7 @@ pub fn checked_trees(
                 tree.executor,
                 tree.error
                     .as_deref()
-                    .map(|e| format!(": {e}"))
+                    .map(|e| format!(": {}", e.strip_prefix("dirty: ").unwrap_or(e)))
                     .unwrap_or_default()
             ),
         ));

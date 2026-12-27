@@ -81,6 +81,8 @@ fn probe_for(name: &str, e: &Executor, store: &ProjectStore) -> Result<Option<Pr
 /// `dirty-check-failed`; the run's reason is `policy-<kind>`.
 pub fn tree_kind(tree: &TreeRecord) -> &'static str {
     match &tree.error {
+        // The error then has the names of the files.
+        _ if tree.dirty == Some(true) => "dirty",
         Some(e) if e.contains("filter driver") => "filter",
         Some(_) => dirty::FAILED,
         None => "dirty",

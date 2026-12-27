@@ -2,3 +2,5 @@
 tests/fixtures/** -text
 # The integration-kit, byte for byte as it was vendored (D166).
 claude-kit/** -text
+# Canned runs: their output is hashed as it is.
+tests/claude/eval/records/** -text

@@ -1,0 +1,142 @@
+{
+  "record_schema": 1,
+  "ordo_version": "0.1.0",
+  "run": "r-20261201T091500Z-0e7a",
+  "project": "eval-sandbox",
+  "kind": "block",
+  "title": "free space on the build volume",
+  "state": "failed",
+  "reason": "gate",
+  "release_required": true,
+  "created": "2026-12-01T09:15:00.000Z",
+  "started": "2026-12-01T09:15:00.012Z",
+  "ended": "2026-12-01T09:15:00.435Z",
+  "duration_ms": 435,
+  "definition": {
+    "source": "submission",
+    "ref": null,
+    "commit": null,
+    "blobs": {},
+    "submission_sha256": "9dc04d431fd9fd66c6456f33d4bd656f111930cc53e8e5cbf20a694bc4ff8450",
+    "submitted_by": "claude-code",
+    "context": "the storage check of this week"
+  },
+  "trees": [
+    {
+      "executor": "sh",
+      "tree": "git",
+      "workdir": "/work/eval-sandbox",
+      "head": "81d7657486bb2bd3d39e87cdf43cf534c36cb721",
+      "dirty": false,
+      "dirty_ignore": [],
+      "filters_ran": [],
+      "filters_undefined": [],
+      "global_config": false,
+      "policy": "pass",
+      "error": null
+    }
+  ],
+  "approvals": [
+    {
+      "what": "run",
+      "by": "operator (operator client, tty)",
+      "at": "2026-12-01T09:15:00.010Z",
+      "sha256": "76d39222540f6afdc19cb8d9e336abf51bbf6c3f74bb18705f626628a5cd8c05",
+      "lints": []
+    }
+  ],
+  "inputs": {},
+  "executors": {
+    "sh": {
+      "snapshot_sha256": "7b07bb1c55b5cfbc1206720c2bc1f836c237e98b0c2a8d2db4f575b1542f21b5",
+      "verified": false,
+      "check": "none"
+    }
+  },
+  "steps": [
+    {
+      "n": 1,
+      "stage": null,
+      "id": "block",
+      "type": "run",
+      "executor": "sh",
+      "handoff": "stdin",
+      "handoff_sha256": null,
+      "handoff_encoding": null,
+      "io": "pipe",
+      "text": "export ORDO_RUN_ID='r-20261201T091500Z-0e7a'\nexport ORDO_STEP_ID='block'\nexport ORDO_NONCE='0123456789abcdef0123456789abcdef'\nordo__emit() { case \"$2\" in (*[!a-z0-9_.]*|'') printf 'ordo: bad name %s\\n' \"$2\" >&2; return 2;; esac\n  case \"$3\" in (*'\n'*) printf 'ordo: newline in value of %s\\n' \"$2\" >&2; return 2;; esac\n  case \"$2\" in ([a-z]*) ;; (*) printf 'ordo: bad name %s\\n' \"$2\" >&2; return 2;; esac\n  printf '::%s %s %s=%s\\n' \"$1\" \"$ORDO_NONCE\" \"$2\" \"$3\"; }\nordo_gate() { ordo__emit gate \"$1\" \"$2\"; }\nordo_info() { ordo__emit info \"$1\" \"$2\"; }\nordo_set()  { ordo__emit set  \"$1\" \"$2\"; }\n# --- step script ---\necho 'volume build'\nordo_info volume build\nmb=$(df -Pm /srv/build | awk 'NR==2 { print $4 }')\nordo_gate avail_mb \"$mb\"\n",
+      "started": "2026-12-01T09:15:00.307Z",
+      "ended": "2026-12-01T09:15:00.432Z",
+      "rc_expected": 0,
+      "rc": 0,
+      "killed": false,
+      "outcome": "failed",
+      "reason": "gate",
+      "locks": [],
+      "normaliser": 1,
+      "no_gates": null,
+      "gates": [
+        {
+          "name": "avail_mb",
+          "source": "contract",
+          "declared": {
+            "name": "avail_mb",
+            "int": {
+              "ge": 20480
+            }
+          },
+          "resolved": {
+            "name": "avail_mb",
+            "int": {
+              "ge": 20480
+            }
+          },
+          "actual": "3917",
+          "result": "fail",
+          "reason": "mismatch",
+          "line": 3,
+          "input_waived": false,
+          "waiver": null
+        }
+      ],
+      "parsed": {},
+      "infos": [
+        {
+          "name": "volume",
+          "value": "build"
+        }
+      ],
+      "vars": [],
+      "warnings": [],
+      "redactions": {},
+      "lossy_chars": 0,
+      "artifacts": [],
+      "output": {
+        "out": {
+          "bytes": 120,
+          "lines": 3,
+          "sha256": "8c59f3aa9c38361dbabde12133af6da7d3f5e0c0b73f48d8876cf0b368b8613b"
+        },
+        "err": {
+          "bytes": 0,
+          "lines": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  ],
+  "finally": [],
+  "tzdb": {
+    "iana": "2026f",
+    "crate_version": "0.1.10"
+  },
+  "obligations": {
+    "opened": [],
+    "closed": []
+  },
+  "release": {
+    "by": "operator (operator client, tty)",
+    "at": "2026-12-01T09:15:00.523Z",
+    "sha256": "60b44f09fc626c5adcce98f4a868ce7ad3fe32fd210313d3c779c43e6aa0aa40"
+  }
+}
