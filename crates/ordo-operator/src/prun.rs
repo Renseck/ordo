@@ -1017,7 +1017,8 @@ pub(crate) fn approve(
     }
     // D47, D85: the approved document is history for crash recovery; the bytes stored are the
     // bytes whose sha256 the human typed.
-    let doc = crate::pipeline::document(p, project).to_string();
+    let document = crate::pipeline::document(p, project);
+    let doc = document.to_string();
     if ordo_exec::process::sha256_hex(doc.as_bytes()) != p.doc_sha256 {
         return Err(Fail::new(
             Exit::Internal,
@@ -1041,6 +1042,10 @@ pub(crate) fn approve(
     // D149: the run of a command had no value yet when it was created.
     if let (Some(_), Some(run)) = (&p.refresh, p.choices_run()) {
         crate::pipeline::merge(&mut approved, json!({ "choices_run": run }));
+    }
+    // D162: its `created` event is older than its inputs, and so has no title or an unrendered one.
+    if p.pre.is_some() {
+        crate::pipeline::merge(&mut approved, json!({ "title": document["title"] }));
     }
     journal("approved", approved)?;
     // D91: the interrupted run names its recovery run only now, with the approval stored: a

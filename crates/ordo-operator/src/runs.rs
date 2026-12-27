@@ -243,6 +243,7 @@ pub(crate) fn interrupt(
     let approved = events.iter().find(|e| e.ev == "approved");
     let choices_run = approved.and_then(|e| e.str_field("choices_run"));
     record.choices_run = choices_run.map(str::to_owned).or(record.choices_run);
+    record.title = ordo_store::view::approved_title(events).unwrap_or(record.title);
     Ok((report, store.write_record(&record)))
 }
 

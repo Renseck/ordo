@@ -1641,6 +1641,10 @@ main phase ended), written when the run arrives at a finally step, before that s
   the journal has them. `approved` repeats both beside `refresh: { id, sha256 }` (D146). The `created` of a run that is
   made to record a command has no `value` and no `choices_run`: nothing is known yet.
 
+- P4 adds `title` to the `approved` event of a run in which a choices command ran before the approval: the title in the
+  approved document. Its `created` event has no title, or that of the definition, for its inputs were not known. Lists,
+  questions and the record of recovery take the title from `approved` first (D162).
+
 - `not-waited` has the fields of `blocked`. A run of a refresh writes it instead, when a busy lock, the lock order or a
   blackout window ends its main phase (section 16.5): it never was `blocked`.
 

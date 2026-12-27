@@ -252,6 +252,14 @@ impl Fixture {
         std::fs::remove_file(dir.join("record.json")).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// Changes a file of the definitions.
+    pub fn edit_file(&self, rel: &str, from: &str, to: &str) {
+        let path = self.root.join("repo/.ordo").join(rel);
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains(from), "{from:?} is not in {rel}");
+        self.put(rel, &text.replace(from, to));
+    }
+
     /// Whether `lock` is free now.
     pub fn free(&self, lock: &str) -> bool {
         acquire_all(self.store().dir(), &[lock.to_owned()]).is_ok()

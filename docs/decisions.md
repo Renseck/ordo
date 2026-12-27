@@ -2733,3 +2733,24 @@ Rejected:
 - A journal event at the start of a turn: a new event for what the journal says already, and journals from before lack it.
 - `awaiting_start`: it stands for a run that no human approved yet.
 - The value in the record's schema: no record can have it, and a reader of records would have to handle it.
+
+## D162 The title of a run is the one that was approved (amends D36, D149)
+
+Decision: a run in which a choices command ran exists before its inputs are known. Its `approved` event has the `title` of
+the approved document, taken from the document whose sha256 the human typed. Every list and question, and the record that
+recovery writes, take the title from there, then from the record, then from `created`. It is untrusted text and is shown
+through the same filter as before (D110). (S12.1)
+
+- Before the approval the lists show what `created` has: the title as the definition writes it for a probe, and none for a
+  start or a take.
+- Runs from before: once such a run ended, its record has the right title, and the lists show that. One that recovery ended
+  keeps the title of its `created` event. No journal and no record is rewritten.
+
+Rationale: the lists showed `unit {{ inputs.name }}` for a run whose value was known, and nothing at all for a start or a
+take with a choices command.
+
+Rejected:
+
+- Rendering the definition again: it can have changed since the approval.
+- Reading `approval.json` for a list: a second file per run at every look, whose hash would have to be checked each time.
+- The title in every `approved` event: the `created` event of every other run has it already.
