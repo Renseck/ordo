@@ -22,8 +22,8 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
 
 It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
 Everything is in the ledger target/dev/ledger.jsonl, every output in target/dev/logs, with the lowest free memory seen
-(physical, and what can still be committed). Exit codes: 0 green, 1 red, 3 refused, 4 unfinished (out of time, which is
-not green).
+(physical, and what can still be committed). Exit codes: 0 green, 1 red, 3 refused, 4 unfinished (out of time, or the PC
+slept meanwhile; neither is green).
 The gate, repeat and stress count the keys that a console test had to send again: they pass, and tell of a slow machine.
 #>
 $ErrorActionPreference = 'Stop'
@@ -105,7 +105,7 @@ function Add-Ledger([hashtable]$Entry) {
 function Get-Failing {
     $all = @(Read-Runs)
     $green = @($all | Where-Object { $_.command -eq 'gate' -and $_.exit -eq 0 })
-    $open = foreach ($e in $all) {
+    $open = foreach ($e in $all | Where-Object { -not $_.slept }) {
         if ($green | Where-Object { $_.at -gt $e.at -and $_.tree -ne $e.tree }) { continue }
         foreach ($t in $e.failed) { [pscustomobject]@{ Test = $t; At = $e.at } }
     }
@@ -123,13 +123,13 @@ function Assert-Clone {
     if (-not $marked -or -not $root.StartsWith($scratch, 'OrdinalIgnoreCase')) { Stop-Dev "$root is no planrun scratch clone" }
 }
 
-# A command that failed on this tree does not run again without a new reason.
+# A command that failed on this tree does not run again without a new reason. After a run that the PC slept through it does.
 function Assert-Fresh([string]$Command, [string[]]$Filters) {
     foreach ($f in @(Get-Failing) | Where-Object Aside) {
         if (-not ($Filters | Where-Object { $_ -and $f.Test.Contains($_) })) { continue }
         Stop-Dev "SET ASIDE: $($f.Test). Report the evidence, the hypotheses and what is missing."
     }
-    $before = @(Read-Runs | Where-Object { $_.command -eq $Command -and $_.tree -eq $tree })
+    $before = @(Read-Runs | Where-Object { $_.command -eq $Command -and $_.tree -eq $tree -and -not $_.slept })
     if (-not $before -or $before[-1].exit -eq 0) { return }
     $last = $before[-1].log
     if (-not $because) { Stop-Dev "this failed on this tree ($last); change something, or give -Because `"<new hypothesis>`"" }
@@ -153,6 +153,34 @@ function Measure-Memory {
 }
 
 function Get-MemoryText { $memory.Count ? "lowest free memory $($memory.freeMb) MB, commit $($memory.commitMb) MB" : 'free memory not known' }
+
+# When the PC went to sleep between two moments, by Windows' system log (42: sleep, 506: modern standby), or why that is
+# not known. Asked with a filter, Get-WinEvent says "no events" also of a log that it may not read. So the log is opened
+# without one first, and it must reach back to the first moment.
+function Get-Sleep([datetime]$From, [datetime]$To) {
+    try { $oldest = (Get-WinEvent -LogName System -Oldest -MaxEvents 1 -ErrorAction Stop).TimeCreated }
+    catch { return @{ At = @(); Unknown = "the system log cannot be read: $($_.Exception.Message)" } }
+    if ($oldest -gt $From) { return @{ At = @(); Unknown = "the system log begins at $($oldest.ToString('s')), after the run" } }
+    $ids = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 42, 506; StartTime = $From; EndTime = $To }
+    try { @{ At = @(Get-WinEvent -FilterHashtable $ids -ErrorAction Stop | ForEach-Object TimeCreated | Sort-Object) } }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { return @{ At = @() } }
+        @{ At = @(); Unknown = "the system log cannot be read: $($_.Exception.Message)" }
+    }
+}
+
+# Whether the PC slept since this run began. Told, and put into the ledger's entry; so is that nobody can tell.
+function Test-Slept([hashtable]$Entry) {
+    $sleep = Get-Sleep $began (Get-Date)
+    if ($sleep.Unknown) {
+        $Entry.sleepUnknown = $sleep.Unknown
+        Write-Host "dev: NOT KNOWN whether the PC slept: $($sleep.Unknown)"
+    }
+    if (-not $sleep.At) { return $false }
+    $Entry.slept = @($sleep.At | ForEach-Object { $_.ToString('s') })
+    Write-Host "dev: UNFINISHED: the PC slept at $($Entry.slept -join ', '); this run says nothing, also when it was green"
+    $true
+}
 
 # Whether the job ended before $End. Measures the memory meanwhile, and shows what the job writes with -Show.
 function Wait-Work($Job, [datetime]$End, [switch]$Show) {
@@ -211,6 +239,7 @@ function Complete-Run([string]$Command, [object[]]$Runs, [double]$Seconds, [swit
         $entry.exit = $exit; $entry.failed = @(); $entry.planned = $failed
         Write-Host ($failed ? "dev: failed as planned: $failed" : 'dev: planned to fail, and no test did')
     }
+    if (Test-Slept $entry) { $exit = $entry.exit = 4 }
     Add-Ledger $entry
     $passed = 0; $lost = 0
     if ($entry.keysRepeated) { Write-Host "dev: $($entry.keysRepeated) keys of console tests were sent again; look for 'key repeated' in the log" }
@@ -252,7 +281,9 @@ function Complete-Unfinished([string]$Command, [object[]]$Ended, [object[]]$Stop
     foreach ($t in $long) { Write-Host "dev: running long: $t" }
     foreach ($t in $failed) { Write-Host "dev: failed: $t" }
     $took = [Math]::Round($clock.Elapsed.TotalSeconds); $logs = (@($Ended) + $Stopped).Log -join ' '
-    Add-Ledger @{ command = $Command; exit = 4; seconds = $took; failed = $failed; unfinished = $names; long = $long; log = $logs }
+    $entry = @{ command = $Command; exit = 4; seconds = $took; failed = $failed; unfinished = $names; long = $long; log = $logs }
+    $null = Test-Slept $entry
+    Add-Ledger $entry
     Write-Host "dev: exit 4 in $took s; log $logs"
     exit 4
 }
@@ -429,7 +460,9 @@ function Invoke-Stress {
     $took = [Math]::Round($clock.Elapsed.TotalSeconds)
     $names = @($failed | Sort-Object -Unique)
     $keys = Get-KeysRepeated $results.Text
-    Add-Ledger @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; keysRepeated = $keys; log = $log }
+    $entry = @{ command = $command; exit = $exit; seconds = $took; failed = $names; unfinished = $unfinished; keysRepeated = $keys; log = $log }
+    if (Test-Slept $entry) { $exit = $entry.exit = 4 }
+    Add-Ledger $entry
     Write-Host "dev: $keys keys of console tests were sent again"
     if ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
     Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; $(Get-MemoryText); log $log"
@@ -499,6 +532,7 @@ Assert-Clone
 $null = New-Item -ItemType Directory -Force (Join-Path $dir 'logs')
 $tree = Get-Tree
 $toolchain = "$(rustc -vV)"
+$began = Get-Date
 switch ($sub) {
     'gate' { Invoke-Gate }
     'cargo' { Invoke-Single }
