@@ -1,0 +1,16 @@
+schema = 1
+id = "drift-check"
+kind = "pipeline"
+title = "drift check of the staging settings"
+
+[[stages]]
+id = "check"
+
+  [[stages.steps]]
+  id = "compare"
+  type = "run"
+  executor = "host"
+  script = '''
+ordo_gate drift "$(preview-settings diff | wc -l | tr -d ' ')"
+'''
+  gates = [{ name = "drift", int = { eq = 0 } }]
