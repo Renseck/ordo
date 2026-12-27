@@ -440,17 +440,15 @@ fn namespace_sees_global_only_filters(ns: &Git, repo: &Repo) {
     let _ = repo;
 }
 
-/// Linux (CI): an executor namespace with an empty prefix; HOME comes from `printenv HOME`
-/// run as the namespace user would.
+/// An executor namespace for `repo` with an empty prefix; HOME comes from `printenv HOME`, run as
+/// the namespace user would.
 #[cfg(unix)]
-#[test]
-fn a_namespace_check_finds_the_user_s_global_only_filter() {
-    let (repo, home) = global_filter_repo("nsglobal");
+fn namespace(repo: &Repo, home: &Path) -> Option<Git> {
     let lookup = |k: &str| std::env::var(k).ok();
     let mut env = child_env(None, &lookup);
     env.retain(|(k, _)| k != "HOME" && k != "XDG_CONFIG_HOME");
     env.push(("HOME".into(), home.to_string_lossy().into_owned()));
-    let ns = Git {
+    Some(Git {
         place: crate::git::Place::Namespace {
             prefix: Vec::new(),
             git: "git".into(),
@@ -459,22 +457,16 @@ fn a_namespace_check_finds_the_user_s_global_only_filter() {
         },
         workdir: repo.work().to_string_lossy().into_owned(),
         global: Global::Excluded,
-    };
-    namespace_sees_global_only_filters(&ns, &repo);
-    let _ = std::fs::remove_dir_all(&home);
+    })
 }
 
-/// Windows: the same through a stub namespace, Git for Windows' `sh` as the `argv_prefix`
+/// Windows: a stub namespace, Git for Windows' `sh` as the `argv_prefix`
 /// (`sh -c 'PATH=/usr/bin:/bin:$PATH; exec "$@"' ns ...`, a PATH as a real namespace has), and
 /// as the namespace git the `git` in the native git's `--exec-path` (no fixed install layout);
 /// `env -i`, `printenv`, `mktemp`, `cp` and `rm` are MSYS2's.
 #[cfg(windows)]
-#[test]
-fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
-    let Some(sh) = crate::shells::for_test(crate::shells::Shell::Sh) else {
-        return;
-    };
-    let (repo, home) = global_filter_repo("stubns");
+fn namespace(repo: &Repo, home: &Path) -> Option<Git> {
+    let sh = crate::shells::for_test(crate::shells::Shell::Sh)?;
     let exec_path = String::from_utf8_lossy(&repo.git(&["--exec-path"]))
         .trim()
         .replace('\\', "/");
@@ -482,7 +474,7 @@ fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
     let mut env = child_env(None, &lookup);
     env.retain(|(k, _)| !k.eq_ignore_ascii_case("HOME") && !k.eq_ignore_ascii_case("USERPROFILE"));
     env.push(("HOME".into(), home.to_string_lossy().into_owned()));
-    let ns = Git {
+    Some(Git {
         place: crate::git::Place::Namespace {
             prefix: vec![
                 sh.to_string_lossy().into_owned(),
@@ -496,8 +488,26 @@ fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
         },
         workdir: repo.work().to_string_lossy().replace('\\', "/"),
         global: Global::Excluded,
-    };
-    namespace_sees_global_only_filters(&ns, &repo);
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_namespace_check_finds_the_user_s_global_only_filter() {
+    let (repo, home) = global_filter_repo("nsglobal");
+    if let Some(ns) = namespace(&repo, &home) {
+        namespace_sees_global_only_filters(&ns, &repo);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_stub_namespace_check_finds_the_user_s_global_only_filter() {
+    let (repo, home) = global_filter_repo("stubns");
+    if let Some(ns) = namespace(&repo, &home) {
+        namespace_sees_global_only_filters(&ns, &repo);
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -561,4 +571,48 @@ fn gitlinks_are_listed_not_pinned_d61() {
     assert_eq!(c.error, None);
     assert_eq!(c.gitlinks, [format!("sub {head}")]);
     assert_eq!(c.outcome, PolicyOutcome::Pass);
+}
+
+/// A repository with an edit of the same size in the second of its index. git compares a file by
+/// its content when the index is not newer than the file. The private copy of the index must not
+/// end that (D171).
+fn same_second(tag: &str) -> Repo {
+    let repo = Repo::new(tag);
+    let second = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let at_second = |path: PathBuf| {
+        let file = std::fs::File::options().write(true).open(path);
+        file.and_then(|f| f.set_modified(second))
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    repo.write("a.txt", b"30\n");
+    at_second(repo.work().join("a.txt"));
+    repo.commit_all();
+    repo.write("a.txt", b"14\n");
+    at_second(repo.work().join("a.txt"));
+    at_second(repo.work().join(".git").join("index"));
+    repo
+}
+
+fn sees_the_edit(git: &Git, copy: &CopyPlace) {
+    let c = check(git, &policy(DirtyMode::Refuse, &[], &[]), copy);
+    assert_eq!(c.error, None);
+    assert_eq!(c.dirty, ["a.txt"]);
+    assert_eq!(c.outcome, PolicyOutcome::Refuse);
+}
+
+#[test]
+fn an_edit_in_the_second_of_the_index_with_the_same_size_is_dirty() {
+    let repo = same_second("racy");
+    sees_the_edit(&repo.git, &repo.tmp());
+}
+
+/// The same through an executor namespace, whose copy is made by `cp`.
+#[test]
+fn an_edit_in_the_second_of_the_index_is_dirty_through_a_namespace_too() {
+    let repo = same_second("nsracy");
+    let home = repo.root.join("home");
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+    if let Some(ns) = namespace(&repo, &home) {
+        sees_the_edit(&ns, &CopyPlace::Namespace);
+    }
 }
