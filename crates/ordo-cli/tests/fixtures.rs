@@ -302,15 +302,19 @@ fn the_probe_matrix_is_on_the_status_page_with_ages_and_stale_markers() {
     pty.shows(&["ended, exit 1"]);
     close(&mut pty);
     go(&mut pty, "5 Status");
-    let screen = pty.shows_that("the clock stale", |t| {
-        row(t, "✓ succeeded", "clock").is_some_and(|r| r.contains("STALE"))
-    });
-    for (state, name) in [
+    let results = [
         ("✓ succeeded", "disk alpha"),
         ("✗ failed", "disk beta"),
         ("✓ succeeded", "unit cron"),
         ("✓ succeeded", "unit web"),
-    ] {
+    ];
+    // The page is read less often when reading takes long, so it can be older than the end of the
+    // refresh; the clock is stale before the last run starts.
+    let screen = pty.shows_that("every result, and the clock stale", |t| {
+        row(t, "✓ succeeded", "clock").is_some_and(|r| r.contains("STALE"))
+            && results.iter().all(|(s, name)| row(t, s, name).is_some())
+    });
+    for (state, name) in results {
         let row = row(&screen, state, name);
         let row = row.unwrap_or_else(|| panic!("no {name} that {state}:\n{screen}"));
         assert!(row.contains("fresh"), "{row}");
