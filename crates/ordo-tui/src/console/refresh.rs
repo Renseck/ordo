@@ -367,6 +367,37 @@ fn an_open_recovery_offer_refuses_a_refresh_from_the_choice_d157() {
     assert!(o.s.flows().iter().all(|f| f.kind != FlowKind::Refresh));
 }
 
+/// The one run that is not in `known`, which has it from then on.
+fn newest(o: &Operated, known: &mut Vec<String>) -> String {
+    let runs = o.f.store().runs().unwrap_or_else(|e| panic!("{e}"));
+    let new: Vec<_> = runs.into_iter().filter(|r| !known.contains(r)).collect();
+    let [run] = &new[..] else {
+        panic!("{new:?}");
+    };
+    known.push(run.clone());
+    run.clone()
+}
+
+/// Goes to `run` in 3 Runs, with the keys on the list.
+fn select(o: &mut Operated, run: &str) {
+    o.typed(&format!(":status {run}"));
+    o.key(KeyCode::Enter);
+    o.until(&format!("id            {run}"));
+    o.key(KeyCode::BackTab);
+}
+
+#[test]
+fn the_messages_of_a_run_of_an_earlier_client_are_not_kept() {
+    let mut run = String::new();
+    let Some(mut o) = Operated::with("not-here", |f| run = f.crashed()) else {
+        return;
+    };
+    select(&mut o, &run);
+    o.typed("m");
+    let why = format!("{run} did not run in this console; the messages of a run are not kept");
+    o.until(&why);
+}
+
 #[test]
 fn a_command_of_a_probe_asks_its_own_yes_and_no_leaves_the_probe_out() {
     let Some(mut o) = Operated::with("refresh-command", |f| {
@@ -381,6 +412,7 @@ fn a_command_of_a_probe_asks_its_own_yes_and_no_leaves_the_probe_out() {
         return;
     };
     let ask = "run choices command for target? [y/N] >";
+    let mut known = Vec::new();
     // Enter, and anything that is not y: the refresh goes on without that probe.
     for no in ["", "a"] {
         o.typed("5");
@@ -398,6 +430,15 @@ fn a_command_of_a_probe_asks_its_own_yes_and_no_leaves_the_probe_out() {
         o.key(KeyCode::Enter);
         o.until("ended, exit 5");
         o.key(KeyCode::Esc);
+        // The run of the command ran here, and its messages are those of the refresh (O19).
+        let run = newest(&o, &mut known);
+        select(&mut o, &run);
+        o.typed("m");
+        o.until("declined; no probe's result changes");
+        o.key(KeyCode::Esc);
+        o.typed("c");
+        let seen = o.see();
+        assert!(seen.contains("there is nothing to cancel"), "{seen}");
     }
     o.typed("5");
     o.see();
@@ -407,6 +448,19 @@ fn a_command_of_a_probe_asks_its_own_yes_and_no_leaves_the_probe_out() {
     o.until(ask);
     o.typed("y");
     o.key(KeyCode::Enter);
+    o.until("approve 2 runs: type");
+    // Before the answer its run waits for no turn, and has not ended.
+    let run = newest(&o, &mut known);
+    o.key(KeyCode::Tab);
+    select(&mut o, &run);
+    o.typed("c");
+    let seen = o.see();
+    let why = format!("{run} is of a refresh that is not answered yet; m shows it");
+    assert!(seen.contains(&why), "{seen}");
+    assert!(!seen.contains("waits for its turn"), "{seen}");
+    o.typed("m");
+    o.until("a Tab answer its question");
+    o.key(KeyCode::Tab);
     o.until("approve 2 runs: type");
     o.approve();
     o.until("ended, exit 0");

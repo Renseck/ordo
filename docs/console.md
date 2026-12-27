@@ -140,6 +140,7 @@ Every place below is built since P2-T43 (D126).
 | run, step and gate reasons, warning codes | 3 Runs and record view, verbatim with their codes wherever the outcome is shown (`docs/cli.md` lists the codes) |
 | run reasons of a refresh `lock-busy`, `lock-order`, `blackout`, `refresh-cancelled` (D151, D152) | 3 Runs; 5 Status · detail and refresh: the word, and the holder, the runs or the end of the window |
 | a run of a refresh that has not had its turn | 3 Runs, `○ waiting`, `waits for its turn`; 5 Status · refresh, `○ waiting`, and the header does not count it as running (D161) |
+| the run of a values command whose probe was left out or not prepared, or whose refresh was declined | 3 Runs, `m` shows the messages of that refresh |
 | blocked: lock (holder named, O13), blackout (until), `lock-order` (runs named, D103) | 1 Needs you (listed), 3 Runs, 6 Project · locks |
 | a tty step that waits for the terminal (D104) | 1 Needs you · f; 3 Runs · f |
 | records that were not released | 1 Needs you · r (those of probes are one line with their number; Enter lists them) |
