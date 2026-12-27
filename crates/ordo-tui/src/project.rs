@@ -176,8 +176,9 @@ fn summary(e: &ExecutorFacts) -> String {
         TreeKind::None => "no tree",
     };
     let (dialect, os) = (e.dialect, e.os);
+    let routed = if e.routed { ", routed" } else { "" };
     format!(
-        "{dialect:?} on {os:?}, {:?}, {:?} hand-off, {tree}",
+        "{dialect:?} on {os:?}, {:?}, {:?} hand-off, {tree}{routed}",
         e.target, e.handoff
     )
 }
@@ -195,6 +196,7 @@ fn executor(
     let mut out = Lines::default();
     out.add("executor", &format!("{}: {}", e.name, summary(e)));
     out.add("tty steps", yes(e.tty));
+    out.add("routed", yes(e.routed));
     out.add("locks", &or_none(&e.locks));
     let resolves = e
         .program_resolves

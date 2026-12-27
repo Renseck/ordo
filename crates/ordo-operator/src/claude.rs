@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use ordo_model::ProjectConfig;
 use ordo_model::claude::{
-    ClaudeFacts, Commands, ExpectedRule, ExpectedRules, FileState, NoRule, RuleList, RuleState,
-    SettingsFile, SettingsScope,
+    ClaudeFacts, Commands, ExpectedRule, ExpectedRules, FileState, NoRule, PluginFacts,
+    PluginState, RuleList, RuleState, SettingsFile, SettingsScope,
 };
 use serde_json::Value;
 
@@ -25,8 +25,13 @@ pub fn config_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(PathBuf::from(var(home)?).join(".claude"))
 }
 
+/// Why nothing below Claude Code's folder is known.
+const NO_DIR: &str = "neither CLAUDE_CONFIG_DIR nor the home directory is set";
+
 /// What the rules are made from and compared with.
 pub struct Asked<'a> {
+    /// This ordo's version.
+    pub version: &'a str,
     /// The commands of the command line.
     pub commands: &'a Commands,
     /// Claude Code's folder.
@@ -64,6 +69,8 @@ pub fn facts(asked: &Asked) -> ClaudeFacts {
     ClaudeFacts {
         settings: files.into_iter().map(|f| f.told).collect(),
         rules,
+        plugin: plugin(asked.config_dir, asked.version),
+        sandbox: sandbox().to_owned(),
         not_seen: "managed settings, --settings, and a rule that says the same in other words"
             .to_owned(),
     }
@@ -221,9 +228,8 @@ fn read(scope: SettingsScope, path: Option<&Path>) -> Settings {
         allow: Vec::new(),
     };
     let Some(path) = path else {
-        let why = "neither CLAUDE_CONFIG_DIR nor the home directory is set";
         out.told.state = FileState::NotKnown;
-        out.told.why = Some(why.to_owned());
+        out.told.why = Some(NO_DIR.to_owned());
         return out;
     };
     match json_file(path).and_then(|json| json.map(|j| lists(&j)).transpose()) {
@@ -287,6 +293,81 @@ fn compare(rule: &mut ExpectedRule, files: &[Settings]) {
         (true, true) => RuleState::NotKnown,
         (true, false) => RuleState::Missing,
     };
+}
+
+/// The plugin as Claude Code lists it: `<name>@<marketplace>`.
+const PLUGIN: &str = "ordo@ordo";
+
+/// Whether Claude Code's list of plugins has ordo's, and in which versions (V51).
+fn plugin(config_dir: Option<&Path>, version: &str) -> PluginFacts {
+    let path = config_dir.map(|d| d.join("plugins").join("installed_plugins.json"));
+    let mut out = PluginFacts {
+        list: path.as_ref().map(|p| p.display().to_string()),
+        state: PluginState::NotKnown,
+        versions: Vec::new(),
+        same_version: None,
+        why: None,
+    };
+    let Some(path) = path else {
+        out.why = Some(NO_DIR.to_owned());
+        return out;
+    };
+    match json_file(&path).and_then(|json| json.map_or(Ok(Vec::new()), |j| versions(&j))) {
+        Ok(versions) if versions.is_empty() => out.state = PluginState::NotInstalled,
+        Ok(versions) => {
+            out.state = PluginState::Installed;
+            out.same_version = Some(versions.iter().all(|v| v == version));
+            out.versions = versions;
+        }
+        Err(why) => out.why = Some(why),
+    }
+    out
+}
+
+/// The versions of ordo's plugin in the list: one per installation, none when it is not there.
+/// Two forms are known: `{"version": 2, "plugins": {<id>: [{"version": ..}, ..]}}`, and before
+/// it a single object per id, with or without `plugins` around them.
+fn versions(json: &Value) -> Result<Vec<String>, String> {
+    let other =
+        |what: &str| format!("Claude Code's list of plugins has a form that is not known: {what}");
+    let top = json
+        .as_object()
+        .ok_or_else(|| other("its top level is no object"))?;
+    if let Some(v) = top.get("version")
+        && !matches!(v.as_u64(), Some(1 | 2))
+    {
+        return Err(other("its version is neither 1 nor 2"));
+    }
+    let plugins = match top.get("plugins") {
+        Some(p) => p.as_object().ok_or_else(|| other("plugins is no object"))?,
+        None if top.contains_key("version") => return Err(other("it has no plugins")),
+        None => top,
+    };
+    let Some(ours) = plugins.get(PLUGIN) else {
+        // Entries of another form say nothing about ours either.
+        let known = plugins.values().all(|p| p.is_array() || p.is_object());
+        return if known {
+            Ok(Vec::new())
+        } else {
+            Err(other("an entry is no list"))
+        };
+    };
+    let one = std::slice::from_ref(ours);
+    let all = ours.as_array().map_or(one, Vec::as_slice);
+    if all.is_empty() {
+        return Err(other("the entry of ordo is empty"));
+    }
+    let of = |p: &Value| p.get("version").and_then(Value::as_str).map(str::to_owned);
+    let versions: Option<Vec<String>> = all.iter().map(of).collect();
+    versions.ok_or_else(|| other("the entry of ordo has no version"))
+}
+
+fn sandbox() -> &'static str {
+    if cfg!(windows) {
+        "none: Claude Code has no sandbox on native Windows"
+    } else {
+        "not looked at"
+    }
 }
 
 #[cfg(test)]
@@ -380,6 +461,46 @@ mod tests {
             r#"{"permissions":{"deny":[],"allow":{}}}"#,
         ] {
             assert!(lists(&json(other)).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_plugins_of_another_form_is_not_known_and_never_not_installed() {
+        let json = |t: &str| serde_json::from_str::<Value>(t).unwrap_or_else(|e| panic!("{e}"));
+        for (text, all) in [
+            (
+                r#"{"version":2,"plugins":{"ordo@ordo":[{"version":"0.1.0"}]}}"#,
+                vec!["0.1.0"],
+            ),
+            (
+                r#"{"version":2,"plugins":{"ordo@ordo":[{"version":"1.0.0"},{"version":"2.0.0"}]}}"#,
+                vec!["1.0.0", "2.0.0"],
+            ),
+            (
+                r#"{"version":1,"plugins":{"ordo@ordo":{"version":"0.1.0"}}}"#,
+                vec!["0.1.0"],
+            ),
+            (r#"{"ordo@ordo":{"version":"0.1.0"}}"#, vec!["0.1.0"]),
+            (r#"{"version":2,"plugins":{}}"#, vec![]),
+            (r#"{"version":2,"plugins":{"a@b":[]}}"#, vec![]),
+            ("{}", vec![]),
+        ] {
+            let all: Vec<String> = all.into_iter().map(str::to_owned).collect();
+            assert_eq!(versions(&json(text)), Ok(all), "{text}");
+        }
+        for text in [
+            "[]",
+            "null",
+            r#"{"version":3,"plugins":{"ordo@ordo":[{"version":"0.1.0"}]}}"#,
+            r#"{"version":"2","plugins":{}}"#,
+            r#"{"version":2}"#,
+            r#"{"version":2,"plugins":[]}"#,
+            r#"{"version":2,"plugins":{"ordo@ordo":[]}}"#,
+            r#"{"version":2,"plugins":{"ordo@ordo":[{}]}}"#,
+            r#"{"version":2,"plugins":{"ordo@ordo":"0.1.0"}}"#,
+            r#"{"installed":["ordo@ordo"],"count":1}"#,
+        ] {
+            assert!(versions(&json(text)).is_err(), "{text}");
         }
     }
 }
