@@ -111,6 +111,26 @@ fn a_client_that_dies_halfway_leaves_every_run_with_an_end_and_one_offer_d156() 
     // Its script is in the view too.
     pty.expect("=== b (2 of 3)");
     pty.expect("\nb is here");
+    // First that the last one waits: in `status`, and in `runs` with that state.
+    let o = f.run(&["status", "--json"], "");
+    let status: Value = serde_json::from_str(&out(&o)).unwrap_or_else(|e| panic!("{e}"));
+    let active = status["active"].as_array().cloned().unwrap_or_default();
+    let states: Vec<_> = active.iter().map(|a| (&a["title"], &a["state"])).collect();
+    let json = |s: &str| Value::String(s.into());
+    let (b, running, c, waiting) = (
+        json("the b"),
+        json("running"),
+        json("the c"),
+        json("waiting"),
+    );
+    let mut want = vec![(&b, &running), (&c, &waiting)];
+    // Two runs of one second have no order of their own.
+    want.sort_by_key(|(title, _)| states.iter().position(|(t, _)| t == title));
+    assert_eq!(states, want);
+    let o = f.run(&["runs", "--state", "waiting"], "");
+    let rows = out(&o);
+    assert!(rows.contains("waiting") && rows.contains("the c"), "{rows}");
+    assert_eq!(rows.lines().count(), 1, "{rows}");
     pty.kill();
     std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
 

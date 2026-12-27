@@ -1359,8 +1359,11 @@ Blackout in detail (D49):
 
 ### 11.3 States
 
-Run: `queued`, `awaiting_start`, `blocked`, `running`, `waiting_human`; terminal `succeeded`, `failed`, `cancelled`,
-`interrupted`, `rejected`, `withdrawn`.
+Run: `queued`, `awaiting_start`, `waiting`, `blocked`, `running`, `waiting_human`; terminal `succeeded`, `failed`,
+`cancelled`, `interrupted`, `rejected`, `withdrawn`.
+
+`waiting` is a run of a refresh that was approved and of which no step started yet (D161). It is read from the journal
+and is in no record.
 
 Step outcome: `passed`, `failed`, `waived`, `skipped`, `cancelled`, `interrupted`, `unknown_on_target`.
 
@@ -1882,7 +1885,8 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 ### 13.4 wait
 
 - `--until terminal` (default): returns when the run is terminal. `--until released`: returns when the record is
-  released (a terminal run that is never released keeps it waiting). Either way it exits with the run's outcome code
+  released (a terminal run that is never released keeps it waiting). A run of a refresh whose `state` is `waiting` has
+  not started; `wait` keeps waiting (D161). Either way it exits with the run's outcome code
   (0, 1, 3, 4, 5, 10, 11, 13).
 - `--timeout`: duration; exit 6 when it expires. Without it, waits until the condition holds.
 - Polls `events.jsonl` (and the queue entry before a run exists) every 500 ms.
@@ -2281,7 +2285,7 @@ detection):
 | Glyph | ASCII | Word | Meaning |
 |---|---|---|---|
 | `!` | `!` | needs you | `waiting_human`, a taken entry in an approval view, an offer, a tty step waiting for the terminal |
-| `○` | `o` | queued | a queued submission, `awaiting_start` |
+| `○` | `o` | queued | a queued submission, `awaiting_start`, `waiting` (D161) |
 | `►` | `>` | running | a step is running |
 | `▷` | `>>` | foreground | the run whose step owns the terminal |
 | `‖` | `\|\|` | blocked | a lock (holder named), a blackout (until when), `lock-order` (runs named) |

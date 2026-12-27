@@ -114,7 +114,7 @@ impl From<Token> for Mark {
 impl From<RunState> for Mark {
     fn from(state: RunState) -> Mark {
         let token = match state {
-            RunState::Queued | RunState::AwaitingStart => Token::Queued,
+            RunState::Queued | RunState::AwaitingStart | RunState::Waiting => Token::Queued,
             RunState::Blocked => Token::Blocked,
             RunState::Running => Token::Running,
             RunState::WaitingHuman => Token::NeedsYou,

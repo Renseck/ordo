@@ -29,6 +29,11 @@ pub enum RunState {
     Queued,
     /// Approved, waiting for its start.
     AwaitingStart,
+    /// Approved with a refresh, and nothing of it started yet. A reading of the journal only: no
+    /// record has it, so a record with it is refused and the schema does not list it (D161).
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    Waiting,
     /// Waiting for a lock or a blackout window.
     Blocked,
     /// A step is running.
@@ -51,9 +56,10 @@ pub enum RunState {
 
 impl RunState {
     /// Every state, in the order of a run.
-    pub const ALL: [RunState; 11] = [
+    pub const ALL: [RunState; 12] = [
         RunState::Queued,
         RunState::AwaitingStart,
+        RunState::Waiting,
         RunState::Blocked,
         RunState::Running,
         RunState::WaitingHuman,
@@ -83,6 +89,7 @@ impl RunState {
         match self {
             RunState::Queued => "queued",
             RunState::AwaitingStart => "awaiting_start",
+            RunState::Waiting => "waiting",
             RunState::Blocked => "blocked",
             RunState::Running => "running",
             RunState::WaitingHuman => "waiting_human",

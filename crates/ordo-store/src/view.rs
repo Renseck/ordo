@@ -207,6 +207,7 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
     let state = match (last_block, last_acquired) {
         _ if next.is_some() => RunState::WaitingHuman,
         (Some(b), a) if a.is_none_or(|a| a < b) => RunState::Blocked,
+        _ if waits_for_its_turn(&events) => RunState::Waiting,
         _ if events.iter().any(|e| e.ev == "approved") => RunState::Running,
         _ => RunState::AwaitingStart,
     };
@@ -232,6 +233,17 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         blocked,
         not_waited: None,
     })
+}
+
+/// Whether a journal is that of a run of a refresh that was approved and started nothing since
+/// (D161). A choices command ran before the approval, so it is no start of the run.
+fn waits_for_its_turn(events: &[Event]) -> bool {
+    let Some(at) = events.iter().position(|e| e.ev == "approved") else {
+        return false;
+    };
+    let of_refresh = events[at].fields.get("refresh");
+    let started = |e: &Event| ["step-started", FINALLY_STEP].contains(&e.ev.as_str());
+    of_refresh.is_some_and(|r| !r.is_null()) && !events[at..].iter().any(started)
 }
 
 /// The finally step a journal says the run is at.
@@ -733,6 +745,90 @@ mod tests {
         for name in ["refresh", "probe", "choices_run"] {
             assert!(!again.contains(name), "{name}: {again}");
         }
+    }
+
+    #[test]
+    fn a_run_of_a_refresh_waits_until_something_of_it_starts_d161() {
+        let dir = std::env::temp_dir().join(format!("ordo-waits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        let created = ("created", json!({ "title": "t" }));
+        let own = ("approved", json!({ "sha256": "a0" }));
+        let refresh = json!({ "id": "f-1", "sha256": "f0" });
+        let with_others = ("approved", json!({ "sha256": "a0", "refresh": refresh }));
+        let bare = |ev| (ev, json!({}));
+        let blocked = (
+            "blocked",
+            json!({ "reason": "lock", "lock": "l", "holder": "r-0" }),
+        );
+        let ended = ("ended", json!({ "state": "cancelled" }));
+        let cases = [
+            (vec![], RunState::AwaitingStart),
+            (vec![with_others.clone()], RunState::Waiting),
+            // What its command did came before the approval.
+            (
+                vec![
+                    bare("tree-checked"),
+                    bare("choices-ran"),
+                    with_others.clone(),
+                ],
+                RunState::Waiting,
+            ),
+            // Its turn came, and nothing started yet.
+            (
+                vec![
+                    with_others.clone(),
+                    bare("lock-acquired"),
+                    bare("tree-checked"),
+                ],
+                RunState::Waiting,
+            ),
+            (
+                vec![with_others.clone(), bare("step-started")],
+                RunState::Running,
+            ),
+            // A clean-up, though no step of it is known to have started.
+            (
+                vec![with_others.clone(), bare(FINALLY_STEP)],
+                RunState::Running,
+            ),
+            (
+                vec![with_others.clone(), bare(FINALLY_STEP), blocked],
+                RunState::Blocked,
+            ),
+            (vec![with_others, ended], RunState::Cancelled),
+            // An ordinary run between its approval and its first step.
+            (vec![own.clone()], RunState::Running),
+            (
+                vec![own, bare("lock-acquired"), bare("tree-checked")],
+                RunState::Running,
+            ),
+        ];
+        for (n, (more, want)) in cases.into_iter().enumerate() {
+            let run = format!("r-{n}");
+            let _ = store.create_run(&run);
+            for (ev, fields) in std::iter::once(created.clone()).chain(more) {
+                let event = Event {
+                    t: String::new(),
+                    mono_ms: 0,
+                    ev: ev.into(),
+                    fields: fields.as_object().cloned().unwrap_or_default(),
+                };
+                store
+                    .append_event(&run, &event)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            let seen = seen(&store, &run).unwrap_or_else(|f| panic!("{}", f.message));
+            assert_eq!(seen.state, want, "case {n}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_record_can_say_that_its_run_waits_d161() {
+        let text = BEFORE_P3.replace("\"succeeded\"", "\"waiting\"");
+        assert_ne!(text, BEFORE_P3);
+        assert!(serde_json::from_str::<RunRecord>(&text).is_err());
     }
 
     #[test]

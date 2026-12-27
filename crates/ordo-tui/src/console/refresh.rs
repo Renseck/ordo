@@ -301,8 +301,18 @@ fn a_cancels_the_whole_refresh_and_its_other_runs_never_start_d152() {
     // In 3 Runs the other one waits; the messages of the refresh are one key away.
     o.key(KeyCode::Esc);
     o.typed("3");
-    let seen = o.until("waits for its turn");
+    // The header counts the one that runs.
+    let seen = o.until_all(&["waits for its turn", "○ waiting", "► 1 running"]);
     assert!(seen.contains(&runs[1]), "{seen}");
+    o.typed("s");
+    o.typed("waiting");
+    o.key(KeyCode::Enter);
+    let seen = o.until("Runs: 1 of 1 · state waiting");
+    assert!(seen.contains(&runs[1]), "{seen}");
+    o.typed("s");
+    o.typed("all");
+    o.key(KeyCode::Enter);
+    o.until("Runs: 2 of 2 · state all");
     o.typed("m");
     o.until("m messages or output");
     o.typed("c");
