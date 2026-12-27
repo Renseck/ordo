@@ -579,6 +579,9 @@ Rejected:
 
 ## 7. Claude Code integration
 
+Amended for P4 (2026-12-27): sections 13.5, 14.3, 14.4 and 15 of the design spec replace what this section says of the
+deny rules, the list of interactive commands, the SessionStart lines, the evals and the installation (D163-D168).
+
 Decisions:
 
 - ordo ships its own plugin, built with integration-kit 1.5.0, runtime B:

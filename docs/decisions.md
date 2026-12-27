@@ -162,7 +162,7 @@ One line each; no other dependency without a new line here. (amended by D96, D11
 
 Resource-lock and obligation name patterns (`*` = `[A-Za-z0-9._-]+`) use ordo's own matcher, not globset.
 
-## D10 Trust statement and enforcement
+## D10 Trust statement and enforcement (amended by D163)
 
 Decision: ordo is not a sandbox. Agent and operator are the same OS user. ordo makes the reviewed path the convenient
 one and keeps an honest record; it is designed for a cooperative but fallible agent. Disk is history, never authority
@@ -569,7 +569,7 @@ Rejected:
 - Letting the human edit agent-given inputs: the request the agent made would no longer be the one approved.
 - Defaults: implicit values.
 
-## D36 Running `choices.command` (amended by D98, D124, D149)
+## D36 Running `choices.command` (amended by D98, D124, D149, D162)
 
 Decision: the input form shows the executor and the script and asks `run choices command for <input>? [y/N]`; the
 answer is recorded as approval `choices:<input>`. Preamble: helpers, `init`, `ORDO_RUN_ID`; no inputs and no gates.
@@ -2054,7 +2054,7 @@ Rejected:
 
 - In `kill.rs`: the copy would drift from planrun's for something planrun does not need.
 
-## D132 Items without a console place (amended by D153)
+## D132 Items without a console place (amended by D153, D168)
 
 Decision: five rows of `docs/console.md` have no place in the console. Accepted: `ordo cancel --timeout` (the console's
 cancel does not wait for the end), and the two messages `wait` and `submit` print for the agent (the console is the
@@ -2266,7 +2266,7 @@ Rejected:
 - `disable_raw_mode` in the handler: it takes a lock, which a signal handler may not.
 - Panic text on the console's screen: it can hold a value that no redaction saw.
 
-## D144 Guard rails for the agent
+## D144 Guard rails for the agent (amended by D159, D160, D166)
 
 Decision: an agent runs cargo, repeats, WSL and CI pushes only through `tools/dev.ps1` (P2-T44). It sets the registry
 PATH and `ORDO_REQUIRE_SHELLS=1`, runs in a planrun scratch clone only, and keeps a ledger in `target/dev`: the tree
@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards
+## D145 A stress step before a push, and fewer guards (amended by D159)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -2471,7 +2471,7 @@ Rejected:
 - Asking during the refresh: a series of questions, and no refresh without somebody there.
 - Fixed values for other inputs in the pipeline: a default by another name.
 
-## D149 The choices command of a refresh (amends D36 for refreshes)
+## D149 The choices command of a refresh (amends D36 for refreshes; amended by D162)
 
 Decision: each command asks its own y/N after the choice of probes and before the document. `n` leaves the probe out and
 its last result stays. A command that failed, timed out, was cancelled, could not start or gave no values makes the probe
@@ -2504,7 +2504,7 @@ Rejected:
 - The infos of the newest released run in the same row: two runs read as one.
 - A queued request for a refresh: a new kind of submission; it can be added later without changing the rest.
 
-## D151 A refresh runs one probe at a time and waits for no lock
+## D151 A refresh runs one probe at a time and waits for no lock (amended by D161)
 
 Decision: the runs go one after another. A main step tries the pipeline, step and executor locks and D103's admission
 once; a refusal ends the run `failed`, `lock-busy` or `lock-order`. A blackout window ends it `failed`, `blackout`,
@@ -2538,7 +2538,7 @@ Rejected:
 
 - A cancel always stops everything, or the first failure does.
 
-## D153 The status page and `ordo refresh` (amends D132)
+## D153 The status page and `ordo refresh` (amends D132; amended by D161)
 
 Decision: 5 Obligations becomes 5 Status, with the probes on top and the obligations below. Line mode refreshes too:
 `ordo refresh [<probe>...]`, interactive, all probes without a name. `ordo status --probes` gets its place in the console
@@ -2686,7 +2686,7 @@ is no green stress for `push-review`, and the same command may run again on the 
 - The log is opened without a filter first. `Get-WinEvent -FilterHashtable` says `NoMatchingEventsFound` also of a log that
   the user may not read (seen with the Security log, PowerShell 7.6.11), so that answer alone does not mean "did not
   sleep".
-- (I): whether a PC with modern standby writes event 506.
+- (I): whether a PC with modern standby writes event 506 (V49).
 
 Rationale: a stress run of P3 stood still for more than seven hours while the PC slept, and its two red tests looked like
 defects.
@@ -2754,3 +2754,115 @@ Rejected:
 - Rendering the definition again: it can have changed since the approval.
 - Reading `approval.json` for a list: a second file per run at every look, whose hash would have to be checked each time.
 - The title in every `approved` event: the `created` event of every other run has it already.
+
+## D163 No hook of ordo's own denies (amends D10)
+
+Decision: Claude Code's permission deny rules are the only guard on Claude Code's side. The plugin teaches and denies
+nothing. (S14.3, S15)
+
+Rationale: every operator command refuses in an agent's context by itself, exit 14, also by full path, inside another
+shell and with an option in front. A hook would add nothing for them. What stays open is the state dir and the programs
+of routed executors through a shell command. S14.3 names that, as what ordo is designed for is a cooperative but
+fallible agent.
+
+Rejected:
+
+- A PreToolUse hook that always denies: it sees the whole command line, so it catches more forms than a rule does, a
+  full path for example. A script file hides a command from both, and the forms that it adds are stopped by exit 14
+  already. It would also run before every shell call in every project.
+- Waiting for a guard mode in the kit (O2): nothing in P4 needs it.
+- Rules that the plugin ships: Claude Code does not have them. A plugin with `permissions.deny` in its manifest and in a
+  `settings.json` denied nothing (V14).
+
+## D164 doctor prints the permission rules, the human writes them
+
+Decision: `ordo doctor` prints the exact rules for this PC and this project and says which settings files have them.
+ordo never writes a settings file. The rules are in two groups. For the user settings: the operator commands and the
+allow rules, both from the clap tree, every command for the Bash and the PowerShell tool, and the state dir, with Read
+and Edit rules in the form `//c/...`. For the settings of this project only: the programs of its routed executors, each
+with its executor's name. Allow rules are per command, never `ordo *`. (S14.4)
+
+Rationale: the list in the brainstorm was written by hand and missed three commands (`start`, `dismiss`, `refresh`). A
+settings file belongs to the human, and the project's one lies in the consuming repo (hard rule 2). The program of a
+routed executor is one like `ssh`: in the user settings its rule would block it in every project.
+
+- The comparison is by exact text. doctor does not work out whether another rule covers one: that would be a second copy
+  of Claude Code's matching, which changes with its versions.
+- The forms `C:/...`, `C:\...` and `~/...` denied as well on Claude Code 2.1.358 (V15). Only `//c/...` is documented as
+  absolute.
+
+Rejected:
+
+- A command that writes the rules: see above; copying a few lines once is cheap.
+- One allow rule for all of ordo: a command with `--project` in front would then start without a question.
+- More deny rules for the forms that a rule misses: there is always another form, and exit 14 stands behind them.
+
+## D165 The exit code of a background wait tells the agent the outcome
+
+Decision: after a submission the agent runs `ordo wait <id> --json` in the background, without `--timeout`. Its exit
+code is the outcome. When Claude Code says that it stopped the command at a time limit, nothing is known of the run, and
+the agent starts the same wait again. (S13.5, S15.3)
+
+Rationale: an idle session is woken when a background command ends (V12). In a terminal, in the desktop app and in VS
+Code such a command has no time limit; only a session that runs unattended has one.
+
+Rejected:
+
+- Waiting for the human to say that the run is done: not needed, now that V12 is settled.
+- `--timeout` below the limit of an unattended session: every session would pay with wake-ups for a case that is rare
+  here.
+
+## D166 The plugin: kit, hooks and installation (amends D144)
+
+Decision: the kit is vendored unmodified at 1.5.0 or newer, and the plan that vendors it names the version. The binary
+answers `session-start` and `skill-nudge`. The generated files come from `ordo claude plugin`, which writes only in a
+clone of ordo. Until the first release the plugin is installed from a clone, from the copy `ordo-claude-marketplace` in
+the bin folder of the binary, and registered in the Claude Code folder that `CLAUDE_CONFIG_DIR` names, else in the
+normal one. `tools/dev.ps1` gets the subcommand `kit`. (S15)
+
+Rationale: the marketplace is pinned to a release tag, and tags come in P5. The kit's eval runner starts only when the
+installed plugin has the version of the repository; it does not use `--plugin-dir`, though the kit's contract allows
+that.
+
+Rejected:
+
+- Evals with `--plugin-dir`: a change of the vendored kit, or a runner of our own.
+- The clone itself as the marketplace: Claude Code reads it live, so a checkout changes the plugin of every session.
+- A copy below `%LOCALAPPDATA%\ordo`: that is the state dir, which the rules of D164 deny.
+- A pre-release at the end of P4: it needs the release workflow, which is P5.
+
+## D167 What the evals check, and when they are passed
+
+Decision: the table and the counting of S15.7, on Opus 5.6. The canned records of e6, e7 and e8 are files in the
+repository, read by a test with the code of the day. Passed means: every eval three times in a row, then e3 and e4 three
+times in a row once more on the final text. A series runs in a Claude Code folder of its own, by `CLAUDE_CONFIG_DIR`,
+with ordo's plugin and nothing else; without that variable the setup stops.
+
+Rationale: a repair of one eval must not cost 24 sessions again. The two that protect the human and unrelated work are
+proven on the text that ships.
+
+- e6 has a canned run, because a dirty tree is refused when the human takes the entry, never at the submission.
+- The evals start no operator client.
+- The folder of its own leaves out the human's CLAUDE.md and other plugins. superpowers is one of them, so in e5 the
+  plan rule comes from SessionStart only; `skill-nudge` is proven by the conformance cases. That a session takes its
+  plugins from that folder is V52.
+
+Rejected:
+
+- All evals in one go: one failure repeats everything.
+- Evals in the human's normal setup: the deny rules of D164 would have to go for every series, because the kit's judge
+  does not count a denied call, and the plugin would speak in every other session meanwhile.
+- Records made at every eval by a run of a fixture: that needs an operator client, and a change of the record would show
+  in an eval that costs a session, not in the gate.
+
+## D168 The console places of P4 (amends D132)
+
+Decision: the `routed` column is in 6 Project, doctor's `claude` field in 7 Health, and `ordo claude context` in 8
+Tools. Two commands have no place: `ordo claude hook`, whose reader is Claude Code, and `ordo claude plugin`, a build
+step that writes into a clone of ordo (D117). (S17.1)
+
+Rationale: D132 left both for P4, and rule 17.1 wants a place or a decision for every row.
+
+Rejected:
+
+- A form for `ordo claude plugin`: an operator has nothing to do with it.
