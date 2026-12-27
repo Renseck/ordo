@@ -4,7 +4,8 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
   dev.ps1 [-Because "<new hypothesis>"] [-MainClone] <subcommand>
 
   gate [-Minutes 20]        fmt, clippy for Windows and musl, tests, all --locked. When the time is up it kills what it
-                            started, and names the steps and the long tests that were running
+                            started, and names the steps and the long tests that were running. It tells of a task
+                            number that does not follow the one before, and refuses nothing for it (D160)
   cargo [-Minutes 20] ...   one cargo command, with the gate's time limit
   repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [-Minutes 10] [cargo test options, such as -p <crate>]
                             -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails.
@@ -297,10 +298,32 @@ function Get-Minutes([Collections.Generic.List[string]]$Words, [int]$Default) {
     $n
 }
 
+# The task numbers in $New that do not follow the last one of their phase, which may be in $Old. Both oldest first.
+function Get-OrderGap([string[]]$Old, [string[]]$New) {
+    $last = @{}; $at = 0
+    foreach ($subject in @($Old) + $New) {
+        $at++
+        if ($subject -notmatch '^P(\d+)-T(\d+):') { continue }
+        $phase, $n = $Matches[1], [int]$Matches[2]
+        $before = $last[$phase]; $last[$phase] = $n
+        if ($at -le @($Old).Count -or $n -eq [int]$before + 1) { continue }
+        "P$phase-T$n follows $($before ? "P$phase-T$before" : 'no task of its phase')"
+    }
+}
+
+# Told of the commits that origin/main does not have, as this clone knows it.
+function Show-OrderGap {
+    $base = git merge-base HEAD origin/main 2>$null
+    if (-not $base) { Write-Host 'dev: the order of the task numbers is not known: this clone has no origin/main'; return }
+    $gaps = @(Get-OrderGap @(git log --reverse --format=%s $base) @(git log --reverse --format=%s "$base..HEAD"))
+    if ($gaps) { Write-Host "dev: TASK ORDER: $($gaps -join ', '); planrun generate wants numbers that rise in commit order" }
+}
+
 function Invoke-Gate {
     $more = [Collections.Generic.List[string]]$rest
     $minutes = Get-Minutes $more 20
     if ($more.Count) { Stop-Dev 'gate takes only -Minutes <n>' }
+    Show-OrderGap
     $done = Get-Green 'gate'
     if ($done) { Write-Host "dev: gate passed for this tree at $($done.at); log $($done.log)"; exit 0 }
     Assert-Fresh 'gate' @()
