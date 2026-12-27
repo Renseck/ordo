@@ -184,7 +184,13 @@ fn others(own: &Arc<Watch>) -> String {
 }
 
 /// Runs `command` for `limit` at most, then kills it: how it ended and what it wrote.
-pub fn asked(mut command: Command, limit: Duration) -> (String, String) {
+pub fn asked(command: Command, limit: Duration) -> (String, String) {
+    let [end, out, err] = asked_apart(command, limit);
+    (end, out + &err)
+}
+
+/// The same with its stdout and stderr apart.
+pub fn asked_apart(mut command: Command, limit: Duration) -> [String; 3] {
     let start = Instant::now();
     let streams = command
         .stdin(Stdio::null())
@@ -193,19 +199,20 @@ pub fn asked(mut command: Command, limit: Duration) -> (String, String) {
         .spawn();
     let mut child = match streams {
         Ok(child) => child,
-        Err(e) => return (format!("did not start: {e}"), String::new()),
+        Err(e) => return [format!("did not start: {e}"), String::new(), String::new()],
     };
-    let (tx, rx) = channel::<String>();
+    let (tx, rx) = channel::<(usize, String)>();
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
         child.stdout.take().map(|p| Box::new(p) as _),
         child.stderr.take().map(|p| Box::new(p) as _),
     ];
-    for pipe in pipes.into_iter().flatten() {
+    for (n, pipe) in pipes.into_iter().enumerate() {
+        let Some(pipe) = pipe else { continue };
         let tx = tx.clone();
         std::thread::spawn(move || {
             let mut text = Vec::new();
             let _ = { pipe }.read_to_end(&mut text);
-            let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+            let _ = tx.send((n, String::from_utf8_lossy(&text).into_owned()));
         });
     }
     drop(tx);
@@ -223,10 +230,16 @@ pub fn asked(mut command: Command, limit: Duration) -> (String, String) {
     };
     let took = start.elapsed().as_secs_f64();
     // A child of it can hold its streams, so what is there after a second is all that is told.
-    let text: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(1)).ok())
-        .take(2)
-        .collect();
-    (format!("{end} after {took:.1} s"), text.concat())
+    let mut all = [
+        format!("{end} after {took:.1} s"),
+        String::new(),
+        String::new(),
+    ];
+    let texts = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(1)).ok());
+    for (n, text) in texts.take(2) {
+        all[n + 1] = text;
+    }
+    all
 }
 
 /// `threads.ps1` for process `pid`.
@@ -234,13 +247,24 @@ pub fn threads(pid: u32, more: &[&str]) -> (String, String) {
     if !cfg!(windows) {
         return ("not looked at on this system".to_owned(), String::new());
     }
+    asked(threads_command(pid, more), ONE)
+}
+
+/// The id of the console host of process `pid`; the error tells how far the script came.
+pub fn host_of(pid: u32) -> Result<u32, String> {
+    let [end, out, err] = asked_apart(threads_command(pid, &["-HostOnly"]), ONE);
+    let id = out.trim().parse();
+    id.map_err(|e| format!("{e}: {end}: {out}{err}"))
+}
+
+fn threads_command(pid: u32, more: &[&str]) -> Command {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/threads.ps1");
     let mut command = Command::new("pwsh");
     command
         .args(["-NoProfile", "-NonInteractive", "-File", script, "-Id"])
         .arg(pid.to_string())
         .args(more);
-    asked(command, ONE)
+    command
 }
 
 /// The bytes since `from`, escaped, with some before them.

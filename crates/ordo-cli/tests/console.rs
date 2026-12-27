@@ -249,12 +249,8 @@ fn a_signal_kills_the_trees_and_gives_the_terminal_back_d143() {
 #[cfg(windows)]
 #[test]
 fn a_failed_wait_finds_the_console_host_of_its_own_console() {
-    use common::stall::{asked, reader_of, threads};
-    let host = |pty: &Pty| {
-        let (end, text) = threads(pty.pid(), &["-HostOnly"]);
-        let id = text.trim().parse::<u32>();
-        id.unwrap_or_else(|e| panic!("{e}: {end}: {text}"))
-    };
+    use common::stall::{asked, host_of, reader_of, threads};
+    let host = |pty: &Pty| host_of(pty.pid()).unwrap_or_else(|e| panic!("{e}"));
     // The name, the parent and whether it lives, from another source than threads.ps1.
     let seen = |id: u32| {
         let mut ask = std::process::Command::new("pwsh");
@@ -290,6 +286,9 @@ fn a_failed_wait_finds_the_console_host_of_its_own_console() {
         format!("its console host: process {second}, "),
         "Wait ".to_owned(),
         "1 s later: ".to_owned(),
+        // How far it came, for a wait in vain.
+        "threads.ps1: begins".to_owned(),
+        "threads.ps1: compiled".to_owned(),
         // The healthy reader waits for bytes.
         format!("({reads}): Wait Executive NtReadFile("),
     ] {

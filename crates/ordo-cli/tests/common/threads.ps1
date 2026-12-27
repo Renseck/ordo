@@ -7,9 +7,13 @@ NtQueryInformationProcess), so nothing is guessed from parents or command lines.
 from this machine's own ntdll.
 A thread that has a name is shown with it.
 -HostOnly prints only the id of the console host.
+
+On stderr it tells how far it came, so that a wait in vain for it tells a slow start of pwsh, without either line, from
+a slow compile, with only the first.
 #>
 param([Parameter(Mandatory)][int]$Id, [int]$Test, [string]$Reader, [switch]$HostOnly)
 $ErrorActionPreference = 'Stop'
+[Console]::Error.WriteLine('threads.ps1: begins')
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -68,6 +72,7 @@ public static class Nt {
     }
 }
 '@
+[Console]::Error.WriteLine('threads.ps1: compiled')
 
 $console = Get-Process -Id $Id
 $hostId = [Nt]::ConsoleHost($console.Handle)
