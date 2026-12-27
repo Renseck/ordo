@@ -57,6 +57,8 @@ pub struct Setup {
     pub dumb: bool,
     /// How the project was found: by its flag, or from the directory ordo was started in.
     pub found: String,
+    /// The lines of `ordo claude context`.
+    pub context: Vec<String>,
     /// The value of `ORDO_STATE_DIR` when it is set.
     pub state_override: Option<String>,
 }
@@ -68,6 +70,7 @@ struct Kept {
     commands: Arc<Commands>,
     no_color: bool,
     dumb: bool,
+    context: Vec<String>,
     state_override: Option<String>,
 }
 
@@ -204,6 +207,7 @@ impl Console {
             root: setup.root,
             no_color: setup.no_color,
             dumb: setup.dumb,
+            context: setup.context,
             state_override: setup.state_override,
         };
         Console {
@@ -257,6 +261,7 @@ impl Console {
             no_color: self.setup.no_color,
             dumb: self.setup.dumb,
             found: "chosen in the console".to_owned(),
+            context: self.setup.context.clone(),
             state_override: self.setup.state_override.clone(),
         };
         let mut next = Console::new(Arc::new(self.next.take()?), setup);
@@ -382,7 +387,8 @@ impl Console {
         let version = self.setup.root.render_version();
         self.health.update(&self.supervisor, &self.seen, &version);
         let validated = self.seen.validated.as_ref();
-        self.tools.update(defined, validated, &self.setup.root);
+        let (root, context) = (&self.setup.root, &self.setup.context);
+        self.tools.update(defined, validated, root, context);
         let reminders = self.seen.reminders.as_ref();
         let probes = self.seen.probes.as_ref();
         self.status

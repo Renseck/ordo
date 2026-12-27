@@ -1,5 +1,5 @@
 //! 8 Tools (spec 17.3): `ordo validate` of a file or of typed text, the schemas, the exit codes,
-//! and the help of every command. Nothing here executes anything.
+//! the help of every command and what a Claude Code session is told. Nothing here executes anything.
 
 use std::sync::Arc;
 
@@ -54,6 +54,7 @@ const VALIDATE: &str = "validate";
 const SCHEMAS: &str = "schemas";
 const EXITS: &str = "exit codes";
 const COMMANDS: &str = "commands";
+const CLAUDE: &str = "claude";
 const RESULT: &str = "validate result";
 /// The project config, as every definitions tree has it.
 const CONFIG: &str = ".ordo/project.toml";
@@ -85,6 +86,7 @@ impl ToolsTab {
         defined: Option<&Arc<Defined>>,
         validated: Option<&Arc<Validated>>,
         root: &Command,
+        context: &[String],
     ) {
         let Some(defined) = defined else {
             self.items.unread();
@@ -108,6 +110,9 @@ impl ToolsTab {
             all.push(item(EXITS, &code, no_state(), meaning, text));
         }
         commands(&mut all, root, "");
+        let detail = "the lines that a Claude Code session starts with";
+        let text = format!("{}\n", context.join("\n"));
+        all.push(item(CLAUDE, "context", no_state(), detail, text));
         self.items.set(all);
     }
 

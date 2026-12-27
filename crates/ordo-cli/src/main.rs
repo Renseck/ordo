@@ -3,6 +3,7 @@
 
 mod agent;
 mod cancel;
+mod claude;
 mod line;
 mod out;
 #[cfg(test)]
@@ -62,6 +63,21 @@ enum Submit {
         /// Print {"schema":1,"id":...}.
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Claude {
+    /// Print the lines that ordo's plugin adds at the start of a Claude Code session.
+    #[command(after_help = "Agent: safe")]
+    Context,
+    /// Write the generated files of ordo's Claude Code plugin. Works only at the top of a clone of
+    /// ordo.
+    #[command(after_help = "Agent: safe")]
+    Plugin {
+        /// Write nothing; name the files that differ (exit 1).
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -188,6 +204,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// ordo's Claude Code plugin: what it says, and its generated files.
+    #[command(subcommand, after_help = "Agent: safe")]
+    Claude(Claude),
     /// Help on a topic: exit-codes, or a command's help with `ordo <command> --help`.
     #[command(after_help = "Agent: safe")]
     Help {
@@ -293,6 +312,8 @@ fn main() -> ExitCode {
             tail,
         } => read::log(project, &id, step, &stream, raw, tail),
         Command::Doctor { json } => read::doctor(project, json),
+        Command::Claude(Claude::Context) => claude::context(),
+        Command::Claude(Claude::Plugin { check }) => claude::plugin(check),
         Command::Help { topic } => help(topic.as_deref()),
         Command::Approve { id } => line::approve(project, id.as_deref()),
         Command::Start { pipeline, inputs } => line::start(project, &pipeline, &inputs),

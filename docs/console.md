@@ -61,6 +61,9 @@ Every place below is built since P2-T43 (D126).
 | `ordo log --tail <n>` | safe | 3 Runs · log pane · t | the last N lines with `-- <M> earlier lines omitted --` |
 | `ordo doctor` | safe | 7 Health · doctor | every field, labelled as doctor's |
 | `ordo doctor --json` | safe | 7 Health · doctor · J | the JSON `doctor --json` prints |
+| `ordo claude context` | safe | 8 Tools · claude | the lines that ordo's plugin adds at the start of a Claude Code session |
+| `ordo claude plugin` | safe | none (D168) | a build step that writes into a clone of ordo |
+| `ordo claude plugin --check` | safe | none (D168) | the same, without writing |
 | `ordo approve` | interactive | 2 Queue · Enter | take an entry; the approval view; the hash on the prompt line |
 | `ordo approve <sub-id>` | interactive | 2 Queue · Enter; approval view | the same for one entry |
 | `ordo start <pipeline>` | interactive | 4 Pipelines · Enter | the input form, choices commands, then the approval view |
@@ -267,6 +270,6 @@ Every gate of line mode, with its console place; the wording and answers are in 
 | `ordo schema --write` | D117: a build step that writes under the current directory |
 | `ordo cancel --timeout <dur>` | D132: the console's cancel does not wait for the end |
 | the messages of `wait` and `submit` for the agent | D132: the console is the operator client they speak of |
-| `ordo claude context` | D168: due in P4, in 8 Tools |
 | `ordo claude hook <hook>` | D168: Claude Code is its reader |
-| `ordo claude plugin [--check]` | D168: a build step that writes into a clone of ordo |
+| `ordo claude plugin` | D168: a build step that writes into a clone of ordo |
+| `ordo claude plugin --check` | D168: a build step that looks at a clone of ordo |
