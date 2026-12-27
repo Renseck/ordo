@@ -11,6 +11,11 @@ const EMBEDDED: &str = include_str!("../../../../claude-plugin/rules.json");
 pub(crate) struct Rules {
     context: Vec<String>,
     plan: Option<String>,
+    planning: Vec<String>,
+    nudge: Vec<String>,
+    /// Lines of the kit's fixture, after the plan rule.
+    #[cfg(feature = "conformance")]
+    after: Vec<String>,
 }
 
 impl Rules {
@@ -24,12 +29,19 @@ impl Rules {
                 _ => of.as_array()?.iter().map(one).collect(),
             }
         };
-        let context = list(&json["contextLines"]);
-        let rules = Rules {
-            context: context.ok_or_else(|| bad("contextLines is no list of lines"))?,
-            plan: json["planRule"].as_str().map(str::to_owned),
+        let lines = |name: &str, of: &Value| {
+            list(of).ok_or_else(|| bad(&format!("{name} is no list of lines")))
         };
-        let mut all = rules.context.iter().chain(&rules.plan);
+        let rules = Rules {
+            context: lines("contextLines", &json["contextLines"])?,
+            plan: json["planRule"].as_str().map(str::to_owned),
+            planning: lines("planningSkills", &json["planningSkills"])?,
+            nudge: lines("skillNudge", &json["skillNudge"]["lines"])?,
+            #[cfg(feature = "conformance")]
+            after: Vec::new(),
+        };
+        let all = rules.context.iter().chain(&rules.plan);
+        let mut all = all.chain(&rules.nudge);
         match all.find(|l| !plain(l)) {
             Some(line) => Err(bad(&format!("not plain ASCII without backticks: {line}"))),
             None => Ok(rules),
@@ -43,11 +55,29 @@ impl Rules {
             l.replace("{version}", version)
                 .replace("{interactive}", &interactive)
         };
-        self.context
-            .iter()
-            .map(fill)
-            .chain(self.plan.clone())
-            .collect()
+        let lines = self.context.iter().map(fill).chain(self.plan.clone());
+        #[cfg(feature = "conformance")]
+        let lines = lines.chain(self.after.iter().map(fill));
+        lines.collect()
+    }
+
+    /// Whether `skill` writes plans.
+    pub(crate) fn plans(&self, skill: &str) -> bool {
+        self.planning.iter().any(|s| s == skill)
+    }
+
+    /// The lines for a skill that writes plans.
+    pub(crate) fn nudge(&self) -> Vec<String> {
+        self.plan.iter().chain(&self.nudge).cloned().collect()
+    }
+
+    /// The rules of this ordo.
+    pub(crate) fn load() -> Result<Rules, String> {
+        #[cfg(feature = "conformance")]
+        if let Some(rules) = fixture() {
+            return rules;
+        }
+        Rules::parse(EMBEDDED)
     }
 }
 
@@ -57,9 +87,20 @@ fn plain(line: &str) -> bool {
         .all(|b| (b' '..=b'~').contains(&b) && b != b'`')
 }
 
-/// The rules of this ordo.
-pub(crate) fn load() -> Result<Rules, String> {
-    Rules::parse(EMBEDDED)
+/// The rules that `ORDO_HOOK_RULES` names, for the kit's conformance cases. Their `contextHints`
+/// and the project's line are texts of the kit's fixture.
+#[cfg(feature = "conformance")]
+fn fixture() -> Option<Result<Rules, String>> {
+    let path = std::env::var_os("ORDO_HOOK_RULES").filter(|v| !v.is_empty())?;
+    let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+    let rules = read.and_then(|text| Rules::parse(&text)).map(|mut rules| {
+        rules.after = vec![
+            "fixcmd (safe): Fixture hint.".to_owned(),
+            "Project line for {version}.".to_owned(),
+        ];
+        rules
+    });
+    Some(rules)
 }
 
 #[cfg(test)]
@@ -87,6 +128,8 @@ mod tests {
             r#"{"contextLines":["use `x`"]}"#,
             r#"{"planRule":"caf\u00e9"}"#,
             r#"{"contextLines":["a\nb"]}"#,
+            r#"{"planningSkills":"a"}"#,
+            r#"{"skillNudge":{"lines":["`"]}}"#,
         ] {
             assert!(Rules::parse(text).is_err(), "{text}");
         }

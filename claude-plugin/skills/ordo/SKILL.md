@@ -115,6 +115,7 @@ Generated from ordo's command line. Edit the commands' help, not this list.
 | `ordo show [OPTIONS] <ID>` | safe | Show a run's record; output and values only after release |
 | `ordo log [OPTIONS] <ID>` | safe | Print a step's stored output (exit 8 before release) |
 | `ordo doctor [OPTIONS]` | safe | What this ordo sees: state dir, mode, project, shells, operator client |
+| `ordo claude hook <HOOK>` | safe | Answer a hook of ordo's plugin; Claude Code runs it, with the event on stdin. It always exits 0 |
 | `ordo claude context` | safe | Print the lines that ordo's plugin adds at the start of a Claude Code session |
 | `ordo claude plugin [OPTIONS]` | safe | Write the generated files of ordo's Claude Code plugin. Works only at the top of a clone of ordo |
 | `ordo help [TOPIC]` | safe | Help on a topic: exit-codes, or a command's help with `ordo <command> --help` |

@@ -68,6 +68,12 @@ enum Submit {
 
 #[derive(Subcommand)]
 enum Claude {
+    /// Answer a hook of ordo's plugin; Claude Code runs it, with the event on stdin. It always exits 0.
+    #[command(after_help = "Agent: safe")]
+    Hook {
+        /// session-start or skill-nudge.
+        hook: String,
+    },
     /// Print the lines that ordo's plugin adds at the start of a Claude Code session.
     #[command(after_help = "Agent: safe")]
     Context,
@@ -269,6 +275,10 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Before clap: its exit code 2 for an argument it does not know would refuse a call.
+    if let Some(hook) = claude::hook::asked(std::env::args_os().skip(1)) {
+        return claude::hook::run(&hook);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -312,6 +322,7 @@ fn main() -> ExitCode {
             tail,
         } => read::log(project, &id, step, &stream, raw, tail),
         Command::Doctor { json } => read::doctor(project, json),
+        Command::Claude(Claude::Hook { hook }) => return claude::hook::run(&hook),
         Command::Claude(Claude::Context) => claude::context(),
         Command::Claude(Claude::Plugin { check }) => claude::plugin(check),
         Command::Help { topic } => help(topic.as_deref()),
