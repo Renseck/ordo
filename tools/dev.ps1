@@ -16,6 +16,9 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
                             It does not catch: races that only Linux has, defects that need a stall, and races that
                             are rarer than its runs. Green says "not seen", not "not there".
   debian <sh command>       in WSL Debian, in a folder of its own under /tmp
+  kit audit|verify|conformance ...
+                            the vendored integration-kit on this clone; it calls cargo itself (D166). No eval: that
+                            starts Claude sessions, and those are the human's
   push-review review/<x>    HEAD as a new branch on origin
                             refused without a green stress of this tree when the test programs changed, that is
                             anything under crates/ or in Cargo.toml and Cargo.lock
@@ -509,6 +512,22 @@ function Invoke-Debian {
     Complete-Run "debian $rest" ([pscustomobject]@{ Exit = $LASTEXITCODE; Log = $log }) $clock.Elapsed.TotalSeconds
 }
 
+function Invoke-Kit {
+    $known = 'audit', 'verify', 'conformance'
+    if (-not $rest -or $rest[0] -notin $known) { Stop-Dev "kit takes $($known -join ', '). An eval starts Claude sessions, and those are the human's" }
+    if ($rest -match '^-(Project|Path)$') { Stop-Dev 'kit works on this clone only' }
+    $kit = Join-Path $root 'claude-kit'
+    $where = $rest[0] -eq 'verify' ? @('-Path', $kit) : @('-Project', $root)
+    # The cargo that the kit starts builds beside the gate's tests, not a third time.
+    $env:CARGO_TARGET_DIR = Join-Path $root 'target\gate-test'
+    $log = New-Log "kit-$($rest[0])"
+    Assert-Fresh "kit $rest" @()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & pwsh -NoProfile -NonInteractive -File (Join-Path $kit 'tools\Invoke-Kit.ps1') @rest @where 2>&1 |
+        ForEach-Object { "$_" } | Tee-Object -FilePath $log | Write-Host
+    Complete-Run "kit $rest" ([pscustomobject]@{ Exit = $LASTEXITCODE; Log = $log }) $clock.Elapsed.TotalSeconds
+}
+
 function Invoke-PushReview {
     $branch = "$rest"
     if ($branch -notmatch '^review/[\w.-]+$') { Stop-Dev "'$branch' is no review/<name> branch" }
@@ -545,7 +564,7 @@ function Show-Report {
 }
 
 if ($sub -eq 'report') { Show-Report; exit 0 }
-if ($sub -notin 'gate', 'cargo', 'repeat', 'stress', 'debian', 'push-review') {
+if ($sub -notin 'gate', 'cargo', 'repeat', 'stress', 'debian', 'kit', 'push-review') {
     $head = Get-Content $PSCommandPath
     $head | Select-Object -Skip 1 -First ([Array]::IndexOf($head, '#>') - 1)
     exit 3
@@ -562,5 +581,6 @@ switch ($sub) {
     'repeat' { Invoke-Repeat }
     'stress' { Invoke-Stress }
     'debian' { Invoke-Debian }
+    'kit' { Invoke-Kit }
     'push-review' { Invoke-PushReview }
 }
