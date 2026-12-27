@@ -62,6 +62,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo doctor` | safe | 7 Health · doctor | every field, labelled as doctor's |
 | `ordo doctor --json` | safe | 7 Health · doctor · J | the JSON `doctor --json` prints |
 | `ordo claude context` | safe | 8 Tools · claude | the lines that ordo's plugin adds at the start of a Claude Code session |
+| `ordo claude hook <hook>` | safe | none (D168) | Claude Code is its reader |
 | `ordo claude plugin` | safe | none (D168) | a build step that writes into a clone of ordo |
 | `ordo claude plugin --check` | safe | none (D168) | the same, without writing |
 | `ordo approve` | interactive | 2 Queue · Enter | take an entry; the approval view; the hash on the prompt line |

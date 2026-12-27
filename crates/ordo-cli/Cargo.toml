@@ -29,5 +29,9 @@ insta.workspace = true
 portable-pty.workspace = true
 regex.workspace = true
 
+[features]
+# A test build: the hooks also read ORDO_HOOK_RULES, ORDO_HOOK_VERSION and ORDO_HOOK_PANIC (spec 15.2).
+conformance = []
+
 [lints]
 workspace = true

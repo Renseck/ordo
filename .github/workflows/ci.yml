@@ -26,5 +26,8 @@ jobs:
       - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets -p ordo-cli --features conformance -- -D warnings
       # --no-fail-fast: a failing test binary must not hide the results of the others.
       - run: cargo test --locked --no-fail-fast
+      # The test build of the hooks: the kit's conformance cases, and what only that build reads.
+      - run: cargo test --locked --no-fail-fast -p ordo-cli --features conformance --bins --test claude_hook
