@@ -460,6 +460,93 @@ fn checked(store: &ProjectStore, run: &str) -> (Vec<String>, Vec<String>) {
     (at(command), at(own))
 }
 
+/// What `runs` lists for the runs of `listed`, sorted.
+fn titles(store: &ProjectStore) -> Vec<String> {
+    let list = crate::facts::runs(store, None, 9);
+    let list = list.unwrap_or_else(|f| panic!("{}", f.message));
+    let all = list.runs.into_iter().map(|r| r.title);
+    let mut all: Vec<_> = all.filter(|t| t.starts_with("the listed")).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn the_run_of_a_command_is_listed_with_the_title_that_was_approved_d162() {
+    let Some((f, s, stop)) = commanded("command-title") else {
+        return;
+    };
+    f.edit_file(
+        "pipelines/listed.toml",
+        "title = \"the listed\"",
+        "title = \"the listed of {{ inputs.host }}\"",
+    );
+    f.commit();
+    let want = ["the listed of a", "the listed of b"];
+    let mut human = Says::yes();
+    let (tell, seen) = std::sync::mpsc::channel();
+    let store = s.store().clone();
+    human.live = Box::new(move |text| {
+        if text.contains("looked at first") {
+            let _ = tell.send(titles(&store));
+            std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
+        }
+    });
+    let (end, shown) = refresh(&s, &[], human);
+    assert_eq!(exit(end), Exit::Ok, "{shown}");
+    // While they wait, and after their end.
+    assert_eq!(seen.try_recv().unwrap_or_default(), want, "{shown}");
+    assert_eq!(titles(s.store()), want);
+    let all = s.store().runs().unwrap_or_default();
+    let record = |r: &String| s.store().read_record(r).ok().flatten();
+    let mut records: Vec<_> = all.iter().filter_map(record).map(|r| r.title).collect();
+    records.sort();
+    assert_eq!(records, ["the first", want[0], want[1]]);
+}
+
+#[test]
+fn the_run_of_a_command_that_was_cut_off_is_recorded_with_its_approved_title_d162() {
+    let Some((f, s, stop)) = commanded("command-cut") else {
+        return;
+    };
+    f.edit_file(
+        "pipelines/listed.toml",
+        "title = \"the listed\"",
+        "title = \"the listed of {{ inputs.host }}\"",
+    );
+    f.commit();
+    std::fs::write(stop, "").unwrap_or_else(|e| panic!("{e}"));
+    let project = s
+        .read_definitions()
+        .unwrap_or_else(|f| panic!("{}", f.message));
+    let chosen = vec!["listed".to_owned()];
+    let mut human = Attended::new(Says::yes(), s.store().clone());
+    let prepared = prepare::prepare(&project, s.store(), &s.checks, &chosen, &mut human);
+    let Ok(prepare::Prepared::Refresh(r)) = prepared else {
+        panic!("not prepared");
+    };
+    // Approved and on disk, and then the client dies.
+    let created = flow::create(&project, s.store(), &r);
+    assert!(created.is_ok());
+    drop(created);
+    let done = crate::runs::recover(s.store(), &project.config);
+    done.unwrap_or_else(|e| panic!("{e}"));
+    let all = records_of(s.store());
+    let interrupted = |t: &str| (t.to_owned(), RunState::Interrupted);
+    let want = ["the listed of a", "the listed of b"].map(interrupted);
+    assert_eq!(all, want);
+    assert_eq!(titles(s.store()), want.map(|(t, _)| t));
+}
+
+/// The title and the state in every record, sorted.
+fn records_of(store: &ProjectStore) -> Vec<(String, RunState)> {
+    let runs = store.runs().unwrap_or_default();
+    let read = |run: &String| store.read_record(run).ok().flatten();
+    let all = runs.iter().filter_map(read).map(|r| (r.title, r.state));
+    let mut all: Vec<_> = all.collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
+
 #[test]
 fn the_run_of_a_command_that_found_its_lock_busy_did_not_start_d154() {
     let Some((_f, s, stop)) = commanded("command-busy") else {

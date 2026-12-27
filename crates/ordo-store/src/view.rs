@@ -148,6 +148,13 @@ fn str_of(e: &Event, k: &str) -> Option<String> {
     e.str_field(k).map(str::to_owned)
 }
 
+/// The title in the document that was approved, where the journal has it beside the approval: for a
+/// run that is older than its inputs, because a choices command ran in it (D162).
+pub fn approved_title(events: &[Event]) -> Option<String> {
+    let approved = events.iter().find(|e| e.ev == "approved")?;
+    str_of(approved, "title")
+}
+
 /// Reads run `run`: its journal and, when written, its record.
 pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
     let events = store
@@ -157,7 +164,11 @@ pub fn seen(store: &ProjectStore, run: &str) -> Result<Seen, Fail> {
         .read_record(run)
         .map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
     let created = events.first();
-    let title = created.and_then(|e| str_of(e, "title")).unwrap_or_default();
+    let title = approved_title(&events)
+        // A run from before D162: once it ended, its record has the title that was approved.
+        .or_else(|| record.as_ref().map(|r| r.title.clone()))
+        .or_else(|| created.and_then(|e| str_of(e, "title")))
+        .unwrap_or_default();
     let submission = created.and_then(|e| str_of(e, "submission"));
     let release_required = created
         .and_then(|e| e.fields.get("release_required"))
@@ -821,6 +832,39 @@ mod tests {
             let seen = seen(&store, &run).unwrap_or_else(|f| panic!("{}", f.message));
             assert_eq!(seen.state, want, "case {n}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_from_before_d162_has_the_title_of_its_record_once_it_ended() {
+        let dir = std::env::temp_dir().join(format!("ordo-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ProjectStore::new(dir.clone());
+        let mut record: RunRecord =
+            serde_json::from_str(BEFORE_P3).unwrap_or_else(|e| panic!("{e}"));
+        let run = record.run.clone();
+        let _ = store.create_run(&run);
+        let log = |ev: &str, fields: Value| {
+            let event = Event {
+                t: String::new(),
+                mono_ms: 0,
+                ev: ev.into(),
+                fields: fields.as_object().cloned().unwrap_or_default(),
+            };
+            store
+                .append_event(&run, &event)
+                .unwrap_or_else(|e| panic!("{e}"));
+        };
+        let title = || seen(&store, &run).map(|s| s.title).unwrap_or_default();
+        log("created", json!({ "title": "unit {{ inputs.name }}" }));
+        log("approved", json!({ "sha256": "a0" }));
+        assert_eq!(title(), "unit {{ inputs.name }}");
+        log("ended", json!({ "state": "succeeded" }));
+        record.title = "unit one".into();
+        store
+            .write_record(&record)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(title(), "unit one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

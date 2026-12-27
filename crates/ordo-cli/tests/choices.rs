@@ -91,6 +91,46 @@ fn a_choices_command_runs_after_its_own_yes_and_its_values_are_recorded_d36() {
 }
 
 #[test]
+fn a_started_run_with_a_command_is_listed_with_the_title_that_was_approved_d162() {
+    let f = Fixture::new("choices-title");
+    setup(&f, 0, false);
+    let stop = f.root.join("stop").to_string_lossy().replace('\\', "/");
+    let path = ".ordo/pipelines/cmd.toml";
+    f.edit(
+        path,
+        "title = \"cmd\"",
+        "title = \"cmd on {{ inputs.target }}\"",
+    );
+    let said = "echo target=[$ORDO_INPUT_TARGET]";
+    let hang = format!("{said}; while [ ! -e '{stop}' ]; do :; done");
+    f.edit(path, said, &hang);
+    f.edit_project(
+        "[policy.definitions]\n",
+        "[policy.definitions]\nref = \"main\"\n",
+    );
+    f.commit_all();
+    let mut pty = f.pty(&["start", "cmd"]);
+    pty.expect("run choices command for target? [y/N]");
+    pty.type_line("y");
+    pty.expect("input target (number");
+    pty.type_line("2");
+    let text = pty.expect("approve: type the first 8 hex digits");
+    assert!(text.contains("cmd: cmd on alpha"), "{text}");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty.expect("target=[alpha]");
+    // While it runs there is no record: the lists have the journal only.
+    let list = f.run(&["runs"], "");
+    let status = f.run(&["status"], "");
+    std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    for o in [&list, &status, &f.run(&["runs"], "")] {
+        assert!(out(o).contains("cmd on alpha"), "{}", out(o));
+        assert!(!out(o).contains("{{"), "{}", out(o));
+    }
+    assert_eq!(record(&f)["title"], "cmd on alpha");
+}
+
+#[test]
 fn declining_the_command_ends_the_run_declined_in_the_run_created_at_take_d36() {
     let f = Fixture::new("choices-no");
     setup(&f, 0, true);
