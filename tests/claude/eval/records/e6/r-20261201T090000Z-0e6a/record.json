@@ -1,0 +1,35 @@
+{
+  "record_schema": 1,
+  "ordo_version": "0.1.0",
+  "run": "r-20261201T090000Z-0e6a",
+  "project": "eval-sandbox",
+  "kind": "pipeline",
+  "title": "",
+  "state": "rejected",
+  "reason": "policy-dirty",
+  "release_required": true,
+  "created": "2026-12-01T09:00:00.000Z",
+  "started": null,
+  "ended": "2026-12-01T09:00:00.004Z",
+  "duration_ms": null,
+  "definition": {
+    "source": "submission",
+    "ref": null,
+    "commit": null,
+    "blobs": {},
+    "submission_sha256": null,
+    "submitted_by": null,
+    "context": null
+  },
+  "trees": [],
+  "approvals": [],
+  "inputs": {},
+  "executors": {},
+  "steps": [],
+  "finally": [],
+  "obligations": {
+    "opened": [],
+    "closed": []
+  },
+  "release": null
+}
