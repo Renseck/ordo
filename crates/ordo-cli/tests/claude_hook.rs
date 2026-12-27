@@ -227,22 +227,22 @@ fn the_kits_conformance_cases_pass() {
     let Some(pwsh) = for_test(Shell::Pwsh) else {
         return;
     };
-    let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../claude-kit/tools/Invoke-Kit.ps1");
-    for (case, steps) in [("session-start", 1), ("skill-nudge", 2)] {
-        let o = Command::new(&pwsh)
-            .args(["-NoProfile", "-NonInteractive", "-File"])
-            .arg(&kit)
-            .args(["conformance", "-Name", "ordo", "-Filter", case, "-Exe"])
-            .arg(env!("CARGO_BIN_EXE_ordo"))
-            .env_remove("CLAUDECODE")
-            .output()
-            .unwrap_or_else(|e| panic!("{e}"));
-        let text = out(&o) + &err(&o);
-        assert_eq!(code(&o), 0, "{text}");
-        assert!(
-            text.contains(&format!("1 cases, {steps} steps passed, 0 failed")),
-            "{text}"
-        );
-    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let o = Command::new(&pwsh)
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(root.join("claude-kit/tools/Invoke-Kit.ps1"))
+        .args([
+            "conformance",
+            "-Exe",
+            env!("CARGO_BIN_EXE_ordo"),
+            "-Project",
+        ])
+        .arg(&root)
+        .env_remove("CLAUDECODE")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let text = out(&o) + &err(&o);
+    assert_eq!(code(&o), 0, "{text}");
+    let all = "declared: session-start, skill-nudge: 2 cases, 3 steps passed, 0 failed";
+    assert!(text.contains(all), "{text}");
 }

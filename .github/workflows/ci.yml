@@ -31,3 +31,6 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       # The test build of the hooks: the kit's conformance cases, and what only that build reads.
       - run: cargo test --locked --no-fail-fast -p ordo-cli --features conformance --bins --test claude_hook
+      # The contract of the integration-kit (C0-C9), with the generator's check.
+      - run: ./claude-kit/tools/Invoke-Kit.ps1 audit -Project . -Run
+        shell: pwsh
