@@ -1,0 +1,13 @@
+{
+  "$schema": "./claude-kit/schema/integration.schema.json",
+  "name": "ordo",
+  "runtime": "B",
+  "kit": "claude-kit",
+  "plugin": "claude-plugin",
+  "version": { "file": "Cargo.toml", "pattern": "(?m)^version = \"([^\"]+)\"" },
+  "generator": {
+    "run": "cargo run -q -p ordo-cli -- claude plugin",
+    "check": "cargo run -q -p ordo-cli -- claude plugin --check"
+  },
+  "agentContract": { "files": ["crates/ordo-cli/src/main.rs"], "pattern": "after_help = \"Agent: (safe|interactive)\"" }
+}

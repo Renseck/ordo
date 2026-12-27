@@ -53,6 +53,7 @@ fn every_command_is_documented_with_its_agent_mode() {
         ("schema", "safe"),
         ("doctor", "safe"),
         ("help", "safe"),
+        ("claude", "safe"),
         ("approve", "interactive"),
         ("start", "interactive"),
         ("release", "interactive"),

@@ -326,3 +326,26 @@ fn the_help_of_schema_names_every_schema() {
         assert!(help.contains(name), "{name}: {help}");
     }
 }
+
+/// The rules that doctor prints name the top-level commands only, so a group has one mode.
+#[test]
+fn every_command_has_an_agent_mode_and_a_group_has_that_of_its_commands() {
+    let root = root();
+    let mut all = Vec::new();
+    all_commands(&root, &[], &mut all);
+    let mode = |path: &[String]| {
+        let of = command(&root, path).and_then(Command::get_after_help);
+        of.map(ToString::to_string).unwrap_or_default()
+    };
+    for path in &all {
+        let own = mode(path);
+        assert!(
+            ["Agent: safe", "Agent: interactive"].contains(&own.as_str()),
+            "{path:?}: {own}"
+        );
+        assert_eq!(own, mode(&path[..1]), "{path:?}");
+    }
+    let known = ordo_tui::commands::commands(&root);
+    let top = root.get_subcommands().count();
+    assert_eq!(known.safe.len() + known.interactive.len(), top);
+}

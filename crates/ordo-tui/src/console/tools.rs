@@ -162,3 +162,18 @@ fn every_schema_exit_code_and_command_is_there_in_full() {
     );
     assert!(seen.contains("--kind"), "{seen}");
 }
+
+#[test]
+fn what_a_claude_code_session_is_told_is_there() {
+    let Some(mut o) = on_tools("tools-claude", |_| {}) else {
+        return;
+    };
+    o.typed(":claude context");
+    o.key(KeyCode::Enter);
+    let seen = o.see();
+    assert!(seen.contains("ordo is installed."), "{seen}");
+    o.key(KeyCode::Esc);
+    o.typed(":claude plugin");
+    o.key(KeyCode::Enter);
+    assert!(o.see().contains("command line only (D168)"), "{}", o.see());
+}

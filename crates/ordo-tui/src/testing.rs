@@ -199,6 +199,11 @@ pub(crate) fn setup(f: &Fixture) -> Setup {
         )
         .subcommand(Command::new("status").arg(Arg::new("id")))
         .subcommand(
+            Command::new("claude")
+                .subcommand(Command::new("context"))
+                .subcommand(Command::new("plugin").arg(flag("check"))),
+        )
+        .subcommand(
             Command::new("show")
                 .arg(Arg::new("id"))
                 .arg(flag("json"))
@@ -210,6 +215,7 @@ pub(crate) fn setup(f: &Fixture) -> Setup {
         no_color: false,
         dumb: false,
         found: "--project".to_owned(),
+        context: vec!["ordo is installed.".to_owned()],
         state_override: None,
     }
 }

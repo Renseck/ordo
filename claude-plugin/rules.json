@@ -1,0 +1,14 @@
+{
+  "$schema": "../claude-kit/schema/rules.schema.json",
+  "version": 1,
+  "contextLines": [
+    "ordo {version} is installed: local pipelines and approved blocks. You submit and read; the human approves and runs.",
+    "Agent modes: safe = you may run it; interactive = never run it, the human does ({interactive}).",
+    "In a project with .ordo/project.toml, a step the human must run is an ordo submission, not a block to paste: ordo submit block - (schema: ordo schema submission).",
+    "After submitting, run ordo wait <id> --json in the background; its exit code is the outcome (ordo help exit-codes).",
+    "Read results with ordo show <id> --json: its gate table is complete. Never quote ordo log --tail output as evidence.",
+    "Before writing a block, look up executors and gate rules in the ordo skill."
+  ],
+  "planRule": "Plans the user executes, in a project with .ordo/: each command the human runs in a terminal is an ordo pipeline run or an ordo submit block with its gates declared, never a block to paste and check by eye. Steps that are not terminal commands (web UI settings, paper or password-manager escrow, physical actions) and actions the project marks never-in-tool (forbid patterns, e.g. editing decrypted secrets) stay as manual instructions, each with its reason.",
+  "planningSkills": ["superpowers:writing-plans"]
+}
