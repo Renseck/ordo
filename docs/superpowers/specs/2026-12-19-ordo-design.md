@@ -17,6 +17,8 @@ Amended for P3 (2026-12-25): D146 and D148-D158, in sections 4.3, 6.6, 6.8, 7.1,
 Amended for P4 (2026-12-27): D161 and D162 in sections 11.3, 12.1, 13.4 and 17.2; D163-D168 in sections 13.1, 13.5,
 14.3, 14.4, 15, 17.1, 19, 20 and 22.
 
+Amended for P5 (2026-12-28): D172-D178, in sections 15.6, 15.7, 18, 19 and 22.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -2100,16 +2102,33 @@ that skill is loaded. No plan gate and no command rules in v1 (C5).
 ### 15.6 Installing
 
 - The binary goes first, then the plugin: an ordo without `claude hook` answers a hook with clap's exit code 2.
-- From a release (P5): the marketplace `Renseck/ordo#v<version>`, pinned to the release's tag.
-- From a clone (P4), `install.ps1 -FromSource` and `install.sh --from-source`: `cargo install --locked` into cargo's own
-  bin folder, or into `<root>/bin` with `-Root <root>` (`--root <root>`). Then the marketplace file and `claude-plugin/`
+- `install.ps1` takes either `-Version <v>` or `-FromSource`; `install.sh` takes `--version <v>` or `--from-source`.
+  Neither or both: it refuses and says what to give. There is no "newest" (D175).
+- From a release (P5), Windows x86_64 and Linux x86_64 only:
+  1. The archive of this system and `SHA256SUMS` are downloaded over HTTPS from the release `v<v>` of `Renseck/ordo`, into
+     a new temporary folder. No option and no variable names another place.
+  2. `SHA256SUMS` must have exactly one line for the archive's name, and its hash must be that of the file. Before that
+     nothing is unpacked.
+  3. The unpacked binary must answer `--version` with the version that was asked for.
+  4. Only then it takes its place, by a rename in the target folder: `%LOCALAPPDATA%\Programs\ordo\bin` or `~/.local/bin`,
+     or `<root>/bin` with `-Root <root>` (`--root <root>`).
+  5. Then the plugin, from the marketplace `Renseck/ordo#v<v>`, pinned to the tag.
+
+  A failure before step 5 removes the temporary folder, leaves an installed ordo as it was and exits 1. A running
+  `ordo.exe` cannot be replaced; the message says to close it. The checksum shows that the download is whole. It is no
+  proof of origin, because it comes from the same release (`docs/cli.md`).
+- From a clone (P4): `cargo install --locked` into cargo's own bin folder, or into `<root>/bin`. Then the marketplace file and `claude-plugin/`
   are copied to `ordo-claude-marketplace` in that same bin folder, beside `ordo.exe` or `ordo`, and that folder is the
   marketplace. A copy, because Claude Code reads a folder marketplace live, and the clone changes with every checkout.
   Never below the state dir, which the rules of 14.4 deny.
 - The plugin is registered in the Claude Code folder that `CLAUDE_CONFIG_DIR` names, else in the normal one. The script
   says which. Both would read the one copy beside the binary.
-- Without `claude` on PATH, or with `-NoClaude`, only the binary is installed. A plugin that cannot be registered is a
-  warning.
+- The marketplace `ordo` is always removed, added and installed from again, because Claude Code refuses another source for
+  a name that it has (V16's trial, 2.1.358). The remove also uninstalls the plugin. A failure from there on is a warning
+  that names the three commands.
+- Without `claude` on PATH, or with `-NoClaude`, only the binary is installed.
+- When the folder is not on PATH, or another `ordo` comes first there, the script warns and prints the one command that
+  solves it. It changes no PATH.
 - The scripts write no permission rules (D164); they end with the advice to run `ordo doctor`.
 
 ### 15.7 Evals
@@ -2160,7 +2179,8 @@ In the scenarios file the ids are `E1` to `E8`, as the kit's schema wants them.
   1. each of the eight evals passes three times in a row. A failure starts the count of that eval again, after a repair
      that the report names. The other evals keep their count.
   2. after that, e3 and e4 pass three times in a row once more, on the final text: the plugin's files and the answers of
-     the hooks as they are committed. A change of that text after step 2 repeats step 2.
+     the hooks as they are committed. A change of that text after step 2 repeats step 2. Another version number in
+     `plugin.json` and in the first SessionStart line is no such change (D177).
 
   When Claude Code has another version between two series, the counts of step 1 stay, and the report names both
   versions. Step 2 runs on one version.
@@ -2682,6 +2702,8 @@ No task relies on one of them before it is settled.
   the binary and typing the hash). There is no test-only bypass of the TTY check.
 - Environment for children is injected per test; the test runner's own environment is never changed.
 - No plan step runs tests only to see them fail.
+- CI runs the whole suite on `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl`, the
+  target that a release has for Linux (D176).
 
 ## 19. Phases
 
@@ -2695,7 +2717,7 @@ and a handover.
 | P2 | TUI console: queue, approval, live runs, records, obligations, passthrough, cancel, close refusal, crash-recovery prompts | — | every P0/P1 operator flow possible in the console; line mode unchanged |
 | P3 | probes and status page; `for_each`; `stale_after`; `status --probes` | probe matrix | probe fixtures render on the page with ages and stale markers |
 | P4 | Claude Code integration: `claude` subcommands, generated plugin files, vendored kit, drift guards, install scripts (C7), evals e1-e8, doctor's Claude Code checks | — | `Invoke-Kit.ps1 audit -Run` passes; the evals pass as section 15.7 counts them |
-| P5 | release workflow (Windows msvc, Linux musl, `SHA256SUMS`, schemas), mise install test from a pre-release tag (V16), `docs/cli.md` final | — | a pre-release installs through mise at the first consumer's pinned version |
+| P5 | release workflow (Windows msvc, Linux musl, license texts, `SHA256SUMS`, schemas), the installers from a release, the musl suite in CI, mise install test from a pre-release tag (V16), `docs/cli.md` final | — | a pre-release installs through mise at the first consumer's pinned version |
 
 P1 is one phase with this one spec amendment and two generated plans (D57), task numbers continuous (`P1-T<n>`):
 P1a (`docs/superpowers/plans/2026-12-19-p1a-pipelines.md`: the docs for P1, then pipeline core, inputs, references,
@@ -2763,7 +2785,37 @@ repair that they cause is a fixup of the task that owns the text. The plans, P4-
 | P4-T17 | the copy of the index keeps the time of the index (9.6, D171) | an edit of the same size in the second of the index is dirty, natively and through a namespace |
 | P4-T18 | `threads.ps1` tells how far it came | a script that stands still before, during and after its compile gives another text each time |
 
-Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
+Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18), public before the first tag.
+
+P5 is one phase, task numbers continuous (`P5-T<n>`):
+
+| Task | Contents | Proof |
+|---|---|---|
+| P5-T1 | `Pty::kill` waits for the lock of the killed client | the lock freed 2 s late: red without the wait, green with it |
+| P5-T2 | this amendment of the spec, the decisions, the VERIFY items | read |
+| P5-T3 | the test of D128 removes its folder | the folder is gone after the test |
+| P5-T4 | `push-review` takes the stress of a tree that differs only in `.github/workflows` (D178) | such a tree passes, and one that differs elsewhere is refused |
+| P5-T5 | `LICENSE`, `README.md` | read |
+| P5-T6 | `tools/release.ps1`: check, pack with the license texts, smoke, gather (D172, D173) | on real archives of this system; a crate without a text, a wrong hash, a stray file, and each refusal of `check` with a stub for `gh` |
+| P5-T7 | the musl job in `ci.yml` (D176) | the static check fails on a program that is linked dynamically |
+| P5-T8 | `build.yml`, called without a tag | a review push runs it |
+| P5-T9 | `release.yml` | every action has a commit hash, one job may write; its script with a stub for `gh`: a release that exists is an error |
+| P5-T10 | the installers from a release (15.6) | with stubs: a wrong hash, no line, two lines, a missing file, another version, a failed download, a plugin that fails, a binary in use |
+| P5-T11 | `docs/cli.md`: installing, mise, the permission rules in one block | the block runs on made settings files |
+| P5-T12 | the version `0.1.0-rc.1` and the generated plugin | the gate and the audit |
+
+What a release is (D172, D173):
+
+- A tag `v<version>` starts `release.yml`. It refuses a tag that is not the version of the workspace, a commit that is not
+  on main, and a commit without a green run of `ci.yml` on main.
+- `build.yml` builds each target on its own system, with the release profile, `--locked`, the pinned toolchain and no
+  cache. The job that builds also packs, hashes, unpacks and starts the archive. A last job checks the hashes again and
+  makes `SHA256SUMS` over every other file.
+- An archive is `ordo-v<version>-<target>.zip` or `.tar.gz` with one folder of that name: the binary, the only executable
+  file, `LICENSE`, and `licenses/` with the texts of every linked crate and of what the toolchain links in.
+- Another job, the only one that may write, makes a draft of the two archives, `SHA256SUMS` and `schema/v1/*.json`. It
+  runs nothing that was built. A version with a `-` is a pre-release. A release that is there for the tag is an error.
+- Rens publishes the draft. Releases are immutable from then on.
 
 ## 20. First-consumer needs (acceptance map)
 
@@ -2830,7 +2882,7 @@ O17: the hardened git module waits without a limit for git and for its streams (
 | V13 | Bash tool timeout cap | 13.5 |
 | V14 | plugin-shipped `permissions.deny` | 15 |
 | V15 | permission-rule syntax for absolute Windows paths | 14.4 |
-| V16 | mise `github:`/`ubi:` asset detection at the pinned mise | 19 |
+| V16 | mise `github:` asset detection at the pinned mise | 19 |
 | V17 | git config keys a dirty check can act on, at the git version used | 9.6 |
 | V18 | tool-manager tools through a WSL executor's `init` (adoption side) | 6.3 |
 | V19 | check-jsonschema reading TOML at the consumer's pinned version | 6 |
@@ -2875,6 +2927,8 @@ stays open); V4 holds for reading, hashing and deleting regular files and contra
 symlink, resolved by D59; V17 is settled for Windows with D60-D63 (section 9.6), Linux open.
 For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163). V49, V50
 and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
+For P5 (2026-12-28): V16 is settled for a probe repository with the planned names, on mise 2026.9.16; ordo's own
+pre-release is the exit criterion.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic

@@ -332,7 +332,7 @@ Rejected:
 
 - `windows-sys`/`libc` bindings for the same calls: the copied module already declares the few it needs.
 
-## D25 CI action pins
+## D25 CI action pins (amended by D176)
 
 Decision: every action in `.github/workflows/ci.yml` is pinned by commit SHA, with its tag as a comment. The SHAs come
 from read-only lookups (`gh api` or `git ls-remote`) against exactly the action repositories ci.yml uses; nothing
@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards (amended by D159)
+## D145 A stress step before a push, and fewer guards (amended by D159, D178)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -2812,7 +2812,7 @@ Rejected:
 - `--timeout` below the limit of an unattended session: every session would pay with wake-ups for a case that is rare
   here.
 
-## D166 The plugin: kit, hooks and installation (amends D144)
+## D166 The plugin: kit, hooks and installation (amends D144; amended by D172, D175)
 
 Decision: the kit is vendored unmodified at 1.5.0 or newer, and the plan that vendors it names the version. The binary
 answers `session-start` and `skill-nudge`. The generated files come from `ordo claude plugin`, which writes only in a
@@ -2831,7 +2831,7 @@ Rejected:
 - A copy below `%LOCALAPPDATA%\ordo`: that is the state dir, which the rules of D164 deny.
 - A pre-release at the end of P4: it needs the release workflow, which is P5.
 
-## D167 What the evals check, and when they are passed
+## D167 What the evals check, and when they are passed (amended by D177)
 
 Decision: the table and the counting of S15.7, on Opus 5.6. The canned records of e6, e7 and e8 are files in the
 repository, read by a test with the code of the day. Passed means: every eval three times in a row, then e3 and e4 three
@@ -2881,7 +2881,7 @@ Rejected:
 
 - A reason for old records as they are read: a record is shown as it was written.
 
-## D170 The installers name cargo's root
+## D170 The installers name cargo's root (amended by D175)
 
 Decision: `install.ps1` and `install.sh` always pass `--root` to `cargo install`: the root that was asked for, else
 `CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else `.cargo` in the home directory. They do not look at `install.root` of a
@@ -2911,3 +2911,106 @@ the bytes, because an older time only makes git compare more files.
 Rejected:
 
 - A time in the past for every copy: git would compare the content of every file at each check.
+
+## D172 A release: the tag makes a draft, the human publishes it (amends D166)
+
+Decision: a tag `v<version>` starts `release.yml`, which refuses it unless the version is that of the workspace, the
+commit is on main, and `ci.yml` was green for that commit on main. It then builds, checks and gathers the files, and makes
+a draft. Rens publishes the draft, and releases are immutable from then on. The first tag is `v0.1.0-rc.1`; workspace and
+plugin have exactly that version. (S19)
+
+- `build.yml` does the work and needs no tag, so a review push can run it before there is one.
+- One job may write to the repository. It checks out nothing and runs nothing that was built: only `sha256sum` and `gh`.
+- A release or draft that is there for the tag is an error. Nothing is overwritten.
+- No attestation of the build yet; O6 stays open.
+- An immutable release was installed by the first consumer's mise (V16).
+
+Rationale: a published file can be in use within a minute, and an immutable one cannot be taken back. The look at the draft
+is the last moment at which a mistake costs nothing.
+
+Rejected:
+
+- Publishing from the workflow: no such look, and a fault costs a version number.
+- Releases that can change: a tag or a file that moves after somebody pinned it.
+- A third-party action for the release: `gh` is on the runner.
+
+## D173 An archive carries every license text; no new tool
+
+Decision: every archive has ordo's `LICENSE` and a folder `licenses/`: `crates.txt` with the texts of all crates that
+`cargo tree -e normal` names for the target, in the locked versions, and what the Rust toolchain ships for its standard
+library. The archive for Linux also has the license of musl, from `licenses/` in this repository. A crate without a text
+fails the build, and so does a musl of another version than the text is for. `tools/release.ps1` does it with `cargo tree`
+and `cargo metadata`; there is no line for D9. (S19)
+
+Rationale: the licenses of nearly all crates ask for their text in every copy. On 2026-12-28 all 131 crates of the two
+targets had one in their package.
+
+- The list has the crates of macros too, which are not in the binary. More is harmless.
+- O22: the text for musl is its main license. Its whole `COPYRIGHT` file is still to be added.
+
+Rejected:
+
+- cargo-about: a tool to pin and to build in every release, for what a page of script does.
+- One text per kind of license: the copyright lines differ per crate.
+
+## D174 `github:` is the one mise backend
+
+Decision: ordo documents and checks `github:Renseck/ordo` only. (S22, V16)
+
+Rationale: mise deprecated `ubi:` in 2026.4.0 and has not had it since 2026.11.15; an entry with it fails.
+
+Rejected:
+
+- Naming both: a consumer would pick one that its next mise refuses.
+
+## D175 The installers take one named release (amends D166, D170)
+
+Decision: `-Version <v>` or `--version <v>` installs that release, `-FromSource` or `--from-source` builds the clone.
+Neither or both is refused. A downloaded binary goes to `%LOCALAPPDATA%\Programs\ordo\bin` or `~/.local/bin`, one that was
+built to cargo's folder as D170 says; `-Root` and `--root` overrule both. Nothing is put in place before the checksum and
+the binary's own version are right. The marketplace is removed, added and installed from every time. (S15.6)
+
+Rationale: "the newest" gives another result tomorrow for the same command (D1). A user of a release may not have cargo.
+
+- Both scripts download with `curl`, which Windows has since 10, and tell it to read no config file and to follow HTTPS
+  only. No variable of the scripts names another address.
+- The scripts print the command that puts the folder first on PATH, and change no PATH and no settings.
+- Tried with Claude Code 2.1.358: another source for a marketplace that is there was refused; after a remove it was taken.
+
+Rejected:
+
+- The version of the script itself as the default: an implicit default, and wrong in a clone.
+- An address in a variable, for tests: whoever can set a variable could redirect an installation. The tests put a stub for
+  `curl` on PATH.
+
+## D176 The musl suite in ordinary CI (amends D25)
+
+Decision: `ci.yml` has a third job: the whole test suite on `x86_64-unknown-linux-musl`, and a check that the binary is
+linked statically. (S18)
+
+Rationale: that is the binary that a release has for Linux. In the trial (run 52271506820) the job took 14 min 47 s beside
+one of 15 min 53 s, and was green.
+
+Rejected:
+
+- Only in the release workflow: a fault would show after the tag is pushed.
+- In place of the glibc job: who builds a clone on Linux gets glibc.
+
+## D177 Another version number needs no new evals (amends D167)
+
+Decision: when only the version number changes in `plugin.json` and in the first SessionStart line, the evals that passed
+still count. (S15.7)
+
+Rationale: the number says nothing about what the agent may do, and every release would cost six sessions.
+
+## D178 A change in the workflows needs no second stress (amends D145)
+
+Decision: `push-review` also takes a green stress of a tree that differs from the pushed one only below
+`.github/workflows`.
+
+Rationale: the stress runs test programs, and no workflow file is in them. A review push with a job of its own cost a
+second stress of 23 minutes on 2026-12-28.
+
+Rejected:
+
+- Any file outside `crates/`: some tests read scripts, documents and fixtures.
