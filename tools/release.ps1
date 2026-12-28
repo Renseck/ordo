@@ -194,8 +194,9 @@ function Test-Archive {
         if ($IsWindows) { return }
         # In a mount namespace of its own nothing is left of the system's zone data.
         $hide = 'mount -t tmpfs none /usr/share/zoneinfo; [ ! -e /etc/localtime ] || mount --bind /dev/null /etc/localtime; ' +
-        '[ -z "$(ls -A /usr/share/zoneinfo)" ] || exit 99; exec setpriv --reuid "$1" --regid "$2" --clear-groups -- "$3" "$4" "$5" "$6" "$7"'
-        $as = @('unshare', '-m', 'sh', '-ec', $hide, 'sh', "$(id -u)", "$(id -g)")
+        '[ -z "$(ls -A /usr/share/zoneinfo)" ] || exit 99; uid=$1 gid=$2 home=$3; shift 3; ' +
+        'exec setpriv --reuid "$uid" --regid "$gid" --clear-groups -- env HOME="$home" ORDO_STATE_DIR="$home/state" "$@"'
+        $as = @('unshare', '-m', 'sh', '-ec', $hide, 'sh', "$(id -u)", "$(id -g)", $work)
         Test-Validate 'with the zone data of this system hidden' 'sudo' ($as + $program) $project $wrong
     }
     finally {
