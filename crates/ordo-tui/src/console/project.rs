@@ -56,6 +56,7 @@ fn an_executor_shows_every_field_its_check_and_its_snapshot() {
         "Sh on ",
         "Local, File hand-off, no tree",
         "tty steps     yes",
+        "routed        no",
         "program found yes",
         "sha256 ",
         "check         passed",

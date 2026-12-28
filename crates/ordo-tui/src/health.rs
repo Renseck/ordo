@@ -182,7 +182,7 @@ fn doctor(all: &mut All, diagnosis: &Diagnosis) {
         Ok(d) => {
             let json = serde_json::to_value(d).unwrap_or_default();
             fields(all, DOCTOR, "ordo doctor", &json);
-            claude(all, &d.claude);
+            claude(all, &d.claude, &d.version);
         }
         Err(f) => {
             let why = told(f);
@@ -193,7 +193,7 @@ fn doctor(all: &mut All, diagnosis: &Diagnosis) {
 }
 
 /// Its field `claude` in doctor's own words, in place of the JSON.
-fn claude(all: &mut All, facts: &ClaudeFacts) {
+fn claude(all: &mut All, facts: &ClaudeFacts, version: &str) {
     let id = format!("{DOCTOR} claude");
     let Some(item) = all.items.iter_mut().find(|i| i.id == id) else {
         return;
@@ -215,7 +215,7 @@ fn claude(all: &mut All, facts: &ClaudeFacts) {
     };
     item.cells[2] = state;
     item.cells[3] = Cell::Text(detail);
-    item.text = facts.lines().join("\n") + "\n";
+    item.text = facts.lines(version).join("\n") + "\n";
 }
 
 /// Every field of what `command` prints, under its own name.

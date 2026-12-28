@@ -51,12 +51,13 @@ pub fn executors(flag: Option<&Path>, as_json: bool) -> CmdResult {
             TreeKind::None => "no tree",
         };
         say!(
-            "{}: {:?} on {:?}, {:?}, {:?} hand-off, {tree}",
+            "{}: {:?} on {:?}, {:?}, {:?} hand-off, {tree}{}",
             e.name,
             e.dialect,
             e.os,
             e.target,
-            e.handoff
+            e.handoff,
+            if e.routed { ", routed" } else { "" }
         );
     }
     Ok(Exit::Ok)

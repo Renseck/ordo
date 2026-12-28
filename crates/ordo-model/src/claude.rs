@@ -133,6 +133,52 @@ pub struct ExpectedRules {
     pub none: Vec<NoRule>,
 }
 
+/// Whether ordo's plugin is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginState {
+    /// Claude Code's list has it.
+    Installed,
+    /// The list does not have it, or there is no list.
+    NotInstalled,
+    /// The list cannot be read or has a form that is not known.
+    NotKnown,
+}
+
+/// ordo's plugin in Claude Code's list of installed plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PluginFacts {
+    /// The list's path; `None` when that is not known.
+    pub list: Option<String>,
+    /// Whether it is there.
+    pub state: PluginState,
+    /// The version of each installation.
+    pub versions: Vec<String>,
+    /// Whether all of them are of this ordo's version; `None` without one.
+    pub same_version: Option<bool>,
+    /// Why it is not known.
+    pub why: Option<String>,
+}
+
+impl PluginFacts {
+    /// As doctor prints it.
+    fn line(&self, version: &str) -> String {
+        let list = self.list.as_deref().unwrap_or("(path not known)");
+        let installed = self.versions.join(", ");
+        match (self.state, self.same_version) {
+            (PluginState::Installed, Some(false)) => {
+                format!("WARNING: plugin: {installed} is installed, and this ordo is {version}")
+            }
+            (PluginState::Installed, _) => format!("plugin: {installed} is installed"),
+            (PluginState::NotInstalled, _) => format!("plugin: not installed ({list} has none)"),
+            (PluginState::NotKnown, _) => {
+                let why = self.why.as_deref().unwrap_or("no reason is known");
+                format!("plugin: NOT KNOWN: {why} ({list})")
+            }
+        }
+    }
+}
+
 /// doctor's field `claude`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ClaudeFacts {
@@ -140,6 +186,10 @@ pub struct ClaudeFacts {
     pub settings: Vec<SettingsFile>,
     /// The rules.
     pub rules: ExpectedRules,
+    /// ordo's plugin.
+    pub plugin: PluginFacts,
+    /// Claude Code's sandbox on this system.
+    pub sandbox: String,
     /// What this check does not see.
     pub not_seen: String,
 }
@@ -152,8 +202,8 @@ impl ClaudeFacts {
             .count()
     }
 
-    /// As doctor prints it: first what to copy, as the lines of a JSON list.
-    pub fn lines(&self) -> Vec<String> {
+    /// As doctor of the ordo `version` prints it: what to copy as the lines of a JSON list.
+    pub fn lines(&self, version: &str) -> Vec<String> {
         let mut out = vec!["claude code:".to_owned()];
         for f in &self.settings {
             let path = f.path.as_deref().unwrap_or("(path not known)");
@@ -184,6 +234,8 @@ impl ClaudeFacts {
             ));
         }
         out.push(format!("  not looked at: {}", self.not_seen));
+        out.push(format!("  {}", self.plugin.line(version)));
+        out.push(format!("  sandbox: {}", self.sandbox));
         out
     }
 }

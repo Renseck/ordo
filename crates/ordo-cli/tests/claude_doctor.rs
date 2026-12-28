@@ -229,6 +229,75 @@ fn without_a_project_only_the_user_settings_are_looked_at() {
     assert_eq!(rule(&c, "user", "Bash(ordo approve *)")["state"], "missing");
 }
 
+#[test]
+fn the_plugin_and_its_version_are_told_or_that_they_are_not_known() {
+    let f = Fixture::new("claude-plugin");
+    let version = env!("CARGO_PKG_VERSION");
+    let text = |f: &Fixture| out(&f.run(&["doctor"], ""));
+    assert_eq!(doctor(&f)["plugin"]["state"], "not-installed");
+
+    let list = f.claude_dir().join("plugins/installed_plugins.json");
+    let dir = f.claude_dir().join("plugins");
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+    let write = |text: &str| std::fs::write(&list, text).unwrap_or_else(|e| panic!("{e}"));
+    let of = |version: &str| {
+        let entry = serde_json::json!([{"scope": "user", "version": version}]);
+        serde_json::json!({"version": 2, "plugins": {"ordo@ordo": entry}}).to_string()
+    };
+    write(&of(version));
+    let plugin = doctor(&f)["plugin"].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["same_version"]),
+        (&"installed".into(), &true.into())
+    );
+    assert!(text(&f).contains(&format!("plugin: {version} is installed")));
+
+    write(&of("99.0.0"));
+    assert_eq!(doctor(&f)["plugin"]["same_version"], false);
+    let told = text(&f);
+    let warning = format!("WARNING: plugin: 99.0.0 is installed, and this ordo is {version}");
+    assert!(told.contains(&warning), "{told}");
+
+    for bad in ["", "[]", r#"{"version":3,"plugins":{}}"#] {
+        write(bad);
+        let plugin = doctor(&f)["plugin"].clone();
+        assert_eq!(plugin["state"], "not-known", "{bad:?}: {plugin}");
+        assert!(plugin["why"].is_string() && plugin["same_version"].is_null());
+        assert!(text(&f).contains("plugin: NOT KNOWN: "));
+    }
+}
+
+#[test]
+fn the_sandbox_is_told_per_system() {
+    let f = Fixture::new("claude-sandbox");
+    let sandbox = doctor(&f)["sandbox"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if cfg!(windows) {
+        assert!(sandbox.starts_with("none"), "{sandbox}");
+    } else {
+        assert_eq!(sandbox, "not looked at");
+    }
+}
+
+#[test]
+fn executors_tells_which_are_routed() {
+    let f = routed("claude-executors");
+    let v: Value = serde_json::from_str(&out(&f.run(&["executors", "--json"], "")))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let all = v["executors"].as_array().cloned().unwrap_or_default();
+    let routed = all.iter().filter(|e| e["routed"] == true);
+    let names: Vec<_> = routed.filter_map(|e| e["name"].as_str()).collect();
+    assert_eq!(names, ["db", "host", "odd"]);
+    let text = out(&f.run(&["executors"], ""));
+    assert_eq!(
+        text.lines().filter(|l| l.contains(" routed")).count(),
+        3,
+        "{text}"
+    );
+}
+
 /// Every other project has no guard then, so the rule is not "there".
 #[test]
 fn a_rule_for_the_user_settings_does_not_count_in_the_files_of_one_project() {

@@ -246,6 +246,8 @@ pub struct ExecutorFacts {
     pub tree: TreeKind,
     /// The locks each of its steps takes.
     pub locks: Vec<String>,
+    /// Whether the project routes its program through ordo: an agent never runs it itself.
+    pub routed: bool,
     /// Whether its program resolves here; `None` for one of another OS.
     pub program_resolves: Option<bool>,
 }
