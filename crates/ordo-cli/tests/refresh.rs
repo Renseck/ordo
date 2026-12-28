@@ -198,20 +198,6 @@ fn refresh_all(f: &Fixture) {
     assert_eq!(pty.wait(), 0, "{}", pty.text());
 }
 
-/// Waits (10 s at most) until the operator client reads as `want`: a killed one's lock may be freed
-/// late.
-fn client_is(f: &Fixture, want: &str) -> (Value, String) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let (json, text) = page(f);
-        if json["operator_client"] == want {
-            return (json, text);
-        }
-        assert!(std::time::Instant::now() < until, "{json}");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
 #[test]
 fn the_page_shows_nothing_of_an_unreleased_run_that_show_withholds_d150() {
     let f = Fixture::new("probeview");
@@ -365,10 +351,12 @@ fn a_client_that_was_killed_halfway_reads_as_died_before_the_next_start_d154() {
     pty.expect("\nb is here");
     let states = |json: &Value| ["a", "b", "c"].map(|p| results(json, p)[0]["state"].clone());
     // First that it lived.
-    let (json, _) = client_is(&f, "running");
+    let (json, _) = page(&f);
+    assert_eq!(json["operator_client"], "running");
     assert_eq!(states(&json), ["succeeded", "running", "waiting"]);
     pty.kill();
-    let (json, text) = client_is(&f, "not running");
+    let (json, text) = page(&f);
+    assert_eq!(json["operator_client"], "not running");
     std::fs::write(&stop, "").unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(states(&json), ["succeeded", "client-died", "client-died"]);
     assert_eq!(results(&json, "a")[0]["stale"], false);
