@@ -22,7 +22,8 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
                             starts Claude sessions, and those are the human's
   push-review review/<x>    HEAD as a new branch on origin
                             refused without a green stress of this tree when the test programs changed, that is
-                            anything under crates/ or in Cargo.toml and Cargo.lock
+                            anything under crates/ or in Cargo.toml and Cargo.lock. A stress of a tree that differs
+                            only in .github/workflows counts (D178)
   report                    minutes per task and per failing test, refusals, what the hook blocked
 
 It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
@@ -95,6 +96,16 @@ function Read-Runs { Read-Ledger | Where-Object { -not $_.refused } }
 function Get-Green([string]$Command) {
     Read-Runs | Where-Object { $_.command -eq $Command -and $_.exit -eq 0 } |
         Where-Object { $_.tree -eq $tree -and $_.toolchain -eq $toolchain } | Select-Object -Last 1
+}
+
+# A green stress of this tree, or of one that differs from it only in the workflows, which no test program has (D178).
+function Test-Stressed {
+    foreach ($run in Read-Runs | Where-Object { $_.command -eq 'stress' -and $_.exit -eq 0 -and $_.toolchain -eq $toolchain }) {
+        if ($run.tree -eq $tree) { return $true }
+        $files = git diff --name-only $run.tree $tree 2>$null
+        if (-not $LASTEXITCODE -and -not ($files -notlike '.github/workflows/*')) { return $true }
+    }
+    $false
 }
 
 function Add-Ledger([hashtable]$Entry) {
@@ -546,7 +557,7 @@ function Invoke-PushReview {
     git cat-file -e "$main^{commit}" 2>$null
     if ($LASTEXITCODE) { Stop-Dev "this clone does not have origin/main at $main; fetch it first" }
     $changed = git diff --name-only $main HEAD -- crates Cargo.toml Cargo.lock
-    if ($changed -and -not (Get-Green 'stress')) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
+    if ($changed -and -not (Test-Stressed)) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
     Write-Host "dev: $(git remote get-url origin) $branch; origin/main $main; merges $(git rev-list --merges --count "$main..HEAD")"
     git log --oneline "$main..HEAD" | Write-Host
     git push origin "HEAD:refs/heads/$branch"
