@@ -900,7 +900,7 @@ Every git invocation by ordo goes through one function that builds the argv and 
   untracked), `config --show-scope --null --get-regexp '^filter\.'` at every level, and `check-attr -z --stdin filter`
   over `ls-files -z --full-name` (filter detection), `config --type=bool --get-all core.ignoreStat` and
   `config --get-all core.checkStat` (D63), and `ls-files -s -z` (gitlinks, mode 160000, for the approval view, D61). Paths are repo-relative. In an executor namespace
-  `core.hooksPath` is `/dev/null`, and the index copy is made with `mktemp` and `cp` and removed with `rm`, each a
+  `core.hooksPath` is `/dev/null`, and the index copy is made with `mktemp` and `cp -p` and removed with `rm`, each a
   fixed argv through `argv_prefix`;
 - the git module never invokes `status`, `update-index` or any command that writes the index or the working tree;
 - residual risk: ordo runs the git binary named by the executor (`git`) or found on PATH.
@@ -967,6 +967,9 @@ git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The trac
 `GIT_INDEX_FILE` pointing at a copy of the repo's index (`rev-parse --git-path index`, copied into the project's
 `tmp/`); the refresh lands in the copy.
 
+- The copy keeps the modification time of the index (D171). git trusts the size and time that it has of a file only when
+  the index is newer than the file, and compares the content otherwise. A copy with a time of its own is always newer,
+  and an edit of the same size, in the second in which git last wrote the index, would read as clean.
 - The copy is deleted on every exit path.
 - A repo with a split index (`core.splitIndex` true at an applying level, or a `link` extension in the index) is
   refused with reason `dirty-check-failed` until a VERIFY covers it.

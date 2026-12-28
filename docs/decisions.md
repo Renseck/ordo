@@ -259,7 +259,7 @@ Rejected:
 
 - Trusting lock probes across the boundary: they always report free, so `wait` would report a dead console falsely.
 
-## D16 Dirty check on a private copy of the index (V26)
+## D16 Dirty check on a private copy of the index (V26) (amended by D171)
 
 Decision: the tracked-file dirty check runs `git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=all HEAD
 --` with the hardening flags and `GIT_INDEX_FILE` pointing at a copy of the repo's index in the project's `tmp/`. The
@@ -2895,3 +2895,19 @@ Rejected:
 
 - The place from cargo's output: its wording is not ours.
 - Reading the cargo configs: a second implementation of cargo's search.
+
+## D171 The private copy of the index keeps the time of the index (amends D16)
+
+Decision: the copy of the index that the dirty check runs on gets the modification time of the original. The native copy
+reads that time before the bytes and sets it; in an executor namespace `cp -p` keeps it. A time that cannot be read or
+set fails the check, as every other copy error. (S9.6)
+
+Rationale: git trusts the size and time that the index has of a file only when the index is newer than the file, and
+compares the content otherwise. It compares whole seconds (git 2.52.0.windows.1). A copy with a time of its own is
+always newer. An edit of the same size, in the second in which git last wrote the index, then read as clean in 6 of 6
+tries, where the repository's own index and a copy with the original time showed it in 6 of 6. The time is read before
+the bytes, because an older time only makes git compare more files.
+
+Rejected:
+
+- A time in the past for every copy: git would compare the content of every file at each check.

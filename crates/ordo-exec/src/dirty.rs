@@ -438,6 +438,10 @@ impl PrivateIndex {
         match (copy, &git.place) {
             (CopyPlace::Native(dir), Place::Native { .. }) => {
                 let source = Path::new(&git.workdir).join(index);
+                // Before the bytes: when git replaces the index in between, the older time only
+                // makes git compare more files.
+                let written = std::fs::metadata(&source).and_then(|m| m.modified());
+                let written = written.map_err(|e| format!("{index}: {e}"))?;
                 let bytes = std::fs::read(&source).map_err(|e| format!("{index}: {e}"))?;
                 if has_link_extension(&bytes, oid_len)? {
                     return Err("the index has a link extension: split indexes are refused \
@@ -448,6 +452,13 @@ impl PrivateIndex {
                 let target = dir.join(format!("index-{}", crate::random_suffix()));
                 let guard = PrivateIndex::Native(target.clone());
                 std::fs::write(&target, &bytes)
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+                // git compares a file by its content when it is not older than the index: a
+                // copy with a time of its own would hide an edit of the same second and size.
+                std::fs::File::options()
+                    .write(true)
+                    .open(&target)
+                    .and_then(|f| f.set_modified(written))
                     .map_err(|e| format!("{}: {e}", target.display()))?;
                 Ok(guard)
             }
@@ -466,7 +477,7 @@ impl PrivateIndex {
                                 until verified"
                         .into());
                 }
-                fixed(git, &["cp", "--", &source, &target])?;
+                fixed(git, &["cp", "-p", "--", &source, &target])?;
                 Ok(guard)
             }
             _ => Err("the index copy place does not match the git place".into()),
