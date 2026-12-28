@@ -16,14 +16,19 @@ machine's permissions, not by ordo.
 
 ## Status
 
-There is no release yet. ordo is written for one person, on Windows 11 or on Linux. Formats and commands can still change.
+ordo is written for one person, on Windows 11 or on Linux. The releases are pre-releases: formats and commands can still
+change.
 
-## Install from a clone
+## Install
 
-You need git and Rust (rustup installs the version that this repository pins). On Windows you also need PowerShell 7.
+[docs/cli.md](docs/cli.md#installing) has the ways to install a release: the script, or mise with
+`"github:Renseck/ordo" = "<version>"`. To build a clone you need git and Rust (rustup installs the version that this
+repository pins). On Windows you also need PowerShell 7.
 
-    scripts/install.ps1 -FromSource      # Windows
-    scripts/install.sh --from-source     # Linux
+    scripts/install.ps1 -Version <version>       # Windows, a release
+    scripts/install.sh --version <version>       # Linux, a release
+    scripts/install.ps1 -FromSource              # Windows, this clone
+    scripts/install.sh --from-source             # Linux, this clone
 
 When Claude Code is installed, the script also registers ordo's plugin for it. `-NoClaude` or `--no-claude` leaves that
 out. Then run `ordo doctor`: it shows what ordo found and what is missing.

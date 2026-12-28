@@ -348,3 +348,101 @@ fn a_rule_for_the_user_settings_does_not_count_in_the_files_of_one_project() {
         }
     }
 }
+
+/// Runs the block of docs/cli.md that adds the rules, with `answer` at its question.
+fn add_rules(f: &Fixture, answer: &str) -> Option<String> {
+    use std::process::Stdio;
+    let pwsh = ordo_exec::shells::for_test(ordo_exec::shells::Shell::Pwsh)?;
+    let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli.md");
+    let doc = std::fs::read_to_string(doc).unwrap_or_else(|e| panic!("{e}"));
+    let block = doc
+        .split_once("```powershell\n")
+        .and_then(|(_, t)| t.split_once("\n```"));
+    let (block, _) = block.unwrap_or_else(|| panic!("docs/cli.md has no block"));
+    let script = f.file("rules.ps1", block);
+    // What the fixture gives to ordo itself, for the ordo that the block starts.
+    let ordo = f.ordo(&[]);
+    let mut path = vec![PathBuf::from(env!("CARGO_BIN_EXE_ordo"))];
+    path[0].pop();
+    path.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut c = std::process::Command::new(pwsh);
+    c.args(["-NoProfile", "-File"])
+        .arg(script)
+        .current_dir(f.repo());
+    for (name, value) in ordo.get_envs() {
+        match value {
+            Some(value) => c.env(name, value),
+            None => c.env_remove(name),
+        };
+    }
+    c.env(
+        "PATH",
+        std::env::join_paths(path).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .env("NO_COLOR", "1")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap_or_else(|e| panic!("{e}"));
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(format!("{answer}\n").as_bytes());
+    }
+    let o = child.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
+    Some(out(&o) + &err(&o))
+}
+
+#[test]
+fn the_block_of_the_documentation_adds_what_is_missing_and_nothing_else() {
+    let f = routed("claude-block");
+    let mine = r#"{"model": "a+b", "since": "2026-12-28T10:00:00Z", "permissions": {"allow": ["Bash(ls *)"], "ask": []}}"#;
+    let user = settings(&f, "user", mine);
+    let local = f.repo().join(".claude/settings.local.json");
+    let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+
+    let Some(said) = add_rules(&f, "no") else {
+        return;
+    };
+    assert!(said.contains("Nothing was changed"), "{said}");
+    assert!(said.contains("deny: Bash(ordo approve *)"), "{said}");
+    assert!(read(&user) == mine && !local.exists(), "{said}");
+
+    let said = add_rules(&f, "yes").unwrap_or_default();
+    assert!(said.contains("Done: 0 rules are missing now"), "{said}");
+    let c = doctor(&f);
+    for group in ["user", "project"] {
+        let all = c["rules"][group].as_array().cloned().unwrap_or_default();
+        assert!(
+            !all.is_empty() && all.iter().all(|r| r["state"] == "there"),
+            "{all:#?}"
+        );
+        assert!(all.iter().all(|r| r["misplaced"].is_null()), "{all:#?}");
+    }
+    let text = read(&user);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(v["model"], "a+b");
+    assert_eq!(v["since"], "2026-12-28T10:00:00Z");
+    assert_eq!(v["permissions"]["allow"][0], "Bash(ls *)");
+    assert_eq!(v["permissions"]["ask"], serde_json::json!([]));
+    assert!(text.contains("a+b"), "{text}");
+    let dir = std::fs::read_dir(f.claude_dir()).unwrap_or_else(|e| panic!("{e}"));
+    let kept = dir
+        .filter_map(|e| e.ok())
+        .find(|e| e.path().extension().is_some_and(|x| x == "bak"));
+    assert_eq!(
+        read(&kept.unwrap_or_else(|| panic!("no copy")).path()),
+        mine
+    );
+
+    let said = add_rules(&f, "yes").unwrap_or_default();
+    assert!(said.contains("Every rule is there"), "{said}");
+    assert_eq!(read(&user), text);
+
+    // A file that is no JSON is left alone, and so is everything else.
+    settings(&f, "user", "{ // mine\n}");
+    let said = add_rules(&f, "yes").unwrap_or_default();
+    assert!(said.contains("cannot be read"), "{said}");
+    assert_eq!(read(&user), "{ // mine\n}");
+}
