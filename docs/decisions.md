@@ -2266,7 +2266,7 @@ Rejected:
 - `disable_raw_mode` in the handler: it takes a lock, which a signal handler may not.
 - Panic text on the console's screen: it can hold a value that no redaction saw.
 
-## D144 Guard rails for the agent (amended by D159, D160, D166, D183)
+## D144 Guard rails for the agent (amended by D159, D160, D166, D183, D185)
 
 Decision: an agent runs cargo, repeats, WSL and CI pushes only through `tools/dev.ps1` (P2-T44). It sets the registry
 PATH and `ORDO_REQUIRE_SHELLS=1`, runs in a planrun scratch clone only, and keeps a ledger in `target/dev`: the tree
@@ -3083,7 +3083,7 @@ Rejected:
 - Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
 - The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.
 
-## D183 main changes by pull request (amends D144, D160, D180)
+## D183 main changes by pull request (amends D144, D160, D180; amended by D185)
 
 Decision (Rens, 2026-12-28, with the repository public): main takes only a pull request with green CI on
 `check (windows-latest)`, `check (ubuntu-latest)` and `musl`, and only as a merge commit. The agent's own commits are in it, as
@@ -3115,3 +3115,15 @@ Decision: the line of `dev.ps1 gate` on a task number out of order is gone. (The
 
 Rationale: it was there for `planrun generate`, which wants numbers that rise in commit order. This repository generates no plans
 any more (D183), and a repair carries the number of its task, whatever came between.
+
+## D185 The hook also stops the other settings that `gh` can write (amends D183)
+
+Decision: the hook (D144) stops, besides what D183 names, `gh repo rename`, `archive` and `unarchive`, `gh workflow enable` and
+`disable`, and every verb of `gh ruleset`, `gh secret` and `gh variable` but `list`, `view`, `get` and `check`. `gh run rerun`
+stays possible. (The reviewer, 2026-12-28)
+
+Rationale: they change settings of the repository, which are Rens'. A rerun changes nothing but the run, and the agent needs it
+after a failure of GitHub.
+
+- `gh ruleset` can only read today. It is stopped by what may pass and not by what may not, like the other two, so that a
+  verb which `gh` gets later is stopped too.

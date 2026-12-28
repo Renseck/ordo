@@ -18,12 +18,24 @@ GH_PAGER= gh pr merge 24
 cd x && gh pr merge 24 --auto
 gh repo edit o/r --visibility private
 gh repo delete o/r --yes
+gh repo rename new -R o/r
+gh repo archive o/r --yes
+gh repo unarchive o/r
 gh release create v1
 gh release edit v1 --draft=false
 gh release delete v1
 gh release delete-asset v1 x
 gh release upload v1 x.zip
 gh workflow run ci.yml
+gh workflow enable ci.yml
+gh workflow disable -R o/r ci.yml
+gh secret set TOKEN --body x
+gh secret -R o/r delete TOKEN
+gh secret remove TOKEN
+gh variable set NAME --body x
+gh variable delete NAME
+gh ruleset edit 5
+gh rs delete 5
 gh api -X PATCH repos/o/r
 gh api -XDELETE repos/o/r/git/refs/heads/x
 gh api repos/o/r -X=PUT
@@ -68,6 +80,15 @@ gh release list
 gh release view v1
 gh release download v1
 gh workflow list
+gh workflow view ci.yml
+gh run rerun 5 --failed
+gh secret list
+gh secret --help
+gh variable list -R o/r
+gh variable get NAME
+gh ruleset list
+gh ruleset view 5
+gh rs check main
 gh api repos/o/r
 gh api repos/{owner}/{repo} --jq .visibility
 gh api -X GET repos/o/r

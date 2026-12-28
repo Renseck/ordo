@@ -67,6 +67,7 @@ Carried from the P0 review; P1's own contents are in the phase table.
 | O20 | A run that began as the run of a choices command keeps the title it had then in 3 Runs, for example `unit {{ inputs.name }}`, also after its value is known. The record has the right one. The `created` event has the title as the definition writes it (`crates/ordo-operator/src/refresh/prepare.rs:221`), and the lists read that event. A run of `ordo start` or a take had none at all there (`crates/ordo-operator/src/approve.rs:274`). | closed by D162 (P4-T5) |
 | O21 | The agent cannot see the title or the script of a queued step: `ordo status` and `ordo show` do not give them. Asked about a step that it did not submit itself, it can only pass on the id. Seen in the runs of eval E3 (2026-12-27), in most of which the agent told the human so. | open; after the first pre-release (Rens, 2026-12-28) |
 | O22 | The archive for Linux had the main license of musl only. `licenses/musl-1.2.5.txt` is now the whole `COPYRIGHT` file of musl 1.2.5, byte for byte (D173). | closed (P5-T6) |
+| O23 | The folders of an executor's artifacts are compared as text (`crates/ordo-operator/src/artifacts.rs:241`). Two executors that name one folder in two spellings make the run fail with "exists"; nothing is lost. D182 has the comparison that would solve it. | open |
 
 ## VERIFY
 

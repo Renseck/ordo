@@ -2812,6 +2812,8 @@ P5 is one phase, task numbers continuous (`P5-T<n>`):
 | P5-T13 | `.ordo/project.toml` of this repository and the rules for using it (D181) | the file is valid and names no machine; its executor runs a script of several lines, ends at an error, and passes no token |
 | P5-T14 | one folder is one project in whatever spelling (D182); `root_error` in doctor and 7 Health | slashes, case, a separator at the end, `.` and `..`, a junction or a symlink, a folder that is gone, two folders, a clone that is not declared, a relative root; a project that was submitted with slashes opens in the console |
 | P5-T15 | work by pull request (D183): the rules, and the hook that keeps the agent from the merge, a release and the settings | the hook on the usual forms of `gh`, `-X`, `--method` and `-f` included |
+| P5-T16 | the gate says nothing about task numbers any more (D184) | the gate |
+| P5-T17 | the hook stops the other settings that `gh` can write (D185) | the hook on each of them, and on the verbs that read |
 
 What a release is (D172, D173):
 
