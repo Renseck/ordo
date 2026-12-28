@@ -1,7 +1,61 @@
-# ordo command line (P0 to P4)
+# ordo command line
 
 One binary, two kinds of commands. Agents submit and read; only the human, in the operator client, approves and
 executes (spec section 14). Every command's `--help` ends with its agent mode.
+
+## Installing
+
+There are releases for Windows and Linux on x86_64, at https://github.com/Renseck/ordo/releases. You always name the
+version; nothing installs "the newest". `0.1.0-rc.1` below is an example.
+
+**With the script.** Take it from the tag of the release, read it, and run it:
+
+    # Windows, PowerShell 7
+    curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.1/scripts/install.ps1
+    ./install.ps1 -Version 0.1.0-rc.1 [-Root <root>] [-NoClaude]
+
+    # Linux
+    curl -fsSLo install.sh https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.1/scripts/install.sh
+    sh install.sh --version 0.1.0-rc.1 [--root <root>] [--no-claude]
+
+- The binary goes into `%LOCALAPPDATA%\Programs\ordo\bin` or `~/.local/bin`, or into `<root>/bin` (D175). The script checks
+  the download first. When something is wrong it says so, exits 1, and an ordo that was there stays as it was.
+- On Windows a running `ordo.exe` cannot be replaced. Close the console and every `ordo wait`, and try again.
+- When that folder is not on PATH, or another `ordo` comes first, the script prints the one command that solves it. It does
+  not change PATH itself.
+- Then the plugin for Claude Code, when `claude` is on PATH; see "Claude Code" below.
+
+On Windows, `ordo.exe` needs Microsoft's Visual C++ runtime (`VCRUNTIME140.dll`), which many programs bring along. The binary
+for Linux needs nothing.
+
+**With mise** (tried on Linux with mise 2026.9.16; not tried on Windows):
+
+    [tools]
+    "github:Renseck/ordo" = "0.1.0-rc.1"
+
+An exact version works for a pre-release too. `mise ls-remote` does not show it, and `latest` does not find it, unless the
+option `prerelease` is on. mise installs the binary only; the plugin is then three commands:
+
+    claude plugin marketplace remove ordo
+    claude plugin marketplace add 'Renseck/ordo#v0.1.0-rc.1'
+    claude plugin install ordo@ordo
+
+**From a clone**, with git and Rust:
+
+    scripts/install.ps1 -FromSource [-Root <root>] [-NoClaude]        # Windows, PowerShell 7
+    scripts/install.sh --from-source [--root <root>] [--no-claude]    # Linux
+
+The binary goes into `<root>/bin`. Without a root that is cargo's own folder: `CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else
+`~/.cargo`. The `install.root` of a cargo config is not looked at (D170).
+
+**What the checksum does not prove.** The scripts compare the archive with `SHA256SUMS`. That shows that the download is
+whole. It does not show who made it: both files come from the same release, so whoever could replace one could replace the
+other. `gh release verify-asset v0.1.0-rc.1 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
+published in that release. Neither shows from which source it was built.
+
+**To take it out**: `claude plugin uninstall ordo@ordo` and `claude plugin marketplace remove ordo`. Then delete the binary;
+one that was built from a clone goes with `cargo uninstall --root <root> ordo-cli`, and beside it is the folder
+`ordo-claude-marketplace`.
 
 ## Commands
 
@@ -340,22 +394,60 @@ can carry earlier steps' values.
 ordo has a Claude Code plugin of its own. It teaches an agent to submit, to wait and to read, and never to approve. It
 denies nothing (D163): the operator commands refuse by themselves, and the deny rules are yours to set.
 
-Install it from a clone, with the binary:
-
-    scripts/install.ps1 -FromSource [-Root <root>] [-NoClaude]        # Windows, PowerShell 7
-    scripts/install.sh --from-source [--root <root>] [--no-claude]    # Linux
-
-- The binary goes into `<root>/bin`. Without a root that is cargo's own folder: `CARGO_INSTALL_ROOT`, else `CARGO_HOME`,
-  else `~/.cargo`. The `install.root` of a cargo config is not looked at (D170).
-- Then the plugin, when `claude` is on PATH: a copy of the plugin's files goes to `ordo-claude-marketplace` beside the
-  binary, and Claude Code gets that folder as the marketplace `ordo`. The script says in which Claude Code folder. When
-  that fails it is a warning, and the binary stays.
-- To take it out: `claude plugin uninstall ordo@ordo`, `claude plugin marketplace remove ordo`, delete that folder, and
-  `cargo uninstall --root <root> ordo-cli`.
+The scripts of "Installing" register it: from a release as the marketplace `Renseck/ordo` at the release's tag, from a clone
+as the folder `ordo-claude-marketplace` beside the binary, with a copy of the plugin's files. They remove the marketplace
+`ordo` first, because Claude Code takes no other source for a name that it has, and that uninstalls the plugin for a moment.
+They say in which Claude Code folder it goes. When it fails, that is a warning with the commands to do it by hand, and the
+binary stays.
 
 After it, run `ordo doctor`. It prints the permission rules that it expects, ready to copy, in two groups: those for
 your user settings, and those for the settings of this project only, which name the programs of its routed executors. It
 says of each whether it is there, missing or not known. Neither doctor nor the installers write a settings file (D164).
+
+This block does the copying. Run it yourself, in PowerShell 7 and in the project's folder. It shows the rules that are
+missing and the files, asks, keeps a copy of each file, and adds the rules. The rules for the user go into your user
+settings, those of the project into its `.claude/settings.local.json`. It changes nothing else in them.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $claude = (ordo doctor --json | Out-String | ConvertFrom-Json).claude
+    if (-not $claude) { throw 'ordo doctor gave no answer' }
+    $todo = foreach ($pair in @('user', 'user'), @('project', 'project-local')) {
+        $rules = @($claude.rules.($pair[0]) | Where-Object state -ne 'there')
+        if (-not $rules) { continue }
+        $file = $claude.settings | Where-Object scope -eq $pair[1]
+        if ($rules.state -contains 'not-known') { throw "a settings file cannot be read; run ordo doctor and repair it first" }
+        Write-Host "`n$($file.path)"
+        $rules | ForEach-Object { Write-Host "  $($_.list): $($_.rule)" }
+        [pscustomobject]@{ Path = $file.path; Rules = $rules }
+    }
+    if (-not $todo) { Write-Host 'Every rule is there.'; return }
+    if ((Read-Host "`nType yes to add these rules") -cne 'yes') { Write-Host 'Nothing was changed.'; return }
+    foreach ($one in $todo) {
+        $text = '{}'
+        if (Test-Path -LiteralPath $one.Path) {
+            $text = Get-Content -Raw -LiteralPath $one.Path
+            Copy-Item -LiteralPath $one.Path "$($one.Path).$(Get-Date -Format yyyyMMdd-HHmmss).bak"
+        }
+        $json = [Text.Json.Nodes.JsonNode]::Parse($text)
+        if ($null -eq $json['permissions']) { $json['permissions'] = [Text.Json.Nodes.JsonObject]::new() }
+        $permissions = $json['permissions']
+        foreach ($rule in $one.Rules) {
+            if ($null -eq $permissions[$rule.list]) { $permissions[$rule.list] = [Text.Json.Nodes.JsonArray]::new() }
+            $permissions[$rule.list].Add([Text.Json.Nodes.JsonValue]::Create($rule.rule))
+        }
+        $options = [Text.Json.JsonSerializerOptions]::new()
+        $options.WriteIndented = $true
+        $options.Encoder = [Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
+        $null = New-Item -ItemType Directory -Force (Split-Path $one.Path)
+        [IO.File]::WriteAllText($one.Path, $json.ToJsonString($options) + "`n")
+    }
+    $after = (ordo doctor --json | Out-String | ConvertFrom-Json).claude.rules
+    $left = @(@($after.user) + @($after.project) | Where-Object { $_ -and $_.state -ne 'there' })
+    Write-Host "Done: $($left.Count) rules are missing now. Start Claude Code again to use them."
+}
+```
 
 The plugin has two hooks, `session-start` and `skill-nudge`. Both only add lines to a session. They exit 0 whatever
 happens; an error is one line on stderr and the decision `error` in the log. The log has the hook, the event, the tool,
