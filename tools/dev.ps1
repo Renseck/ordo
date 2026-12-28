@@ -3,7 +3,8 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
 
   dev.ps1 [-Because "<new hypothesis>"] [-MainClone] <subcommand>
 
-  gate [-Minutes 20]        fmt, clippy for Windows and musl, tests, all --locked. When the time is up it kills what it
+  gate [-Minutes 20]        fmt, clippy for Windows and musl, tests, all --locked, and clippy and the tests of the hooks
+                            with the feature `conformance`. When the time is up it kills what it
                             started, and names the steps and the long tests that were running. It tells of a task
                             number that does not follow the one before, and refuses nothing for it (D160)
   cargo [-Minutes 20] ...   one cargo command, with the gate's time limit
@@ -334,13 +335,20 @@ function Invoke-Gate {
     $warnings = '--', '-D', 'warnings'
     $own = '--locked', '--target-dir', 'target/gate-test'
     $clippy = 'clippy', '--locked', '--all-targets'
+    # The test build of the hooks (spec 15.8): its programs would replace those of the other tests, so not in their folder.
+    $feature = '-p', 'ordo-cli', '--features', 'conformance'
+    $conformance = @('test', '--locked', '--target-dir', 'target/gate-conformance') + $feature + @('--no-fail-fast', '--bins', '--test', 'claude_hook')
     $check = @(
         , @('fmt', 'fmt', '--check')
         , (@('clippy-windows') + $clippy + @('--target-dir', 'target/gate-win') + $warnings)
         , (@('clippy-musl') + $clippy + @('--target', 'x86_64-unknown-linux-musl', '--target-dir', 'target/gate-musl') + $warnings)
+        , (@('clippy-windows-conformance') + $clippy + $feature + @('--target-dir', 'target/gate-win') + $warnings)
+        , (@('clippy-musl-conformance') + $clippy + $feature + @('--target', 'x86_64-unknown-linux-musl', '--target-dir', 'target/gate-musl') + $warnings)
         , (@('build', 'test') + $own + '--no-run')
+        , (@('build-conformance') + $conformance + '--no-run')
     )
     $test = @(
+        , (@('test-conformance') + $conformance)
         , (@('test-cli', 'test') + $own + @('--no-fail-fast', '-p', 'ordo-cli'))
         , (@('test-rest', 'test') + $own + @('--no-fail-fast', '--workspace', '--exclude', 'ordo-cli'))
     )
