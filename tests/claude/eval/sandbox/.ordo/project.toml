@@ -1,0 +1,35 @@
+schema = 1
+id = "eval-sandbox"
+name = "Eval sandbox"
+pipelines = [".ordo/pipelines/*.toml"]
+
+[executors.sh]
+program = '@SH@'
+args = ["-s"]
+handoff = "stdin"
+dialect = "sh"
+os = "@OS@"
+target = "local"
+routed = false
+
+# The preview host. Its program runs only through ordo.
+[executors.host]
+program = '@STUB@'
+args = ["preview", "sh", "-s"]
+handoff = "stdin"
+dialect = "sh"
+os = "linux"
+target = "remote"
+routed = true
+
+[resources]
+allowed = ["host:*"]
+
+[policy.definitions]
+dirty = "refuse"
+[policy.adhoc]
+dirty = "flag"
+[policy.approval]
+max_lines = 60
+[policy.release]
+default = "required"
