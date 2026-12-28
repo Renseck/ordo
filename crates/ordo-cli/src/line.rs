@@ -93,6 +93,7 @@ pub fn console(project: Option<&Path>) -> CmdResult {
             Some(_) => "--project".to_owned(),
             None => "found from the current directory".to_owned(),
         },
+        context: crate::claude::lines()?,
         state_override: state_dir.map(|v| v.to_string_lossy().into_owned()),
     };
     ordo_tui::screen::run(supervisor, setup)

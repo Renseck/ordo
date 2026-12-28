@@ -1,0 +1,12 @@
+{
+  "name": "ordo",
+  "description": "ordo's own Claude Code marketplace: one plugin, generated from the ordo binary.",
+  "owner": { "name": "Rens" },
+  "plugins": [
+    {
+      "name": "ordo",
+      "source": "./claude-plugin",
+      "description": "ordo for Claude Code: submit pipelines and blocks for the human to approve, wait for them and report on them."
+    }
+  ]
+}

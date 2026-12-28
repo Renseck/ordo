@@ -220,6 +220,9 @@ pub const ENTRIES: &[Entry] = &[
     entry("log --tail <n>", Safe, &[tab(Runs, LOG, "t")]),
     entry("doctor", Safe, &[tab(Health, "doctor", "")]),
     entry("doctor --json", Safe, &[tab(Health, "doctor", "J")]),
+    entry("claude context", Safe, &[tab(Tools, "claude", "")]),
+    none("claude plugin", Safe, "D168"),
+    none("claude plugin --check", Safe, "D168"),
     entry("approve", Interactive, &[tab(Queue, "", "Enter")]),
     entry(
         "approve <sub-id>",
