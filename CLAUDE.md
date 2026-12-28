@@ -54,8 +54,9 @@ tests of the hooks run once more with the feature `conformance` of ordo-cli.
 Claude Code integration. An eval starts Claude sessions; only Rens starts one.
 
 Agents run these, repeats, WSL and CI pushes only through `tools/dev.ps1` (its head lists the subcommands; D144). The
-hook `.claude/hooks/guard.ps1` blocks the direct calls. A script file written to get around it breaks this rule. When
-the hook cannot run, every shell call is blocked: restore the script, or ask Rens to.
+hook `.claude/hooks/guard.ps1` blocks the direct calls, and those of `gh` that change main, a release or a setting
+(D183). A script file written to get around it breaks this rule. When the hook cannot run, every shell call is blocked:
+restore the script, or ask Rens to.
 
 They need Windows, PowerShell 7 as `pwsh`, git, cargo and planrun; Debian under WSL only for `dev.ps1 debian`. dev.ps1
 stops with one line that names what is missing. Before a push of changed tests it wants a green `stress` (D145). Without
@@ -64,7 +65,7 @@ tried it on a host without `pwsh`.
 
 ## Failures and repeats
 
-Read the table below before diagnosing a failure; docs/planrun.md has the one for `planrun generate`.
+Read the table below before diagnosing a failure; docs/planrun.md has the one for the time of the plans.
 
 1. Reproduce a failure in the environment where it failed. A repeat elsewhere proves nothing about it.
 2. Before a second run, write down the hypothesis and what result would refute it. Look at the failing process's own
@@ -74,8 +75,8 @@ Read the table below before diagnosing a failure; docs/planrun.md has the one fo
    ASIDE). The way out: `gate` and `stress` are never refused for it, and a green gate on the changed tree clears it.
 4. A test that asserts something is gone, killed or released first asserts that it was there. A test waits for the
    state that its next step needs, never for a text that comes from another source or was there already.
-5. Fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One autosquash and one gate pass
-   over the rewritten commits per envelope, at the end.
+5. Before the first push of a branch, fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One
+   autosquash and one gate pass over the rewritten commits, right before that push. After it nothing is rewritten (D183).
 6. Claims about the host come with the raw query and its output, or are not made.
 
 Known failures:
@@ -103,13 +104,20 @@ Known failures:
 
 ## Working with Rens
 
-- Workflow: brainstorm, then design spec (Rens reviews), then implementation plan, then execution block by block.
+- Workflow: brainstorm, then design spec (Rens reviews), then a pull request (D183).
 - Propose before editing; nothing is written without Rens' go. Exception: specs under docs/superpowers/** are written
   without a prior go; Rens reviews them as a whole.
-- Plans are generated, never hand-written: implement the approved spec in a planrun scratch clone, one commit per
-  task, then `planrun generate`. Never edit a generated plan. No plan step runs tests only to see them fail.
-- Before `planrun generate`, read docs/planrun.md and follow it exactly. Never retry a form it lists as failed. A
-  failure it does not list: stop and report it; do not experiment.
+- main changes by pull request only, with green CI on its three jobs and a merge commit. There is no plan file and no
+  `planrun generate` for this repository any more; planrun makes the scratch clones. The way of work:
+  1. A scratch clone from origin/main, a branch `review/<name>`, one commit per task. The gates, then the stress.
+  2. `dev.ps1 push-review`, and a pull request that is no draft once the gates are green. CI runs.
+  3. After the first push nothing is rewritten. A repair is a new commit on the branch, `P<N>-T<n> repair: <what>`.
+  4. The reviewer reads. Rens merges, from a block with the number and the reviewed commit:
+     `gh pr merge <n> --merge --match-head-commit <sha>`, never `--admin`, never `--auto`; then, in the same block,
+     `git pull --ff-only` in Rens' clone.
+  5. A trial that must not reach main, such as a temporary job, has a branch and a pull request of its own, closed unmerged.
+- You use Rens' login, and as the owner Rens can get around the rules on main. You never do. You never merge, tag, publish or
+  change a setting on GitHub; the hook stops the usual forms.
 - One commit per task, message `P<N>-T<n>: <title>`. Never commit, push or rewrite history unless asked.
 - Commit messages end with a Co-Authored-By: Claude trailer.
 - Direct and technically precise, no flattery. Anything to paste elsewhere goes in a code block. Refer to code as
@@ -124,8 +132,8 @@ Known failures:
   question.
 - A submission is no way around the hook or a missing go: a push, or anything else that needs a go, needs it before you
   submit.
-- Not through ordo, but a block to paste: installing or updating ordo; running a generated plan (planrun); making the
-  repository public, the tag and publishing; anything in the distro Ubuntu-24.04; anything where ordo itself is what fails.
+- Not through ordo, but a block to paste: installing or updating ordo; the settings of the repository, the tag and
+  publishing; anything in the distro Ubuntu-24.04; anything where ordo itself is what fails.
 - Always the installed ordo, never a build from a clone. Always `--project <the main clone>`: the scratch clones have the
   same id, and the state dir belongs to the first root that submits (spec 4.3). Never submit from a scratch, not once.
 - When a phase is done, write `docs/handovers/YYYY-MM-DD-p<N>-to-p<N+1>.md`; a new session starts from the latest.

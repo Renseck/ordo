@@ -220,6 +220,15 @@ fn a_project_that_cannot_be_opened_leaves_the_console_where_it_was() {
     assert!(o.see().contains("the console stays here: exit 10"));
     go(&mut o, &root.join("repo"));
     assert!(o.see().contains("shows this project already"));
+    // In another spelling too (D182), through a folder that exists: Linux resolves no `..` after
+    // one that does not.
+    go(&mut o, &root.join("repo-bad"));
+    assert!(o.see().contains("the console stays here: exit 10"));
+    go(
+        &mut o,
+        &root.join("repo-bad").join("..").join("repo").join("."),
+    );
+    assert!(o.see().contains("shows this project already"));
     // Another client has it.
     let dir = dir_of(&o.f, "second");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));

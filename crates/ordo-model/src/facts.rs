@@ -348,6 +348,8 @@ pub struct ShellFacts {
 /// What `doctor` says of the project's state dir, once both are known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct StoreFacts {
+    /// Why a command that writes refuses this folder for the project id (exit 13); `None` when none does.
+    pub root_error: Option<String>,
     /// Whether lock state can be read here (D15).
     pub locks_observable: bool,
     /// Whether an operator client runs; `None` when that cannot be known.
@@ -471,6 +473,7 @@ mod tests {
         }
         for name in [
             "state_dir_error",
+            "root_error",
             "override",
             "definitions.error",
             "definitions.ref",

@@ -93,6 +93,28 @@ fn doctor_and_status_show_every_field_and_their_json() {
 }
 
 #[test]
+fn a_folder_that_the_state_dir_refuses_now_is_told_as_doctor_does_d182() {
+    let Some(mut o) = Operated::new("health-root") else {
+        return;
+    };
+    // The entry of this folder is taken out while the console runs.
+    let other = o.f.slashes(&o.f.root.join("other"));
+    let file =
+        serde_json::json!({ "id": "example", "roots": [{ "path": other, "first_seen": "" }] });
+    let at = o.f.store().dir().join("project.json");
+    std::fs::write(&at, file.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    o.typed("7");
+    o.see();
+    o.typed("/root_error");
+    o.key(KeyCode::Enter);
+    let seen = o.see();
+    assert!(
+        seen.contains("REFUSED") && seen.contains("already used by"),
+        "{seen}"
+    );
+}
+
+#[test]
 fn x_deletes_what_is_left_only_after_a_yes_d112() {
     let Some(mut o) = Operated::with("health-left", project) else {
         return;

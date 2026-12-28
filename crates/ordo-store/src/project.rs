@@ -15,6 +15,7 @@ use ordo_model::RunRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{free_id, random_hex, write_atomic};
+use crate::root::{named, same_folder};
 
 /// A journal event: `t`, `mono_ms`, `ev` and event-specific fields (spec section 12.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,7 +71,7 @@ pub struct Root {
 
 /// A root that is neither the first, nor listed, nor a declared clone (exit 13).
 #[derive(Debug, thiserror::Error)]
-#[error("project id {id} is already used by {known}; {root} is not a declared clone")]
+#[error("project id {id} is already used by {known}; {root} is not a declared clone{clones}")]
 pub struct Collision {
     /// The project id.
     pub id: String,
@@ -78,6 +79,8 @@ pub struct Collision {
     pub known: String,
     /// The root refused.
     pub root: String,
+    /// What is wrong with the declared clones; empty when nothing is.
+    pub clones: String,
 }
 
 /// A project's state dir.
@@ -401,54 +404,79 @@ impl ProjectStore {
         serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    /// The collision check: accepts `root` when it is the first, already listed, or in
-    /// `clones`; records it; otherwise refuses naming the known roots.
+    /// The collision check: accepts `root`, an absolute path, when it is the first, already
+    /// listed, or in `clones`, in whatever spelling (D182); records a new one; otherwise refuses
+    /// naming the known roots.
     pub fn check_root(
         &self,
         id: &str,
-        root: &str,
+        root: &Path,
         clones: &[String],
         now: &str,
     ) -> Result<(), CheckRootError> {
-        let path = self.dir.join("project.json");
-        let mut file = match std::fs::read_to_string(&path) {
-            Ok(t) => serde_json::from_str::<ProjectFile>(&t).map_err(|e| {
-                CheckRootError::Io(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("project.json: {e}"),
-                ))
-            })?,
+        let (mut file, listed) = self.look_at_root(id, root, clones)?;
+        if listed {
+            return Ok(());
+        }
+        let path = root.to_str().ok_or(CheckRootError::NotUnicode)?.to_owned();
+        file.roots.push(Root {
+            path,
+            first_seen: now.into(),
+        });
+        let mut bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        write_atomic(&self.tmp(), &self.dir.join("project.json"), &bytes)?;
+        Ok(())
+    }
+
+    /// What [`ProjectStore::check_root`] would say, without recording anything.
+    pub fn would_accept(
+        &self,
+        id: &str,
+        root: &Path,
+        clones: &[String],
+    ) -> Result<(), CheckRootError> {
+        self.look_at_root(id, root, clones).map(drop)
+    }
+
+    /// The file, and whether it has `root` already; an error when `root` is refused.
+    fn look_at_root(
+        &self,
+        id: &str,
+        root: &Path,
+        clones: &[String],
+    ) -> Result<(ProjectFile, bool), CheckRootError> {
+        // As text it would be the same as another one.
+        let shown = root.to_str().ok_or(CheckRootError::NotUnicode)?;
+        let file = match std::fs::read_to_string(self.dir.join("project.json")) {
+            Ok(t) => serde_json::from_str::<ProjectFile>(&t)
+                .map_err(|e| CheckRootError::Io(io::Error::new(io::ErrorKind::InvalidData, e)))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => ProjectFile {
                 id: id.into(),
                 roots: Vec::new(),
             },
             Err(e) => return Err(CheckRootError::Io(e)),
         };
-        if file.roots.iter().any(|r| r.path == root) {
-            return Ok(());
+        let is_root = |path: &str| same_folder(Path::new(path), root);
+        if file.roots.iter().any(|r| is_root(&r.path)) {
+            return Ok((file, true));
         }
-        let allowed = file.roots.is_empty() || clones.iter().any(|c| c == root);
-        if !allowed {
-            let known = file
-                .roots
-                .iter()
-                .map(|r| r.path.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(CheckRootError::Collision(Collision {
-                id: id.into(),
-                known,
-                root: root.into(),
-            }));
+        if file.roots.is_empty() || clones.iter().any(|c| is_root(c)) {
+            return Ok((file, false));
         }
-        file.roots.push(Root {
-            path: root.into(),
-            first_seen: now.into(),
-        });
-        let mut bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
-        bytes.push(b'\n');
-        write_atomic(&self.tmp(), &path, &bytes)?;
-        Ok(())
+        let known: Vec<_> = file.roots.iter().map(|r| named(&r.path)).collect();
+        let relative = clones.iter().filter(|c| !Path::new(c).is_absolute());
+        let relative: Vec<_> = relative.map(|c| named(c)).collect();
+        let clones = match relative.is_empty() {
+            true => String::new(),
+            false => format!("; [[clones]] has {}", relative.join(", ")),
+        };
+        Err(CheckRootError::Collision(Collision {
+            id: id.into(),
+            known: known.join(", "),
+            root: shown.into(),
+            clones,
+        }))
     }
 }
 
@@ -458,6 +486,9 @@ pub enum CheckRootError {
     /// Another root uses this id.
     #[error(transparent)]
     Collision(#[from] Collision),
+    /// The root cannot be stored as text.
+    #[error("the path of this folder is not valid Unicode, and ordo stores it as text")]
+    NotUnicode,
     /// `project.json` could not be read or written.
     #[error("project.json: {0}")]
     Io(#[from] io::Error),
@@ -668,16 +699,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(s.dir());
     }
 
+    const NOW: &str = "2026-12-19T00:00:00.000Z";
+
+    /// A store, and folders `a` and `b` beside its files.
+    fn with_folders(tag: &str) -> (ProjectStore, std::path::PathBuf, std::path::PathBuf) {
+        let s = store(tag);
+        let _ = std::fs::remove_dir_all(s.dir());
+        let dir = crate::root::absolute(s.dir()).unwrap_or_else(|e| panic!("{e}"));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{e}"));
+        }
+        (s, a, b)
+    }
+
+    fn roots(s: &ProjectStore) -> Vec<String> {
+        let file = s.roots().unwrap_or_else(|e| panic!("{e}"));
+        file.roots.into_iter().map(|r| r.path).collect()
+    }
+
+    /// What a refusal says.
+    fn refusal(r: Result<(), CheckRootError>) -> String {
+        match r {
+            Err(e @ CheckRootError::Collision(_)) => e.to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_new_root_is_refused_unless_first_listed_or_a_declared_clone() {
-        let s = store("roots");
-        let now = "2026-12-19T00:00:00.000Z";
-        assert!(s.check_root("p", "/a", &[], now).is_ok());
-        assert!(s.check_root("p", "/a", &[], now).is_ok());
-        let refused = s.check_root("p", "/b", &[], now);
-        assert!(matches!(refused, Err(CheckRootError::Collision(_))));
-        assert!(s.check_root("p", "/b", &["/b".into()], now).is_ok());
-        assert!(s.check_root("p", "/b", &[], now).is_ok());
+        let (s, a, b) = with_folders("roots");
+        let text = |p: &Path| p.display().to_string();
+        assert!(s.would_accept("p", &a, &[]).is_ok());
+        assert!(
+            !s.dir().join("project.json").exists(),
+            "a look records nothing"
+        );
+        assert!(s.check_root("p", &a, &[], NOW).is_ok());
+        assert!(s.check_root("p", &a, &[], NOW).is_ok());
+        for refused in [
+            s.would_accept("p", &b, &[]),
+            s.check_root("p", &b, &[], NOW),
+        ] {
+            let why = refusal(refused);
+            assert!(why.contains(&text(&a)) && why.contains(&text(&b)), "{why}");
+        }
+        // Another folder that is declared does not let this one in.
+        refusal(s.check_root("p", &b, &[text(&s.dir().join("c"))], NOW));
+        assert_eq!(roots(&s), [text(&a)]);
+        assert!(
+            s.check_root("p", &b, &[format!("{}/", text(&b))], NOW)
+                .is_ok()
+        );
+        assert!(s.check_root("p", &b, &[], NOW).is_ok());
+        assert_eq!(roots(&s), [text(&a), text(&b)]);
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn a_root_in_another_spelling_is_accepted_and_gets_no_second_entry() {
+        let (s, a, _) = with_folders("spelling");
+        let stored = a.display().to_string().replace('\\', "/") + "/";
+        assert!(s.check_root("p", Path::new(&stored), &[], NOW).is_ok());
+        assert!(s.check_root("p", &a, &[], NOW).is_ok());
+        assert_eq!(roots(&s), [stored]);
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn a_relative_root_or_clone_fits_no_folder_and_the_refusal_names_it() {
+        let (s, a, _) = with_folders("relative");
+        let file = r#"{"id":"p","roots":[{"path":".","first_seen":"2026-12-19T00:00:00.000Z"}]}"#;
+        std::fs::write(s.dir().join("project.json"), file).unwrap_or_else(|e| panic!("{e}"));
+        let here = std::env::current_dir().unwrap_or_else(|e| panic!("{e}"));
+        for root in [&a, &here] {
+            let why = refusal(s.check_root("p", root, &["a".to_owned(), "../x".to_owned()], NOW));
+            assert!(
+                why.contains(r#"already used by "." (not absolute"#),
+                "{why}"
+            );
+            assert!(why.contains(r#"[[clones]] has "a" (not absolute"#), "{why}");
+        }
+        assert_eq!(roots(&s), ["."]);
+        // The way out is to declare the folder.
+        assert!(
+            s.check_root("p", &a, &[a.display().to_string()], NOW)
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[test]
+    fn a_root_that_is_gone_still_keeps_another_folder_out() {
+        let (s, a, b) = with_folders("gone-root");
+        assert!(s.check_root("p", &a, &[], NOW).is_ok());
+        std::fs::remove_dir(&a).unwrap_or_else(|e| panic!("{e}"));
+        refusal(s.check_root("p", &b, &[], NOW));
+        assert!(s.check_root("p", &a, &[], NOW).is_ok());
+        let _ = std::fs::remove_dir_all(s.dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_root_that_is_no_text_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let (s, _, _) = with_folders("no-text");
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/a\xff"));
+        let refused = s.check_root("p", root, &[], NOW);
+        assert!(matches!(refused, Err(CheckRootError::NotUnicode)));
         let _ = std::fs::remove_dir_all(s.dir());
     }
 }

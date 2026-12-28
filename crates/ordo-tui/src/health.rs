@@ -183,12 +183,23 @@ fn doctor(all: &mut All, diagnosis: &Diagnosis) {
             let json = serde_json::to_value(d).unwrap_or_default();
             fields(all, DOCTOR, "ordo doctor", &json);
             claude(all, &d.claude, &d.version);
+            if d.store.as_ref().is_some_and(|s| s.root_error.is_some()) {
+                refused(all);
+            }
         }
         Err(f) => {
             let why = told(f);
             let state = mark(Token::Integrity, "unreadable");
             all.add(DOCTOR, "ordo doctor", state, &why, line("error", &why));
         }
+    }
+}
+
+/// Its field `root_error` when it has one: this console still runs, and nothing starts in it.
+fn refused(all: &mut All) {
+    let id = format!("{DOCTOR} root_error");
+    if let Some(item) = all.items.iter_mut().find(|i| i.id == id) {
+        item.cells[2] = mark(Token::Integrity, "REFUSED");
     }
 }
 

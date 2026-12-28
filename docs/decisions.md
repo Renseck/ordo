@@ -2266,7 +2266,7 @@ Rejected:
 - `disable_raw_mode` in the handler: it takes a lock, which a signal handler may not.
 - Panic text on the console's screen: it can hold a value that no redaction saw.
 
-## D144 Guard rails for the agent (amended by D159, D160, D166)
+## D144 Guard rails for the agent (amended by D159, D160, D166, D183)
 
 Decision: an agent runs cargo, repeats, WSL and CI pushes only through `tools/dev.ps1` (P2-T44). It sets the registry
 PATH and `ORDO_REQUIRE_SHELLS=1`, runs in a planrun scratch clone only, and keeps a ledger in `target/dev`: the tree
@@ -2696,7 +2696,7 @@ Rejected:
 - Keeping the PC awake during a run: it changes how the machine of the human behaves, and a lid or a battery sleeps anyway.
 - Taking a jump of the clock for a sleep: a stall of the machine looks the same.
 
-## D160 The gate tells of a task number out of order (amends D144)
+## D160 The gate tells of a task number out of order (amends D144; amended by D183)
 
 Decision: `dev.ps1 gate` writes one line when a commit that origin/main does not have carries a task number that does not
 follow the last one of its phase. It refuses nothing, and the exit code is that of the gate. The line comes back at every
@@ -3029,7 +3029,7 @@ Rejected:
 - The same for every build of a clone: whoever builds has the runtime, from the same tools.
 - A sentence in the manual that asks for the runtime: a program that does not start tells nobody to read it.
 
-## D180 `push-review` updates a review branch that is there (amends D145)
+## D180 `push-review` updates a review branch that is there (amends D145; amended by D183)
 
 Decision: `push-review` also pushes to a `review/` branch that exists, when that is a fast-forward. It prints the old and
 the new commit, and it never forces.
@@ -3058,3 +3058,53 @@ Rejected:
 
 - A file hand-off: its folders are absolute paths, and the file is public.
 - `routed = true`: the agent runs `pwsh` itself too, for the tools of this repository.
+
+## D182 One folder is one root, in whatever spelling
+
+Decision: the collision check (spec 4.3) compares folders and not text. One function does it,
+`ordo_store::root::same_folder`: two paths are the same folder when the file system resolves both to one place, and when
+it cannot resolve one of them, when their absolute spelling is the same. An error never makes two paths one.
+
+- It decides for the stored roots, the declared `[[clones]]`, the line "this console" in 9 Settings, and a project switch
+  to the project that is shown already.
+- A root is made absolute when the project is loaded, so that is what is stored and shown: without `.`, `..`, a separator
+  at its end, or `\\?\` before a drive. The last stays when the path would name another folder without it.
+- A stored root or a clone that is not absolute fits no folder, and the refusal names it. ordo used to store `--project .`
+  as `.`, which every clone fits. The way out is a line in `[[clones]]`.
+- A stored entry is not rewritten: it is compared right, and the state dir stays as an older ordo left it.
+- A root that is not valid Unicode is refused: as text, two such folders can be the same one.
+- `ordo doctor` has a new field `root_error` with what the check would refuse; 7 Health shows it. Neither records a root.
+
+Rationale: on 2026-12-28 the first block for ordo itself was submitted from Git Bash, which gave the root with slashes. The
+console found the same folder with backslashes and refused it.
+
+Rejected:
+
+- Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
+- The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.
+
+## D183 main changes by pull request (amends D144, D160, D180)
+
+Decision (Rens, 2026-12-28, with the repository public): main takes only a pull request with green CI on
+`check (windows-latest)`, `check (ubuntu-latest)` and `musl`, and only as a merge commit. The agent's own commits are in it, as
+they were tested. Rens merges.
+
+- There is no plan file and no `planrun generate` for this repository any more. planrun makes the scratch clones. Until now
+  a plan carried the commits to main, and the review push was a pull request that was closed unmerged.
+- After the first push of a branch nothing is rewritten: a repair is a commit of its own, named after its task. So
+  `push-review` never has to force (D180).
+- A trial that must not reach main has a branch and a pull request of its own, and that one is closed unmerged.
+- The merge names the commit that was reviewed: `gh pr merge <n> --merge --match-head-commit <sha>`. GitHub refuses it when
+  the branch has moved.
+- Rens is the owner and can get around the rules on main; the agent has the same login. So the hook (D144) stops the
+  agent's `gh pr merge`, `gh repo edit` and `delete`, the writing verbs of `gh release`, `gh workflow run`, and `gh api` with
+  another method than GET or with fields. It is a guard against mistakes, as before.
+- The line of the gate on task numbers (D160) stays as a hint: nothing refuses such an order any more.
+
+Rationale: the repository is public, so its main needs a rule that GitHub keeps. A plan and a review push were two ways of
+bringing the same commits, and `planrun generate` took most of an hour.
+
+Rejected:
+
+- Squash or rebase merges: the commits on main would not be those that the gates and CI saw.
+- A required approval: Rens is the only one who could give it, and is the author on GitHub too.

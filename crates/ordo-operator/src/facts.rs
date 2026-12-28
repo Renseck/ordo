@@ -981,9 +981,9 @@ fn known(
             return;
         }
     };
-    let here = session.project().root.to_string_lossy().into_owned();
+    let here = session.project().root.clone();
     for root in file.roots {
-        let here = own && root.path == here;
+        let here = own && ctx::same_folder(Path::new(&root.path), &here);
         all.push(KnownProject {
             id: file.id.clone(),
             root: root.path,
@@ -1121,6 +1121,7 @@ fn store_facts(
     let store = ProjectStore::new(dir);
     let leftovers = runs::all_leftovers(&store);
     StoreFacts {
+        root_error: ctx::root_error(project, &store),
         locks_observable,
         operator_client_running,
         mode,
