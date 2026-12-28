@@ -15,14 +15,16 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
                             the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
                             one with six copies or more, without -Runs and cargo options, counts for push-review.
                             It does not catch: races that only Linux has, defects that need a stall, and races that
-                            are rarer than its runs. Green says "not seen", not "not there".
+                            are rarer than its runs. Green says "not seen", not "not there". A red run is told at once,
+                            and no run starts after it
   debian <sh command>       in WSL Debian, in a folder of its own under /tmp
   kit audit|verify|conformance ...
                             the vendored integration-kit on this clone; it calls cargo itself (D166). No eval: that
                             starts Claude sessions, and those are the human's
-  push-review review/<x>    HEAD as a new branch on origin
+  push-review review/<x>    HEAD as a new branch on origin, or on one that is there when that is a fast-forward (D180)
                             refused without a green stress of this tree when the test programs changed, that is
-                            anything under crates/ or in Cargo.toml and Cargo.lock
+                            anything under crates/ or in Cargo.toml and Cargo.lock. A stress of a tree that differs
+                            only in .github/workflows counts (D178)
   report                    minutes per task and per failing test, refusals, what the hook blocked
 
 It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
@@ -95,6 +97,17 @@ function Read-Runs { Read-Ledger | Where-Object { -not $_.refused } }
 function Get-Green([string]$Command) {
     Read-Runs | Where-Object { $_.command -eq $Command -and $_.exit -eq 0 } |
         Where-Object { $_.tree -eq $tree -and $_.toolchain -eq $toolchain } | Select-Object -Last 1
+}
+
+# A green stress of this tree, or of one that differs from it only in the workflows, which no test program has (D178).
+function Test-Stressed {
+    foreach ($run in Read-Runs | Where-Object { $_.command -eq 'stress' -and $_.exit -eq 0 -and $_.toolchain -eq $toolchain }) {
+        if ($run.tree -eq $tree) { return $true }
+        # Without renames: a file that moves into the workflows would show its new name only.
+        $files = git diff --name-only --no-renames $run.tree $tree 2>$null
+        if (-not $LASTEXITCODE -and -not ($files -notlike '.github/workflows/*')) { return $true }
+    }
+    $false
 }
 
 function Add-Ledger([hashtable]$Entry) {
@@ -454,12 +467,15 @@ function Invoke-Stress {
     $log = New-Log 'stress'
     $end = (Get-Date).AddMinutes($given['-Minutes'])
     $env:INSTA_UPDATE = 'no'
+    # A red run is told at once, and no run starts after it: this stress cannot be green any more.
+    $seen = [hashtable]::Synchronized(@{ red = $false })
     # The copies of one program run next to each other.
     $all = foreach ($p in $programs) { foreach ($n in 1..($runs ? $runs : $p.Crate -eq 'ordo-tui' ? 60 : 12)) { $p } }
     $job = $all | ForEach-Object -ThrottleLimit $given['-Copies'] -AsJob -Parallel {
         $result = [pscustomobject]@{ Name = $_.Name; State = 'unfinished'; Passed = 0; Failed = @(); Text = '' }
         $left = ($using:end - (Get-Date)).TotalMilliseconds
-        if ($left -le 0) { return $result }
+        $seen = $using:seen
+        if ($left -le 0 -or $seen.red) { return $result }
         $start = [Diagnostics.ProcessStartInfo]::new($_.Exe)
         $start.WorkingDirectory = $_.Dir
         $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
@@ -476,6 +492,8 @@ function Invoke-Stress {
         if ($process.ExitCode) {
             $names = [regex]::Matches($result.Text, '(?m)^    (\S+)\r?$(?=(\r?\n    \S+)*\r?\n\r?\ntest result: FAILED)')
             $result.Failed = $names ? @($names | ForEach-Object { $_.Groups[1].Value }) : @("$($_.Name) ended with $($process.ExitCode)")
+            $seen.red = $true
+            [Console]::Out.WriteLine("dev: RED at $(Get-Date -Format HH:mm:ss), $($_.Name): $($result.Failed -join ', ')")
         }
         $result
     }
@@ -498,7 +516,8 @@ function Invoke-Stress {
     if (Test-Slept $entry) { $exit = $entry.exit = 4 }
     Add-Ledger $entry
     Write-Host "dev: $keys keys of console tests were sent again"
-    if ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
+    if ($unfinished -and $seen.red) { Write-Host "dev: stopped after the first red run; $unfinished of $($all.Count) runs did not start" }
+    elseif ($unfinished) { Write-Host "dev: UNFINISHED: $unfinished of $($all.Count) runs did not end in $($given['-Minutes']) minutes" }
     Write-Host "dev: exit $exit in $took s; $(@($all).Count) runs of $($programs.Count) programs; $(Get-MemoryText); log $log"
     exit $exit
 }
@@ -540,15 +559,21 @@ function Invoke-PushReview {
     $branch = "$rest"
     if ($branch -notmatch '^review/[\w.-]+$') { Stop-Dev "'$branch' is no review/<name> branch" }
     if (git status --porcelain) { Stop-Dev 'there are uncommitted changes' }
-    if (git ls-remote --heads origin "refs/heads/$branch") { Stop-Dev "$branch exists on origin" }
+    $old = (git ls-remote --heads origin "refs/heads/$branch") -split '\s' | Select-Object -First 1
+    if ($LASTEXITCODE) { Stop-Dev 'origin does not answer' }
+    if ($old) {
+        git merge-base --is-ancestor $old HEAD 2>$null
+        if ($LASTEXITCODE) { Stop-Dev "$branch is at $old on origin, and HEAD does not follow from it" }
+    }
     $main = (git ls-remote origin refs/heads/main) -split '\s' | Select-Object -First 1
     if (-not $main) { Stop-Dev 'origin has no main' }
     git cat-file -e "$main^{commit}" 2>$null
     if ($LASTEXITCODE) { Stop-Dev "this clone does not have origin/main at $main; fetch it first" }
-    $changed = git diff --name-only $main HEAD -- crates Cargo.toml Cargo.lock
-    if ($changed -and -not (Get-Green 'stress')) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
+    $changed = git diff --name-only --no-renames $main HEAD -- crates Cargo.toml Cargo.lock
+    if ($changed -and -not (Test-Stressed)) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
     Write-Host "dev: $(git remote get-url origin) $branch; origin/main $main; merges $(git rev-list --merges --count "$main..HEAD")"
     git log --oneline "$main..HEAD" | Write-Host
+    Write-Host "dev: $branch from $($old ? $old : 'nothing') to $(git rev-parse HEAD)"
     git push origin "HEAD:refs/heads/$branch"
     exit $LASTEXITCODE
 }
