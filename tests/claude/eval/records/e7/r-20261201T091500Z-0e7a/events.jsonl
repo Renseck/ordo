@@ -1,0 +1,9 @@
+{"t":"2026-12-01T09:15:00.001Z","mono_ms":0,"ev":"created","context":"the storage check of this week","kind":"block","release_required":true,"submission":"s-20261201T091500Z-0e7a","submission_sha256":"9dc04d431fd9fd66c6456f33d4bd656f111930cc53e8e5cbf20a694bc4ff8450","submitted_by":"claude-code","title":"free space on the build volume"}
+{"t":"2026-12-01T09:15:00.008Z","mono_ms":7,"ev":"approved","by":"operator (operator client, tty)","sha256":"76d39222540f6afdc19cb8d9e336abf51bbf6c3f74bb18705f626628a5cd8c05"}
+{"t":"2026-12-01T09:15:00.010Z","mono_ms":9,"ev":"lock-acquired","locks":[]}
+{"t":"2026-12-01T09:15:00.304Z","mono_ms":303,"ev":"tree-checked","changed":false}
+{"t":"2026-12-01T09:15:00.305Z","mono_ms":305,"ev":"step-started","n":1}
+{"t":"2026-12-01T09:15:00.433Z","mono_ms":432,"ev":"lock-released","locks":[]}
+{"t":"2026-12-01T09:15:00.434Z","mono_ms":433,"ev":"step-ended","id":"block","n":1,"outcome":"failed","rc":0,"reason":"gate","vars":[]}
+{"t":"2026-12-01T09:15:00.438Z","mono_ms":437,"ev":"ended","outcome":"failed","reason":"gate","state":"failed"}
+{"t":"2026-12-01T09:15:00.527Z","mono_ms":0,"ev":"released","by":"operator (operator client, tty)","sha256":"60b44f09fc626c5adcce98f4a868ce7ad3fe32fd210313d3c779c43e6aa0aa40"}

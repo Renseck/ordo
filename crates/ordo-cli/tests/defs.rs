@@ -199,3 +199,35 @@ fn a_block_whose_preparation_fails_after_the_take_ends_rejected_d134() {
     let left = std::fs::read_dir(&queue).map(Iterator::count).unwrap_or(0);
     assert_eq!(left, 0, "the entry is still taken");
 }
+
+/// A dirty tree is one kind of refusal, a check of it that failed another (D169).
+#[test]
+fn a_dirty_tree_and_a_check_that_failed_have_reasons_of_their_own() {
+    let f = Fixture::new("defs-dirty");
+    let repo = f.repo().to_string_lossy().replace('\\', "/");
+    f.edit_project(
+        "[executors.box]\n",
+        &format!("workdir = \"{repo}\"\ngit = \"git\"\n\n[executors.box]\n"),
+    );
+    f.edit_project(
+        "[policy.adhoc]\ndirty = \"flag\"",
+        "[policy.adhoc]\ndirty = \"refuse\"",
+    );
+    f.put("settings.conf", "a\n");
+    f.commit_all();
+    let refused = || {
+        let id = common::submit(&f, BLOCK);
+        let mut pty = f.pty(&["approve", &id]);
+        assert_eq!(pty.wait(), 11, "{}", pty.text());
+        let v = f.run(&["show", &id, "--json"], "");
+        let v: serde_json::Value =
+            serde_json::from_str(&common::out(&v)).unwrap_or_else(|e| panic!("{e}"));
+        v["reason"].as_str().unwrap_or_default().to_owned()
+    };
+    f.put("settings.conf", "another\n");
+    assert_eq!(refused(), "policy-dirty");
+    f.put("settings.conf", "a\n");
+    // Without an index git cannot tell what is dirty.
+    f.put(".git/index", "no index");
+    assert_eq!(refused(), "policy-dirty-check-failed");
+}

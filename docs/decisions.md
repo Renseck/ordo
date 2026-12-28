@@ -2866,3 +2866,17 @@ Rationale: D132 left both for P4, and rule 17.1 wants a place or a decision for 
 Rejected:
 
 - A form for `ordo claude plugin`: an operator has nothing to do with it.
+
+## D169 A dirty tree ends a run with `policy-dirty` (proposed)
+
+Decision: the reason of a run that is refused because its executor's tree is dirty is `policy-dirty`, as S11.3 and
+S12.3 say. Until P4-T13 it was `policy-dirty-check-failed`: the names of the dirty files are in the field `error` of
+the tree, and the reason was taken from that field alone. The exit code, 11, does not change, and a record that was
+written before keeps its reason.
+
+Rationale: `policy-dirty-check-failed` means that git could not tell. An agent that reads it looks for a fault in git,
+where the human only has to commit or to put a file back. The canned record of eval e6 made it visible.
+
+Rejected:
+
+- A reason for old records as they are read: a record is shown as it was written.
