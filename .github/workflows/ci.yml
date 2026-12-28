@@ -34,3 +34,20 @@ jobs:
       # The contract of the integration-kit (C0-C9), with the generator's check.
       - run: ./claude-kit/tools/Invoke-Kit.ps1 audit -Project . -Run
         shell: pwsh
+
+  # TEMPORARY, never for main: the whole test suite on the target that a release would ship for Linux.
+  musl:
+    runs-on: ubuntu-latest
+    env:
+      ORDO_REQUIRE_SHELLS: "1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - run: cargo test --locked --no-fail-fast --target x86_64-unknown-linux-musl
+      - run: cargo test --locked --no-fail-fast --target x86_64-unknown-linux-musl -p ordo-cli --features conformance --bins --test claude_hook
+        if: ${{ !cancelled() }}
+      - run: ldd target/x86_64-unknown-linux-musl/debug/ordo || true
+        if: ${{ !cancelled() }}
