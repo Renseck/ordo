@@ -2696,7 +2696,7 @@ Rejected:
 - Keeping the PC awake during a run: it changes how the machine of the human behaves, and a lid or a battery sleeps anyway.
 - Taking a jump of the clock for a sleep: a stall of the machine looks the same.
 
-## D160 The gate tells of a task number out of order (amends D144; amended by D183)
+## D160 The gate tells of a task number out of order (amends D144; amended by D183; withdrawn by D184)
 
 Decision: `dev.ps1 gate` writes one line when a commit that origin/main does not have carries a task number that does not
 follow the last one of its phase. It refuses nothing, and the exit code is that of the gate. The line comes back at every
@@ -3099,7 +3099,7 @@ they were tested. Rens merges.
 - Rens is the owner and can get around the rules on main; the agent has the same login. So the hook (D144) stops the
   agent's `gh pr merge`, `gh repo edit` and `delete`, the writing verbs of `gh release`, `gh workflow run`, and `gh api` with
   another method than GET or with fields. It is a guard against mistakes, as before.
-- The line of the gate on task numbers (D160) stays as a hint: nothing refuses such an order any more.
+- The line of the gate on task numbers (D160) stays as a hint: nothing refuses such an order any more. (D184 took it out.)
 
 Rationale: the repository is public, so its main needs a rule that GitHub keeps. A plan and a review push were two ways of
 bringing the same commits, and `planrun generate` took most of an hour.
@@ -3108,3 +3108,10 @@ Rejected:
 
 - Squash or rebase merges: the commits on main would not be those that the gates and CI saw.
 - A required approval: Rens is the only one who could give it, and is the author on GitHub too.
+
+## D184 The gate says nothing about task numbers any more (withdraws D160)
+
+Decision: the line of `dev.ps1 gate` on a task number out of order is gone. (The reviewer, 2026-12-28)
+
+Rationale: it was there for `planrun generate`, which wants numbers that rise in commit order. This repository generates no plans
+any more (D183), and a repair carries the number of its task, whatever came between.
