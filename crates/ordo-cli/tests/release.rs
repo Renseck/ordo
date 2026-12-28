@@ -1,5 +1,6 @@
 //! tools/release.ps1, the steps of a release (spec 19, D172, D173): on the archive of this system,
-//! and on made clones and folders. A stub stands in for `gh`.
+//! and on made clones and folders. Then the workflows: what every one of them keeps to, and the
+//! script that makes the draft. A stub stands in for `gh`.
 
 mod common;
 
@@ -205,6 +206,19 @@ fn the_files_are_gathered_only_when_every_hash_is_right() {
     refused("is not the file that was hashed");
 }
 
+/// Writes a program that is a script, and gives its folder.
+fn stub(f: &Fixture, file: &str, text: &str) -> PathBuf {
+    let stubs = f.root.join("stubs");
+    write(&stubs.join(file), text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(stubs.join(file), mode).unwrap_or_else(|e| panic!("{e}"));
+    }
+    stubs
+}
+
 /// Answers the two questions of `check`.
 const GH_PS1: &str = r#"Add-Content $env:STUB_LOG "gh $args"
 if ($env:STUB_FAIL) { exit 1 }
@@ -220,20 +234,12 @@ case "$*" in */compare/*) echo "$STUB_STANDS" ;; *) echo "$STUB_RUNS" ;; esac
 #[test]
 fn a_tag_is_refused_unless_version_main_and_ci_are_right() {
     let f = Fixture::new("release-check");
-    let stubs = f.root.join("stubs");
     let (file, text) = if cfg!(windows) {
         ("gh.ps1", GH_PS1)
     } else {
         ("gh", GH_SH)
     };
-    write(&stubs.join(file), text);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(stubs.join(file), mode).unwrap_or_else(|e| panic!("{e}"));
-    }
-    let mut path = vec![stubs];
+    let mut path = vec![stub(&f, file, text)];
     path.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     ));
@@ -286,4 +292,138 @@ fn a_tag_is_refused_unless_version_main_and_ci_are_right() {
     ] {
         assert!(calls.contains(&asked), "{asked}: {calls}");
     }
+}
+
+/// Every workflow file: its name and its text.
+fn workflows() -> Vec<(String, String)> {
+    let dir = repository().join(".github/workflows");
+    let files = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let read = |f: std::io::Result<std::fs::DirEntry>| {
+        let path = f.unwrap_or_else(|e| panic!("{e}")).path();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        (name.into_owned(), text)
+    };
+    files.map(read).collect()
+}
+
+#[test]
+fn every_action_has_a_commit_and_one_job_may_write() {
+    let all = workflows();
+    let of = |name: &str| {
+        let found = all.iter().find(|(n, _)| n == name);
+        &found.unwrap_or_else(|| panic!("no {name}")).1
+    };
+    let mut actions = 0;
+    for (name, text) in &all {
+        for line in text.lines().map(str::trim) {
+            // YAML ends an unquoted value at ` #` and refuses `: ` in it; GitHub then starts no job.
+            if let Some(run) = line.trim_start_matches("- ").strip_prefix("run: ") {
+                let plain = !run.contains(": ") && !run.contains(" #") && !run.ends_with(':');
+                assert!(plain, "{name}: write it as a block: {line}");
+            }
+            let Some(used) = line.trim_start_matches("- ").strip_prefix("uses: ") else {
+                continue;
+            };
+            if used.starts_with("./.github/workflows/") {
+                continue;
+            }
+            let (_, pin) = used
+                .split_once('@')
+                .unwrap_or_else(|| panic!("{name}: {line}"));
+            let (sha, tag) = pin
+                .split_once(" # v")
+                .unwrap_or_else(|| panic!("{name}: {line}"));
+            let hex = sha.bytes().all(|b| b.is_ascii_hexdigit());
+            assert!(sha.len() == 40 && hex && !tag.is_empty(), "{name}: {line}");
+            assert!(used.starts_with("actions/"), "{name}: {line}");
+            actions += 1;
+        }
+        assert!(
+            text.contains("\npermissions:\n  contents: read\n"),
+            "{name}"
+        );
+        assert!(!text.contains("|| true"), "{name}");
+    }
+    assert!(actions >= 8, "{actions}");
+    let writes: usize = all.iter().map(|(_, t)| t.matches(": write").count()).sum();
+    assert_eq!(writes, 1);
+    let release = of("release.yml");
+    let draft = &release[release
+        .find("\n  draft:\n")
+        .unwrap_or_else(|| panic!("no draft"))..];
+    assert!(draft.contains("contents: write"));
+    assert!(!draft.contains("checkout") && !draft.contains("release.ps1"));
+    assert!(release.contains("tags: [\"v*.*.*\"]") && !release.contains("branches:"));
+    assert!(!of("build.yml").contains("/cache@"));
+}
+
+/// The list of releases, and what `release create` was called with.
+const GH_DRAFT: &str = r#"#!/bin/sh
+for word in "$@"; do printf '%s\n' "$word"; done >>"$STUB_LOG"
+[ "$1" != api ] || printf '%s' "$STUB_THERE"
+"#;
+
+#[test]
+fn the_draft_has_every_file_and_never_replaces_a_release() {
+    let Some(bash) = for_test(Shell::Bash) else {
+        return;
+    };
+    let f = Fixture::new("release-draft");
+    let release = std::fs::read_to_string(repository().join(".github/workflows/release.yml"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (_, script) = release
+        .split_once("        run: |\n          cd release\n")
+        .unwrap_or_else(|| panic!("no script"));
+    let script: String = script
+        .lines()
+        .map(|l| format!("{}\n", l.trim_start()))
+        .collect();
+    f.file("draft.sh", &format!("cd release\n{script}"));
+    write(&f.root.join("release/a.zip"), "a");
+    write(&f.root.join("release/b.json"), "b");
+    let sums = ["a.zip", "b.json"].map(|n| format!("{}  {n}\n", sha256_hex(&n.as_bytes()[..1])));
+    write(&f.root.join("release/SHA256SUMS"), &sums.concat());
+    stub(&f, "gh", GH_DRAFT);
+    let run = |tag: &str, there: &str| {
+        let _ = std::fs::remove_file(f.root.join("calls"));
+        let mut c = Command::new(&bash);
+        // As GitHub starts `shell: bash`. The runner's tools are on no PATH of Windows.
+        c.args(["--noprofile", "--norc", "-c"])
+            .arg("PATH=$PWD/stubs:/usr/bin:/bin:$PATH; exec bash --noprofile --norc -eo pipefail draft.sh")
+            .current_dir(&f.root)
+            .env("STUB_LOG", "../calls")
+            .env("STUB_THERE", there)
+            .env("GITHUB_REPOSITORY", "one/two")
+            .env("GITHUB_REF_NAME", tag)
+            .env("COMMIT", "c0ffee");
+        let o = c.output().unwrap_or_else(|e| panic!("{e}"));
+        let calls = std::fs::read_to_string(f.root.join("calls")).unwrap_or_default();
+        (code(&o), out(&o) + &err(&o), calls)
+    };
+
+    let (exit, said, calls) = run("v1.2.3-rc.1", "");
+    assert_eq!(exit, 0, "{said}");
+    let words = "release\ncreate\nv1.2.3-rc.1\n./SHA256SUMS\n./a.zip\n./b.json\n--repo\none/two\n\
+                 --draft\n--verify-tag\n--prerelease\n--title\nv1.2.3-rc.1\n--notes\nCommit c0ffee\n";
+    assert!(calls.ends_with(words), "{calls}");
+    let (exit, said, calls) = run("v1.2.3", "");
+    assert_eq!(exit, 0, "{said}");
+    assert!(
+        calls.contains("--draft") && !calls.contains("--prerelease"),
+        "{calls}"
+    );
+
+    let (exit, said, calls) = run("v1.2.3", "https://github.com/one/two/releases/1\n");
+    assert_eq!(exit, 1, "{said}");
+    assert!(
+        said.contains("there is a release for v1.2.3 already"),
+        "{said}"
+    );
+    assert!(!calls.contains("create"), "{calls}");
+
+    write(&f.root.join("release/a.zip"), "another");
+    let (exit, said, calls) = run("v1.2.3", "");
+    assert_ne!(exit, 0, "{said}");
+    assert_eq!(calls, "", "GitHub is not asked for files that are wrong");
 }
