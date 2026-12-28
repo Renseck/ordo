@@ -22,12 +22,12 @@ version; nothing installs "the newest". `0.1.0-rc.1` below is an example.
   the download first. When something is wrong it says so, exits 1, and an ordo that was there stays as it was.
 - On Windows a running `ordo.exe` cannot be replaced. Close the console and every `ordo wait`, and try again.
 - When that folder is not on PATH, or another `ordo` comes first, the script prints the one command that solves it. It does
-  not change PATH itself.
+  not change PATH itself. An open terminal keeps the PATH that it had, and so does VS Code until it is restarted.
 - Then the plugin for Claude Code, when `claude` is on PATH; see "Claude Code" below.
 
 A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.1`.
 
-**With mise** (tried on Linux with mise 2026.9.16; not tried on Windows):
+**With mise** (tried with `0.1.0-rc.1` on Linux, with mise 2026.9.16; not tried on Windows):
 
     [tools]
     "github:Renseck/ordo" = "0.1.0-rc.1"
@@ -47,10 +47,16 @@ option `prerelease` is on. mise installs the binary only; the plugin is then thr
 The binary goes into `<root>/bin`. Without a root that is cargo's own folder: `CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else
 `~/.cargo`. The `install.root` of a cargo config is not looked at (D170).
 
+**From a clone to a release**: install the release first. Then take the old one out, which may come first on PATH: `cargo
+uninstall --root <root> ordo-cli`, and the folder `ordo-claude-marketplace` beside it, once `claude plugin marketplace list`
+shows that `ordo` comes from `Renseck/ordo`.
+
 **What the checksum does not prove.** The scripts compare the archive with `SHA256SUMS`. That shows that the download is
 whole. It does not show who made it: both files come from the same release, so whoever could replace one could replace the
 other. `gh release verify-asset v0.1.0-rc.1 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
-published in that release. Neither shows from which source it was built.
+published in that release. It needs a newer gh than 2.78.0: that one looks for an older form of GitHub's statement and says
+`no attestations found`, although there is one. Which version is new enough has not been tried (I) (V53). Neither shows from
+which source it was built.
 
 **To take it out**: `claude plugin uninstall ordo@ordo` and `claude plugin marketplace remove ordo`. Then delete the binary;
 one that was built from a clone goes with `cargo uninstall --root <root> ordo-cli`, and beside it is the folder

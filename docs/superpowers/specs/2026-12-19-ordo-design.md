@@ -17,7 +17,7 @@ Amended for P3 (2026-12-25): D146 and D148-D158, in sections 4.3, 6.6, 6.8, 7.1,
 Amended for P4 (2026-12-27): D161 and D162 in sections 11.3, 12.1, 13.4 and 17.2; D163-D168 in sections 13.1, 13.5,
 14.3, 14.4, 15, 17.1, 19, 20 and 22.
 
-Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D182 in sections 4.3 and 6.7; D183.
+Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D182 in sections 4.3 and 6.7; D183-D185.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -2814,6 +2814,8 @@ P5 is one phase, task numbers continuous (`P5-T<n>`):
 | P5-T15 | work by pull request (D183): the rules, and the hook that keeps the agent from the merge, a release and the settings | the hook on the usual forms of `gh`, `-X`, `--method` and `-f` included |
 | P5-T16 | the gate says nothing about task numbers any more (D184) | the gate |
 | P5-T17 | the hook stops the other settings that `gh` can write (D185) | the hook on each of them, and on the verbs that read |
+| P5-T18 | what the first release showed: V16, V53, `docs/cli.md`, the roadmap | `tests/docs.rs` |
+| P5-T19 | the handover of P5 | - |
 
 What a release is (D172, D173):
 
@@ -2931,6 +2933,7 @@ O17: the hardened git module waits without a limit for git and for its streams (
 | V50 | a Bash deny rule alone turns the PowerShell tool off | 14.4 |
 | V51 | the form of Claude Code's list of installed plugins | 14.4 |
 | V52 | a session takes its plugins from the folder of `CLAUDE_CONFIG_DIR` too | 15.7 |
+| V53 | the version of gh that verifies the attestation of an immutable release | 15.6 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
@@ -2939,8 +2942,8 @@ stays open); V4 holds for reading, hashing and deleting regular files and contra
 symlink, resolved by D59; V17 is settled for Windows with D60-D63 (section 9.6), Linux open.
 For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163). V49, V50
 and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
-For P5 (2026-12-28): V16 is settled for a probe repository with the planned names, on mise 2026.9.16; ordo's own
-pre-release is the exit criterion.
+For P5 (2026-12-28): V16 is settled, for a probe repository and then for ordo's own pre-release, on mise 2026.9.16. V53 is
+open, and nothing relies on it.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic
