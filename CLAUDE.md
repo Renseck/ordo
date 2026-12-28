@@ -47,7 +47,11 @@ conflict, the earlier one wins.
     cargo run -p ordo-cli -- schema --write      # regenerate schema/v1 after a type change
     cargo run -p ordo-cli -- claude plugin       # regenerate the plugin after a command or rules change
 
-The gate for every task: fmt, clippy (warnings are errors) and test, with ORDO_REQUIRE_SHELLS=1 locally.
+The gate for every task: fmt, clippy (warnings are errors) and test, with ORDO_REQUIRE_SHELLS=1 locally. Clippy and the
+tests of the hooks run once more with the feature `conformance` of ordo-cli.
+
+`claude-kit/` is the integration-kit, vendored: never edit a file in it. `tools/dev.ps1 kit audit -Run` checks the whole
+Claude Code integration. An eval starts Claude sessions; only Rens starts one.
 
 Agents run these, repeats, WSL and CI pushes only through `tools/dev.ps1` (its head lists the subcommands; D144). The
 hook `.claude/hooks/guard.ps1` blocks the direct calls. A script file written to get around it breaks this rule. When

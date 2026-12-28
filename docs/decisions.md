@@ -2880,3 +2880,18 @@ where the human only has to commit or to put a file back. The canned record of e
 Rejected:
 
 - A reason for old records as they are read: a record is shown as it was written.
+
+## D170 The installers name cargo's root (proposed)
+
+Decision: `install.ps1` and `install.sh` always pass `--root` to `cargo install`: the root that was asked for, else
+`CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else `.cargo` in the home directory. They do not look at `install.root` of a
+cargo config. A folder `ordo-claude-marketplace` that has no marketplace file is not theirs: they leave it alone, and
+the plugin is not registered. (S15.6)
+
+Rationale: the marketplace goes beside the binary, so the script has to know where the binary went, and cargo prints it
+only as text.
+
+Rejected:
+
+- The place from cargo's output: its wording is not ours.
+- Reading the cargo configs: a second implementation of cargo's search.
