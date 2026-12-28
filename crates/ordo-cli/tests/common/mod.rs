@@ -277,6 +277,44 @@ pub struct Pty {
     watch: std::sync::Arc<stall::Watch>,
     /// The fixture's root.
     root: PathBuf,
+    /// Whether it is an operator client: only those take a `console.lock`.
+    client: bool,
+    /// The `console.lock` files that others held when it started.
+    others: Vec<PathBuf>,
+}
+
+/// The commands that are an operator client for their whole life (`docs/cli.md`).
+const CLIENTS: [&str; 4] = ["approve", "start", "refresh", "console"];
+
+/// The `console.lock` files below the fixture's root that cannot be taken now. One that does not
+/// exist is skipped; every other error fails the test.
+fn busy_locks(root: &Path) -> Vec<PathBuf> {
+    use std::io::ErrorKind::NotFound;
+    let dir = root.join("state").join("projects");
+    let projects = match std::fs::read_dir(&dir) {
+        Ok(projects) => projects,
+        Err(e) if e.kind() == NotFound => return Vec::new(),
+        Err(e) => panic!("{}: {e}", dir.display()),
+    };
+    let lock = |project: std::io::Result<std::fs::DirEntry>| {
+        let project = project.unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        ordo_store::locks::console_lock_path(&project.path())
+    };
+    let busy = |path: &PathBuf| {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == NotFound => return false,
+            Err(e) => panic!("{}: {e}", path.display()),
+        };
+        match file.try_lock() {
+            // Not left to the closing: a process that another thread starts may have the file too.
+            Ok(()) => file.unlock().map(|()| false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    projects.map(lock).filter(busy).collect()
 }
 
 /// Something that was typed.
@@ -316,6 +354,7 @@ impl Fixture {
         for (name, value) in env {
             cmd.env(name, value);
         }
+        let others = busy_locks(&self.root);
         let from = pair
             .master
             .try_clone_reader()
@@ -364,6 +403,8 @@ impl Fixture {
             reader,
             watch,
             root: self.root.clone(),
+            client: args.first().is_some_and(|a| CLIENTS.contains(a)),
+            others,
         }
     }
 }
@@ -523,10 +564,26 @@ impl Pty {
         });
     }
 
-    /// Kills the process, as a crash would (no clean-up runs in it), and reaps it.
+    /// Kills the process, as a crash would (no clean-up runs in it), and reaps it. Returns once its
+    /// `console.lock` is free (10 s at most): the system may free a dead process's lock a moment
+    /// late, and the next step reads it. What another client held already is not waited for.
     pub fn kill(&mut self) {
         let _ = self.child.get_mut().kill();
         let _ = self.child.get_mut().wait();
+        if !self.client {
+            return;
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut busy = busy_locks(&self.root);
+            busy.retain(|lock| !self.others.contains(lock));
+            if busy.is_empty() {
+                return;
+            }
+            let late = std::time::Instant::now() > until;
+            assert!(!late, "still held after the client was killed: {busy:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Closes the terminal's window. On Linux the terminal is still held by the reader, so the

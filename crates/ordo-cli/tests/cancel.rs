@@ -406,20 +406,6 @@ fn the_operator_client_s_own_cancel_is_recorded_as_its_own() {
     assert!(r["cancel"].get("requester").is_none(), "{r}");
 }
 
-/// Waits (10 s at most) until no operator client is seen: a killed one's lock may be freed late.
-fn no_client(f: &Fixture) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let status = out(&f.run(&["status", "--json"], ""));
-        let json: Value = serde_json::from_str(&status).unwrap_or_else(|e| panic!("{e}: {status}"));
-        if json["operator_client"] == "not running" {
-            return;
-        }
-        assert!(std::time::Instant::now() < until, "{json}");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
 #[test]
 fn what_cannot_be_cancelled_says_so_with_its_own_exit() {
     let f = fixture("exits");
@@ -436,7 +422,6 @@ fn what_cannot_be_cancelled_says_so_with_its_own_exit() {
     approve(&mut client);
     client.expect("up-2");
     client.kill();
-    no_client(&f);
     let mut pty = f.pty(&["cancel", &id]);
     assert_eq!(pty.wait(), 4, "{}", pty.text());
     assert!(
@@ -444,6 +429,35 @@ fn what_cannot_be_cancelled_says_so_with_its_own_exit() {
         "{}",
         pty.text()
     );
+}
+
+#[test]
+fn a_kill_waits_for_the_lock_of_the_killed_client_and_not_for_another_s() {
+    let f = fixture("kill");
+    let running = || {
+        let status = out(&f.run(&["status", "--json"], ""));
+        let json: Value = serde_json::from_str(&status).unwrap_or_else(|e| panic!("{e}: {status}"));
+        json["operator_client"].clone()
+    };
+    let id = submit(&f, LOOP);
+    // No client, and it started before the one that lives on.
+    let mut waits = f.pty(&["wait", &id]);
+    waits.expect("no operator client running; waiting");
+    let mut client = f.pty(&["approve", &id]);
+    approve(&mut client);
+    client.expect("up-2");
+    waits.kill();
+    // No client, and it started after it.
+    let mut asks = f.pty(&["cancel", &run_id(&f)]);
+    asks.expect("[y/N]");
+    asks.kill();
+    // A client that the lock refused.
+    let mut second = f.pty(&["approve"]);
+    second.expect("console.lock");
+    second.kill();
+    assert_eq!(running(), "running");
+    client.kill();
+    assert_eq!(running(), "not running");
 }
 
 #[test]
