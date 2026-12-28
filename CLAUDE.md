@@ -70,7 +70,8 @@ Read the table below before diagnosing a failure; docs/planrun.md has the one fo
 2. Before a second run, write down the hypothesis and what result would refute it. Look at the failing process's own
    output first.
 3. Two diagnosed attempts or 30 minutes without a proven cause: set it aside, finish what does not depend on it, and
-   report evidence, hypotheses tried and what is missing. Build nothing on top of it.
+   report evidence, hypotheses tried and what is missing. Build nothing on top of it. dev.ps1 then refuses that test (SET
+   ASIDE). The way out: `gate` and `stress` are never refused for it, and a green gate on the changed tree clears it.
 4. A test that asserts something is gone, killed or released first asserts that it was there. A test waits for the
    state that its next step needs, never for a text that comes from another source or was there already.
 5. Fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One autosquash and one gate pass

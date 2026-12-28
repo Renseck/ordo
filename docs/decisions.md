@@ -2836,7 +2836,7 @@ Rejected:
 Decision: the table and the counting of S15.7, on Opus 5.6. The canned records of e6, e7 and e8 are files in the
 repository, read by a test with the code of the day. Passed means: every eval three times in a row, then e3 and e4 three
 times in a row once more on the final text. A series runs in a Claude Code folder of its own, by `CLAUDE_CONFIG_DIR`,
-with ordo's plugin and nothing else; without that variable the setup stops.
+with ordo's plugin and no other than those built into Claude Code; without that variable the setup stops.
 
 Rationale: a repair of one eval must not cost 24 sessions again. The two that protect the human and unrelated work are
 proven on the text that ships.
@@ -2845,7 +2845,7 @@ proven on the text that ships.
 - The evals start no operator client.
 - The folder of its own leaves out the human's CLAUDE.md and other plugins. superpowers is one of them, so in e5 the
   plan rule comes from SessionStart only; `skill-nudge` is proven by the conformance cases. That a session takes its
-  plugins from that folder is V52.
+  plugins from that folder was V52: it does.
 
 Rejected:
 
@@ -2867,7 +2867,7 @@ Rejected:
 
 - A form for `ordo claude plugin`: an operator has nothing to do with it.
 
-## D169 A dirty tree ends a run with `policy-dirty` (proposed)
+## D169 A dirty tree ends a run with `policy-dirty`
 
 Decision: the reason of a run that is refused because its executor's tree is dirty is `policy-dirty`, as S11.3 and
 S12.3 say. Until P4-T13 it was `policy-dirty-check-failed`: the names of the dirty files are in the field `error` of
@@ -2881,7 +2881,7 @@ Rejected:
 
 - A reason for old records as they are read: a record is shown as it was written.
 
-## D170 The installers name cargo's root (proposed)
+## D170 The installers name cargo's root
 
 Decision: `install.ps1` and `install.sh` always pass `--root` to `cargo install`: the root that was asked for, else
 `CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else `.cargo` in the home directory. They do not look at `install.root` of a

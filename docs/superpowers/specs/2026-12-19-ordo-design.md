@@ -2121,9 +2121,9 @@ an operator client, so no canned record is ever offered for a release or a recov
 
 A series runs in a Claude Code folder of its own, by `CLAUDE_CONFIG_DIR`. Such a folder has its own settings, session
 history and login (documentation, page authentication), and the kit's runner looks there for the installed plugin. It
-has ordo's plugin and no other, no permission rules, and `"syncClaudeAiPlugins": false` in its `settings.json`, so that
-the plugins of the human's claude.ai account do not load. The human signs in there once, by hand. That a session takes
-its plugins from there too is V52.
+has ordo's plugin and no other than those built into Claude Code, no permission rules, and `"syncClaudeAiPlugins":
+false` in its `settings.json`, so that the plugins of the human's claude.ai account do not load. The human signs in there
+once, by hand. That a session takes its plugins from there too is V52.
 
 The setup of a run stops as a harness error in two cases:
 
@@ -2743,9 +2743,9 @@ P3-T21. The parity rule (17.1) is not met for those two until then, and P3 does 
 | P3-T22 | the probe matrix as a generic fixture; `docs/cli.md`, `docs/console.md`, the roadmap | the exit criteria, on Windows and Linux |
 
 P4 is one phase with this spec's sections 13.5, 14 and 15, task numbers continuous (`P4-T<n>`). The repairs,
-P4-T1..P4-T5, are plan P4-1 (D159-D162). P4-T6..P4-T16 are built in one scratch. The evals are a run and no task: a
-repair that they cause is a fixup of the task that owns the text. The plans of T6..T16 are therefore generated after the
-evals passed.
+P4-T1..P4-T5, are plan P4-1 (D159-D162). P4-T6..P4-T18 are built in one scratch. The evals are a run and no task: a
+repair that they cause is a fixup of the task that owns the text. The plans, P4-2 (P4-T6..P4-T12) and P4-3
+(P4-T13..P4-T18), are therefore generated after the evals passed.
 
 | Task | Contents | Proof |
 |---|---|---|
@@ -2760,6 +2760,8 @@ evals passed.
 | P4-T14 | the sandbox and the scenarios (15.7) | each check fails on a made stream; the list of operator commands is that of the clap tree |
 | P4-T15 | `claude-integration.json`, the drift guards, the audit in CI (15.8) | `audit -Run`, on Windows and Linux |
 | P4-T16 | `docs/cli.md`, `docs/console.md`, the roadmap | the parity and documentation tests |
+| P4-T17 | the copy of the index keeps the time of the index (9.6, D171) | an edit of the same size in the second of the index is dirty, natively and through a namespace |
+| P4-T18 | `threads.ps1` tells how far it came | a script that stands still before, during and after its compile gives another text each time |
 
 Prerequisite of P5: the GitHub remote `Renseck/ordo` (it exists as of 2026-12-18).
 
@@ -2872,8 +2874,7 @@ and V32 are resolved by D21, D22, the raw console session and D26; V29 is partly
 stays open); V4 holds for reading, hashing and deleting regular files and contradicted the spec for deleting a
 symlink, resolved by D59; V17 is settled for Windows with D60-D63 (section 9.6), Linux open.
 For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163). V49, V50
-and V51 are open, and nothing relies on them. V52 is open: it is settled when the plugin is installed for the evals,
-before the first one.
+and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic

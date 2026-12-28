@@ -32,12 +32,18 @@ Run it from any folder: `--scratch` resolves the scratch from the main clone, th
    `ORDO_REQUIRE_SHELLS=1`, all `--locked`) passed at that commit under the registry PATH (row 6).
 2. Hand-written derived steps only where planrun's own would not do. planrun writes a derived step, ending in a
    SHA-256 check, for any file with control characters (CR, ESC, NUL) or binary content up to 1 MiB (D120, D123).
-   Only a file over 1 MiB still needs a hand-written `derived` entry in `prose.toml`. A prose entry wins over
-   planrun's own, so existing hand-written steps stay valid. A hand-written step uses only pure string methods
-   (`.Replace`, `Set-Content`, a `Get-FileHash` check), never a static .NET call such as `[Convert]::FromBase64String`
-   (row 3).
+   A file over 1 MiB still needs a hand-written `derived` entry in `prose.toml`, and so does such a file with the text
+   `git commit` (row 9). A prose entry wins over planrun's own, so existing hand-written steps stay valid. A
+   hand-written step uses only pure string methods (`.Replace`, `Set-Content`, a `Get-FileHash` check), never a static
+   .NET call such as `[Convert]::FromBase64String` (row 3).
 3. Never reuse a `--keep-run` folder without reading its kept header. The first line of the kept file says `(fresh)`
    or `(resumed, ...)`; only a resumed run reuses build output (row 5).
+4. List the files of the range that have mode 100755: `git ls-tree -r <head>`, compared with `<base>`. When a task adds or
+   changes one, the commit that sets the bits is planned from the start, with its own block after the plans (row 10). A
+   trial of the blocks that cherry-picks the commits does not show the lost bit.
+5. Draft every plan with `--no-replay` into the scratch's drafts folder, once the commits are squashed and before their
+   gates, the stress and the review push, and run `planrun check --draft` on it. It takes seconds and shows errors of
+   form, such as row 9. A draft is never used as a plan.
 
 ## A failing test in the replay
 
@@ -58,6 +64,8 @@ usually a race that its fresh build's timing exposes.
 | 6 | The gate ran under Git Bash's PATH; under planrun's PATH Git for Windows' `usr\bin` is missing | a P0-T6 run under planrun failed on `od: command not found` | Gate under the registry PATH (Machine + User); tests that call coreutils set `PATH=/usr/bin:/bin:$PATH` themselves | `docs/handovers/2026-12-19-p0-to-p1.md`, "Working notes" |
 | 7 | Test helpers started an MSYS process with PATH only; the first live MSYS process sets the shared `/tmp` mapping, so a concurrent `mktemp` in another test was refused; not a planrun or host failure. A Git for Windows process without TEMP and TMP maps `/tmp` to `C:\WINDOWS`, and every MSYS process started while it lives inherits that, even with TEMP set (P1-T26's `fixed.rs` `sh` and `artifacts.rs` `sh_hash` held it for about 1 s) | `<task> step <n>: MISMATCH (Exited(101))`; kept output `mktemp: failed to create file via template '/tmp/tmp.XXXXXXXXXX': Permission denied` in `a_stub_namespace_check_finds_the_user_s_global_only_filter` (it fails closed: `dirty-check-failed`) | Tests start MSYS processes with the OS-minimum environment (`child_env`), never PATH alone | P1b, 2026-12-20, envelopes 5-7; the envelope-7 probe: a PATH-only `sh` holder made a concurrent `sh` print `C:\WINDOWS` for `/tmp` and fail `mktemp`, twice, against a `%TEMP%` baseline |
 | 8 | The tasks are not numbered in the order of their commits: a later number was committed first | `task ordinals must rise in commit order (P2-T34 comes after T45)` | P2c became two plans, one for P2-T45 and one for P2-T34..T43. Tasks are numbered in the order of their commits, and the prose is checked for that before the gates | P2c, 2026-12-24; D126 |
+| 9 | A file with control characters has the text `git commit`; planrun's own derived step carries that text, and the parser takes the step for the commit (planrun 0.5.1) | `the round trip failed: … does not parse: commit-not-last, commit-twice`, within seconds and before a task runs | A prose `derived` entry for that file: planrun's text form with the text `git commit` split by a marker, and the SHA-256 check | P4-2, 2026-12-28, P4-T9 `claude-kit/tools/kit-eval.ps1` |
+| 10 | A task adds a file with mode 100755, and the plan runs on Windows: planrun sets no executable bit there, and `git add` with `core.filemode=false` records 100644 (planrun 0.5.1) | None from planrun: `verified: true` and exit 0. main's tree differs from the scratch's in the mode only | After the plans one commit with `git update-index --chmod=+x <file>`; before the generate, `git ls-tree -r <head>` tells which files have the mode | P4-2, 2026-12-28, P4-T12 `scripts/install.sh`, P4-T14 `hostrun` |
 
 The P1a generate runs (`target/p1-generate.out`, `target/p1-generate2.out` in the main clone) both passed
 (`verified: true`). No other P0 or P1a failure is recorded in the main clone's `target/` logs, handovers or plan
