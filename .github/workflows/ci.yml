@@ -51,3 +51,7 @@ jobs:
       - run: cargo build --locked --target x86_64-unknown-linux-musl -p ordo-cli
       - run: ./tools/release.ps1 static -Binary target/x86_64-unknown-linux-musl/debug/ordo
         shell: pwsh
+
+  # Temporary, never for main: the files of a release, made by the review push.
+  build:
+    uses: ./.github/workflows/build.yml
