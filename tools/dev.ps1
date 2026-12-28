@@ -333,7 +333,7 @@ function Show-OrderGap {
     $base = git merge-base HEAD origin/main 2>$null
     if (-not $base) { Write-Host 'dev: the order of the task numbers is not known: this clone has no origin/main'; return }
     $gaps = @(Get-OrderGap @(git log --reverse --format=%s $base) @(git log --reverse --format=%s "$base..HEAD"))
-    if ($gaps) { Write-Host "dev: TASK ORDER: $($gaps -join ', '); planrun generate wants numbers that rise in commit order" }
+    if ($gaps) { Write-Host "dev: TASK ORDER: $($gaps -join ', '); the numbers of tasks rise in commit order (D160)" }
 }
 
 function Invoke-Gate {

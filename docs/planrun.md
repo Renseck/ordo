@@ -1,5 +1,9 @@
 # Generating plans
 
+**History since 2026-12-28 (D183).** This repository gets no new plan: main changes by pull request (CLAUDE.md, "Working with
+Rens"). planrun still makes the scratch clones. What follows is how the plans up to P5-1 were made; the table of failures
+stays useful for a scratch clone and for tests under another PATH.
+
 This file describes planrun 0.5.1. Its `generate` is the same as 0.5.0's (D119-D123 in planrun's decisions); 0.5.1
 changed only the TUI (D124, D125). Check `planrun --version` before every generate. When planrun changes, re-check
 this file against its decisions and handover before the next generate.

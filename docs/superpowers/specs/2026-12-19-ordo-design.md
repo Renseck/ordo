@@ -17,7 +17,7 @@ Amended for P3 (2026-12-25): D146 and D148-D158, in sections 4.3, 6.6, 6.8, 7.1,
 Amended for P4 (2026-12-27): D161 and D162 in sections 11.3, 12.1, 13.4 and 17.2; D163-D168 in sections 13.1, 13.5,
 14.3, 14.4, 15, 17.1, 19, 20 and 22.
 
-Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D182 in sections 4.3 and 6.7.
+Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D182 in sections 4.3 and 6.7; D183.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -2811,6 +2811,7 @@ P5 is one phase, task numbers continuous (`P5-T<n>`):
 | P5-T12 | the version `0.1.0-rc.1` and the generated plugin | the gate and the audit |
 | P5-T13 | `.ordo/project.toml` of this repository and the rules for using it (D181) | the file is valid and names no machine; its executor runs a script of several lines, ends at an error, and passes no token |
 | P5-T14 | one folder is one project in whatever spelling (D182); `root_error` in doctor and 7 Health | slashes, case, a separator at the end, `.` and `..`, a junction or a symlink, a folder that is gone, two folders, a clone that is not declared, a relative root; a project that was submitted with slashes opens in the console |
+| P5-T15 | work by pull request (D183): the rules, and the hook that keeps the agent from the merge, a release and the settings | the hook on the usual forms of `gh`, `-X`, `--method` and `-f` included |
 
 What a release is (D172, D173):
 
