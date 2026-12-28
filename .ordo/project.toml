@@ -1,0 +1,40 @@
+# ordo's own project: the steps of building ordo that only the human can run (D181). It is public, so it names no user,
+# no machine and no path; a script finds the clone below $env:USERPROFILE.
+schema = 1
+id = "ordo"
+name = "ordo"
+
+# PowerShell 7 reads all of the script first and then runs it. `-Command -` would run it line by line: a block of several
+# lines prints nothing, and after an error it goes on and ends with 0. The agent runs pwsh itself too, so it is not routed.
+[executors.pwsh]
+program = "pwsh"
+args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "& ([scriptblock]::Create([IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false)).ReadToEnd()))",
+]
+handoff = "stdin"
+dialect = "pwsh"
+os = "windows"
+target = "local"
+routed = false
+# An error, and a program that ends with another code than 0, end the step.
+init = '''
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+'''
+
+# gh finds its login through APPDATA; git needs nothing more than ordo's minimum. Never a variable that holds a token.
+[executors.pwsh.env]
+inherit = ["APPDATA"]
+
+[policy.definitions]
+ref = "main"
+dirty = "refuse"
+[policy.adhoc]
+dirty = "flag"
+[policy.approval]
+max_lines = 60
+[policy.release]
+default = "required"

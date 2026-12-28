@@ -3039,3 +3039,22 @@ Rationale: a repair belongs in the same pull request. On 2026-12-28 the tool ref
 Rejected:
 
 - A new branch and a new pull request per repair: the results of one review are then in two places.
+
+## D181 ordo is used to build ordo
+
+Decision: this repository has a `.ordo/project.toml` with the id `ordo` and one local executor, `pwsh`, which is not
+routed. What Rens has to run for the work on ordo is submitted to the installed ordo, with the exceptions that
+`CLAUDE.md` lists. (Rens, 2026-12-28)
+
+- The executor gets the script through stdin. PowerShell 7.6 with `-Command -` runs stdin line by line: a function over
+  several lines never ran, and after a failed program, a `throw` or an error of a cmdlet the script went on and ended
+  with 0. So the arguments read all of stdin and run it as one script.
+- Its `init` makes every error, and every program that ends with another code than 0, end the step.
+- It inherits `APPDATA` only. Without it `gh auth status` says that nobody is logged in. `git ls-remote` on the private
+  repository needed nothing more than ordo's minimum.
+- `policy.definitions.ref` is `main`: a change of the file counts when it is committed there.
+
+Rejected:
+
+- A file hand-off: its folders are absolute paths, and the file is public.
+- `routed = true`: the agent runs `pwsh` itself too, for the tools of this repository.

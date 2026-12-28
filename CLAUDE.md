@@ -117,6 +117,17 @@ Known failures:
 - Rens works on Windows with PowerShell 7; commands in plans are PowerShell 7.
 - Before every phase handover, a retro of the phase: evidence (ledger, reflog, CI, logs), not memory; only what an
   existing guard does not cover; a new guard is proven on the real case; at most three new ones; prune the old ones.
+- ordo is used to build ordo (D181). What you may do yourself, you keep doing yourself: ordo is no detour for your own
+  work, and Rens gets no more to do than before.
+- What you need Rens for and would give as a block in the chat, you submit with `ordo submit block`, when ordo can run it.
+  A block states its gates, or why nothing can be checked. It asks nothing on the keyboard; typing the hash is the
+  question.
+- A submission is no way around the hook or a missing go: a push, or anything else that needs a go, needs it before you
+  submit.
+- Not through ordo, but a block to paste: installing or updating ordo; running a generated plan (planrun); making the
+  repository public, the tag and publishing; anything in the distro Ubuntu-24.04; anything where ordo itself is what fails.
+- Always the installed ordo, never a build from a clone. Always `--project <the main clone>`: the scratch clones have the
+  same id, and the state dir belongs to the first root that submits (spec 4.3). Never submit from a scratch, not once.
 - When a phase is done, write `docs/handovers/YYYY-MM-DD-p<N>-to-p<N+1>.md`; a new session starts from the latest.
 
 ## Reporting to the reviewer
@@ -125,4 +136,5 @@ Known failures:
   reports, diffs verbatim, probe output, proposals, the changed-files list. `/response.md` is git-ignored.
 - One line per point of the envelope: done, not done or changed, with the reason.
 - The chat keeps only what Rens must run (one block at a time, its first line naming the terminal) and a one-line
-  status.
+  status. Of a submission to ordo: its id and one line on what it does. Then `ordo wait <id> --json` in the background,
+  and `ordo show <id> --json` after Rens' release.
