@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ordo_exec::process::sha256_hex;
+use ordo_exec::shells::{Shell, for_test};
 use serde_json::Value;
 
 fn kit() -> PathBuf {
@@ -92,4 +93,30 @@ fn a_changed_a_missing_and_an_extra_file_are_each_told() {
         "extra: tools/more.ps1",
     ];
     assert_eq!(told, want);
+}
+
+/// The kit's audit of the integration, C0 to C9, without the generator: a test of ordo's own has
+/// that, and CI runs the audit with it.
+#[test]
+fn the_audit_of_the_kit_has_no_failure() {
+    let Some(pwsh) = for_test(Shell::Pwsh) else {
+        return;
+    };
+    let o = std::process::Command::new(pwsh)
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(kit().join("tools/Invoke-Kit.ps1"))
+        .args(["audit", "-Json", "-Project"])
+        .arg(kit().join(".."))
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let all: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let all = all.as_array().cloned().unwrap_or_default();
+    let of = |status: &str| {
+        let is = |r: &&Value| r["Status"] == status;
+        all.iter().filter(is).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(of("fail"), Vec::<Value>::new());
+    assert!(of("pass").len() > 9, "{all:#?}");
+    assert!(o.status.success());
 }
