@@ -34,7 +34,8 @@ jobs:
       # No cache: what is released is built from nothing.
       - run: cargo build --release --locked -p ordo-cli --target $env:TARGET
       # Packed here, because an artifact loses the executable bit.
-      - run: ./tools/release.ps1 pack -Target $env:TARGET -Binary "target/$env:TARGET/release/ordo$($IsWindows ? '.exe' : '')" -Out dist
+      - run: |
+          ./tools/release.ps1 pack -Target $env:TARGET -Binary "target/$env:TARGET/release/ordo$($IsWindows ? '.exe' : '')" -Out dist
       - run: ./tools/release.ps1 smoke -Target $env:TARGET -From dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
