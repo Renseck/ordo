@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use ordo_model::claude::{ClaudeFacts, RuleState};
 use ordo_model::facts::{Leftover, Unreadable};
 use ordo_operator::facts::{Integrity, RunList};
 use ordo_operator::supervisor::Supervisor;
@@ -181,6 +182,7 @@ fn doctor(all: &mut All, diagnosis: &Diagnosis) {
         Ok(d) => {
             let json = serde_json::to_value(d).unwrap_or_default();
             fields(all, DOCTOR, "ordo doctor", &json);
+            claude(all, &d.claude);
         }
         Err(f) => {
             let why = told(f);
@@ -188,6 +190,32 @@ fn doctor(all: &mut All, diagnosis: &Diagnosis) {
             all.add(DOCTOR, "ordo doctor", state, &why, line("error", &why));
         }
     }
+}
+
+/// Its field `claude` in doctor's own words, in place of the JSON.
+fn claude(all: &mut All, facts: &ClaudeFacts) {
+    let id = format!("{DOCTOR} claude");
+    let Some(item) = all.items.iter_mut().find(|i| i.id == id) else {
+        return;
+    };
+    let (missing, not_known) = (
+        facts.denies(RuleState::Missing),
+        facts.denies(RuleState::NotKnown),
+    );
+    let (state, detail) = match (missing, not_known) {
+        (0, 0) => (fine(), "every deny rule is there".to_owned()),
+        (0, n) => (
+            mark(Token::Withheld, "not known"),
+            format!("whether {n} deny rules are there is not known"),
+        ),
+        (n, _) => (
+            mark(Token::Integrity, "rules missing"),
+            format!("{n} deny rules are missing; Enter shows them"),
+        ),
+    };
+    item.cells[2] = state;
+    item.cells[3] = Cell::Text(detail);
+    item.text = facts.lines().join("\n") + "\n";
 }
 
 /// Every field of what `command` prints, under its own name.

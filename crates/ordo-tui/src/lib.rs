@@ -7,6 +7,7 @@
 pub mod area;
 mod board;
 mod choice;
+pub mod commands;
 pub mod console;
 pub mod frame;
 mod health;
