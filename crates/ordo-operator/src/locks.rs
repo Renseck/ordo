@@ -62,5 +62,7 @@ pub(crate) mod tests {
         drop(take("a").unwrap_or_else(|e| panic!("{e}")));
         LEFT.set(false);
         assert!(busy("a"), "released only on purpose");
+        // The lock lives as long as this process; its file can go.
+        std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     }
 }
