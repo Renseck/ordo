@@ -1,6 +1,7 @@
 //! 9 Settings (spec 17.3): the project and the state dir with their sources, the projects this
 //! state dir knows, and the view defaults of `console.toml` (D106, D108).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::ArgMatches;
@@ -267,7 +268,12 @@ impl Tabbed for SettingsTab {
                     let why = "its directory is not known; Enter on the project line takes one";
                     return Some(Act::Say(why.to_owned()));
                 }
-                Some(Act::Switch(k.root.clone().into()))
+                let root = PathBuf::from(&k.root);
+                if !root.is_absolute() {
+                    let why = format!("{:?} is not absolute, so it is no folder's (D182)", k.root);
+                    return Some(Act::Say(why));
+                }
+                Some(Act::Switch(root))
             }
             _ => Some(Act::Change),
         }

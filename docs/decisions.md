@@ -3058,3 +3058,27 @@ Rejected:
 
 - A file hand-off: its folders are absolute paths, and the file is public.
 - `routed = true`: the agent runs `pwsh` itself too, for the tools of this repository.
+
+## D182 One folder is one root, in whatever spelling
+
+Decision: the collision check (spec 4.3) compares folders and not text. One function does it,
+`ordo_store::root::same_folder`: two paths are the same folder when the file system resolves both to one place, and when
+it cannot resolve one of them, when their absolute spelling is the same. An error never makes two paths one.
+
+- It decides for the stored roots, the declared `[[clones]]`, the line "this console" in 9 Settings, and a project switch
+  to the project that is shown already.
+- A root is made absolute when the project is loaded, so that is what is stored and shown: without `.`, `..`, a separator
+  at its end, or `\\?\` before a drive. The last stays when the path would name another folder without it.
+- A stored root or a clone that is not absolute fits no folder, and the refusal names it. ordo used to store `--project .`
+  as `.`, which every clone fits. The way out is a line in `[[clones]]`.
+- A stored entry is not rewritten: it is compared right, and the state dir stays as an older ordo left it.
+- A root that is not valid Unicode is refused: as text, two such folders can be the same one.
+- `ordo doctor` has a new field `root_error` with what the check would refuse; 7 Health shows it. Neither records a root.
+
+Rationale: on 2026-12-28 the first block for ordo itself was submitted from Git Bash, which gave the root with slashes. The
+console found the same folder with backslashes and refused it.
+
+Rejected:
+
+- Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
+- The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.

@@ -36,6 +36,14 @@ fn the_project_and_the_state_dir_are_told_with_their_sources() {
                 "{\"id\":\"other\",\"roots\":[{\"path\":\"/x/other\",\"first_seen\":\"\"}]}",
             ),
             ("torn", "{"),
+            // This one, as it was submitted from Git Bash (D182).
+            (
+                "example",
+                &format!(
+                    "{{\"id\":\"example\",\"roots\":[{{\"path\":\"{}\",\"first_seen\":\"\"}}]}}",
+                    f.slashes(&f.root.join("repo"))
+                ),
+            ),
         ] {
             let dir = projects.join(id);
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
@@ -66,6 +74,22 @@ fn the_project_and_the_state_dir_are_told_with_their_sources() {
     assert!(o.see().contains("► a client runs"));
     assert_eq!(o.c.watching().places, o.c.watching().places);
     drop(held);
+}
+
+#[test]
+fn a_relative_directory_of_a_known_project_is_nowhere_to_go_d182() {
+    let Some(mut o) = on_settings("settings-relative", |f| {
+        let dir = f.root.join("state/projects/other");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let file = r#"{"id":"other","roots":[{"path":".","first_seen":""}]}"#;
+        std::fs::write(dir.join("project.json"), file).unwrap_or_else(|e| panic!("{e}"));
+    }) else {
+        return;
+    };
+    on(&mut o, "other");
+    o.key(KeyCode::Enter);
+    let seen = o.see();
+    assert!(seen.contains(r#""." is not absolute"#), "{seen}");
 }
 
 #[test]

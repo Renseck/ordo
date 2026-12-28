@@ -11,6 +11,7 @@ use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::git::{Git, Global, native};
 use ordo_model::ProjectConfig;
 use ordo_store::ProjectStore;
+pub use ordo_store::root::same_folder;
 use ordo_store::statedir::{self, Facts, Mode, Resolved};
 
 use crate::exit::{Exit, Fail};
@@ -33,7 +34,7 @@ pub enum Source {
 
 /// The definitions tree and the project config as loaded and checked.
 pub struct Project {
-    /// The definitions tree (the directory holding `.ordo/`).
+    /// The definitions tree (the directory holding `.ordo/`), absolute (D182).
     pub root: PathBuf,
     /// The config.
     pub config: ProjectConfig,
@@ -104,6 +105,8 @@ pub fn load_project(flag: Option<&Path>) -> Result<Project, Fail> {
             )
         })?,
     };
+    let root = ordo_store::root::absolute(&root)
+        .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", root.display())))?;
     let path = root.join(CONFIG);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Fail::new(Exit::State, format!("{}: {e}", path.display())))?;
@@ -381,15 +384,19 @@ pub(crate) fn writable(project: &Project, state: &State) -> Result<(), Fail> {
 /// The collision check (spec 4.3): the state dir belongs to this project's root, or to a clone
 /// it declares.
 pub fn check_root(project: &Project, store: &ProjectStore) -> Result<(), Fail> {
-    let root = project.root.to_string_lossy().into_owned();
-    let clones: Vec<String> = project
-        .config
-        .clones
-        .iter()
-        .map(|c| c.path.clone())
-        .collect();
     let now = ordo_store::files::rfc3339(jiff::Timestamp::now());
     store
-        .check_root(&project.config.id, &root, &clones, &now)
+        .check_root(&project.config.id, &project.root, &clones(project), &now)
         .map_err(|e| Fail::new(Exit::State, e.to_string()))
+}
+
+/// What [`check_root`] would refuse with; it records nothing.
+pub fn root_error(project: &Project, store: &ProjectStore) -> Option<String> {
+    let seen = store.would_accept(&project.config.id, &project.root, &clones(project));
+    seen.err().map(|e| e.to_string())
+}
+
+fn clones(project: &Project) -> Vec<String> {
+    let clones = project.config.clones.iter();
+    clones.map(|c| c.path.clone()).collect()
 }

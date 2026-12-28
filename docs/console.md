@@ -225,7 +225,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 |---|---|
 | `schema`, `version` | 7 Health · doctor |
 | `state_dir`, `state_dir_how`, `override` | 7 Health · doctor; 9 Settings |
-| `state_dir_error`, `project_error` | start refusal; 7 Health · doctor |
+| `state_dir_error`, `project_error`, `root_error` | start refusal; 7 Health · doctor |
 | `in_wsl` | 7 Health · doctor |
 | `user_config` | 7 Health · doctor; 9 Settings |
 | `project` | 7 Health · doctor |

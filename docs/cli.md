@@ -88,8 +88,10 @@ one that was built from a clone goes with `cargo uninstall --root <root> ordo-cl
 | `ordo dismiss <name>` | interactive | dismisses an open obligation after asking for a note (D50, D90) |
 
 `--project <dir>` (every command) names the definitions tree; without it, ordo uses the first `.ordo/project.toml` at
-or above the current directory. Ids are submission ids (`s-...`) or run ids (`r-...`); a submission id follows its
-run once the human took it. Durations are `<int>(s|m|h)`.
+or above the current directory. The spelling makes no difference: slashes, `.` or a link lead to the same project. Another
+folder with the same project id is refused (exit 13) unless `[[clones]]` lists it; `ordo doctor` tells why as `root_error`.
+Ids are submission ids (`s-...`) or run ids (`r-...`); a submission id follows its run once the human took it. Durations are
+`<int>(s|m|h)`.
 
 Interactive commands refuse with exit 14 when stdin or stdout is not a terminal, or `CLAUDECODE` is set. This is not
 enforcement (spec 14.3).

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::{ArgMatches, Command};
 use ordo_model::claude::Commands;
-use ordo_operator::ctx::Source;
+use ordo_operator::ctx::{Source, same_folder};
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
 use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Refused, Supervisor};
@@ -277,7 +277,7 @@ impl Console {
 
     fn switch(&mut self, root: &Path) {
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
-        if root == self.supervisor.session().project().root {
+        if same_folder(&root, &self.supervisor.session().project().root) {
             self.say("the console shows this project already");
             return;
         }

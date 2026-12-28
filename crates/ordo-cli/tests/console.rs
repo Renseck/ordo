@@ -50,6 +50,31 @@ fn it_refuses_before_its_screen_opens_with_the_code_line_mode_has() {
     assert_eq!(pty.wait(), 11, "{}", pty.text());
 }
 
+/// The first block that was submitted to ordo for ordo itself (2026-12-28): Git Bash gave the
+/// folder with slashes, and the console found it through its current folder.
+#[test]
+fn a_console_in_the_folder_of_a_project_that_was_submitted_with_slashes_opens_d182() {
+    let f = Fixture::new("console-slashes");
+    let dir = f.repo().to_string_lossy().replace('\\', "/");
+    let args = ["submit", "block", "-", "--project", &dir];
+    let o = f.run(&args, &block("from slashes", "echo from-the-step"));
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let project = f.project_state().join("project.json");
+    let text = std::fs::read_to_string(&project).unwrap_or_else(|e| panic!("{e}"));
+    let mut file: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    // As the ordo of that day wrote it.
+    file["roots"][0]["path"] = dir.into();
+    let old = serde_json::to_vec_pretty(&file).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&project, &old).unwrap_or_else(|e| panic!("{e}"));
+    let mut pty = console(&f);
+    enter(&mut pty, "from slashes");
+    approve(&mut pty);
+    pty.shows(&["ended, exit 0"]);
+    quit(&mut pty);
+    assert_eq!(record(&f)["state"], "succeeded");
+    assert_eq!(std::fs::read(&project).ok(), Some(old), "no second entry");
+}
+
 #[test]
 fn a_block_is_taken_and_run_and_the_terminal_comes_back() {
     let f = Fixture::new("console-run");
