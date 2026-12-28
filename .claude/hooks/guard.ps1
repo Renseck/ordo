@@ -21,7 +21,9 @@ function Test-HumansOnly([string[]]$Words) {
         elseif ($Words[$i] -notlike '-*') { $names.Add($Words[$i]) }
     }
     switch -Regex ($names -join ' ') {
-        '^(pr merge|repo (edit|delete)|release (create|edit|delete|delete-asset|upload)|workflow run)$' { return $true }
+        '^(pr merge|repo (edit|delete|rename|archive|unarchive)|release (create|edit|delete|delete-asset|upload)|workflow (run|enable|disable))$' { return $true }
+        # Of these only what reads passes, so that a verb which gh gets later is stopped.
+        '^(ruleset|rs|secret|variable) (?!(list|ls|view|get|check)$)' { return $true }
         '^api\b' { break }
         default { return $false }
     }
