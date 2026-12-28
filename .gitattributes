@@ -1,2 +1,4 @@
 * text=auto eol=lf
 tests/fixtures/** -text
+# The integration-kit, byte for byte as it was vendored (D166).
+claude-kit/** -text
