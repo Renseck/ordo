@@ -12,18 +12,17 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
                             The time is for all runs together; one that still runs then is killed
   stress [-Copies 6] [-Runs <n>] [-Minutes 30] [cargo test options, such as -p ordo-cli --test console]
                             the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
-                            one with six copies or more, without -Runs and cargo options, counts for push-review.
+                            one with six copies or more, without -Runs and cargo options, counts for a pull request.
                             It does not catch: races that only Linux has, defects that need a stall, and races that
                             are rarer than its runs. Green says "not seen", not "not there". A red run is told at once,
-                            and no run starts after it
+                            and no run starts after it. It runs beside CI, right after the push; when CI is red, stop it
+                            (D186). A green one of a tree that differs only in .github/workflows counts (D178)
   debian <sh command>       in WSL Debian, in a folder of its own under /tmp
   kit audit|verify|conformance ...
                             the vendored integration-kit on this clone; it calls cargo itself (D166). No eval: that
                             starts Claude sessions, and those are the human's
   push-review review/<x>    HEAD as a new branch on origin, or on one that is there when that is a fast-forward (D180)
-                            refused without a green stress of this tree when the test programs changed, that is
-                            anything under crates/ or in Cargo.toml and Cargo.lock. A stress of a tree that differs
-                            only in .github/workflows counts (D178)
+                            refused without a green gate of this tree (D186)
   report                    minutes per task and per failing test, refusals, what the hook blocked
 
 It needs Windows, PowerShell 7, git, cargo and planrun; `debian` also needs the WSL distro Debian.
@@ -99,14 +98,13 @@ function Get-Green([string]$Command) {
 }
 
 # A green stress of this tree, or of one that differs from it only in the workflows, which no test program has (D178).
-function Test-Stressed {
+function Get-Stressed {
     foreach ($run in Read-Runs | Where-Object { $_.command -eq 'stress' -and $_.exit -eq 0 -and $_.toolchain -eq $toolchain }) {
-        if ($run.tree -eq $tree) { return $true }
+        if ($run.tree -eq $tree) { return $run }
         # Without renames: a file that moves into the workflows would show its new name only.
         $files = git diff --name-only --no-renames $run.tree $tree 2>$null
-        if (-not $LASTEXITCODE -and -not ($files -notlike '.github/workflows/*')) { return $true }
+        if (-not $LASTEXITCODE -and -not ($files -notlike '.github/workflows/*')) { return $run }
     }
-    $false
 }
 
 function Add-Ledger([hashtable]$Entry) {
@@ -435,8 +433,8 @@ function Invoke-Stress {
     }
     $runs = $given['-Runs']
     $command = $runs -or $more -or $given['-Copies'] -lt 6 ? "stress $rest" : 'stress'
-    $done = Get-Green $command
-    if ($done) { Write-Host "dev: $command passed for this tree at $($done.at); log $($done.log)"; exit 0 }
+    $done = $command -eq 'stress' ? (Get-Stressed) : (Get-Green $command)
+    if ($done) { Write-Host "dev: $command passed for the test programs of this tree at $($done.at); log $($done.log)"; exit 0 }
     Assert-Fresh $command @()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $programs = @(Get-Program ($more ? $more : @('-p', 'ordo-cli', '-p', 'ordo-tui')))
@@ -546,8 +544,7 @@ function Invoke-PushReview {
     if (-not $main) { Stop-Dev 'origin has no main' }
     git cat-file -e "$main^{commit}" 2>$null
     if ($LASTEXITCODE) { Stop-Dev "this clone does not have origin/main at $main; fetch it first" }
-    $changed = git diff --name-only --no-renames $main HEAD -- crates Cargo.toml Cargo.lock
-    if ($changed -and -not (Test-Stressed)) { Stop-Dev 'the test programs changed, and this tree has no green stress' }
+    if (-not (Get-Green 'gate')) { Stop-Dev 'this tree has no green gate' }
     Write-Host "dev: $(git remote get-url origin) $branch; origin/main $main; merges $(git rev-list --merges --count "$main..HEAD")"
     git log --oneline "$main..HEAD" | Write-Host
     Write-Host "dev: $branch from $($old ? $old : 'nothing') to $(git rev-parse HEAD)"
