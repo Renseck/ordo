@@ -59,7 +59,7 @@ hook `.claude/hooks/guard.ps1` blocks the direct calls, and those of `gh` that c
 restore the script, or ask Rens to.
 
 They need Windows, PowerShell 7 as `pwsh`, git, cargo and planrun; Debian under WSL only for `dev.ps1 debian`. dev.ps1
-stops with one line that names what is missing. Before a push of changed tests it wants a green `stress` (D145). Without
+stops with one line that names what is missing. Before a push it wants a green `gate` of the tree (D186). Without
 `pwsh` the hook cannot start, so every shell call should be blocked too (I): `onFailure` is `block`, but nobody has
 tried it on a host without `pwsh`.
 
@@ -75,9 +75,9 @@ Read the table below before diagnosing a failure; docs/planrun.md has the one fo
    ASIDE). The way out: `gate` and `stress` are never refused for it, and a green gate on the changed tree clears it.
 4. A test that asserts something is gone, killed or released first asserts that it was there. A test waits for the
    state that its next step needs, never for a text that comes from another source or was there already.
-5. Before the first push of a branch, fixes to earlier tasks stay `fixup!` commits on the tip, and the tip is gated. One
-   autosquash and one gate pass over the rewritten commits, right before that push. After it nothing is rewritten (D183).
-6. Claims about the host come with the raw query and its output, or are not made.
+5. Nothing is rewritten and nothing is squashed, also before the first push. A repair is a commit of its own on the tip,
+   `P<N>-T<n> repair: <what>`, and the tip is gated (D186).
+6. Claims about the host and GitHub come with the raw query and its output, or are not made.
 
 Known failures:
 
@@ -89,6 +89,7 @@ Known failures:
 | 4 | The Debian distro has no git and no C linker | Tests that make a repository fail there and pass in CI | Only prebuilt musl tests that need no git; the rest in CI | docs/roadmap.md, "Linux tests" |
 | 5 | A test waits for a text that was on the screen already, or that comes from another source (the record, while the next step needs the console's flow) | A console test fails now and then, under load or in CI, on a key that reached the wrong row or a program that did not close. Ten keys without effect had a cause in ordo: with drawings of more than 0.5 s its quiet moment never ended (D141) | Repaired in P3-T23; a key that comes during a drawing is still dropped. Not proven as a cause of a slow runner: steps that wait without a pause, a core each (P3-T25). Wait for the state itself: the selected row before Enter, the typed text before the answer (`enter_in`, `answer`, `approve`); `dev.ps1 stress` | CI runs 51523443308, 51528009771 and 51971152543; 51950684527 fits, not proven |
 | 6 | Not proven. A `pwsh -NoProfile -NonInteractive -File` stood still while it started: 0.2 s of CPU in 73 minutes, `amsi.dll` and the virus scanner's `eamsi.dll` loaded. Seen once; 20 repeats of the test were green. Fits, not proven: a `pwsh` with `threads.ps1` gave no answer within 20 s, once, on a runner of CI | `preamble::tests::pwsh_quoting_round_trips` "has been running for over 60 seconds", and the gate does not end; `NO ANSWER within 20 s` in `a_failed_wait_finds_the_console_host_of_its_own_console` | None. `dev.ps1 gate` ends itself after 20 minutes (exit 4) and names the test. Seen again: get the stack of the `pwsh` before it is stopped. `threads.ps1` tells on stderr since P4-T18 whether it began and whether it compiled | P2c, gate of 2026-12-24 12:12; CI run 52098309475, attempt 1 |
+| 7 | A path with `..` behind a folder that does not exist: Windows resolves it as text, Linux looks the folder up | Green on Windows, in the gate and in the stress. On Linux the path is an error: `assertion failed: o.see().contains("shows this project already")` for `nowhere/../repo` | The test goes through a folder that exists | P5-T14; CI run 52356665349 |
 
 ## Code conventions
 
@@ -109,9 +110,10 @@ Known failures:
   without a prior go; Rens reviews them as a whole.
 - main changes by pull request only, with green CI on its three jobs and a merge commit. There is no plan file and no
   `planrun generate` for this repository any more; planrun makes the scratch clones. The way of work:
-  1. A scratch clone from origin/main, a branch `review/<name>`, one commit per task. The gates, then the stress.
-  2. `dev.ps1 push-review`, and a pull request that is no draft once the gates are green. CI runs.
-  3. After the first push nothing is rewritten. A repair is a new commit on the branch, `P<N>-T<n> repair: <what>`.
+  1. A scratch clone from origin/main, a branch `review/<name>`, one commit per task, each with its gate.
+  2. `dev.ps1 push-review`, which wants a green gate of the tree, and a draft pull request. The stress starts right after the
+     push, beside CI (D186). A red CI stops the stress. A branch that changes no test program needs no stress.
+  3. The draft becomes ready for review when CI and the stress are both green on its head commit.
   4. The reviewer reads. Rens merges, from a block with the number and the reviewed commit:
      `gh pr merge <n> --merge --match-head-commit <sha>`, never `--admin`, never `--auto`; then, in the same block,
      `git pull --ff-only` in Rens' clone.
@@ -122,7 +124,7 @@ Known failures:
 - Commit messages end with a Co-Authored-By: Claude trailer.
 - Direct and technically precise, no flattery. Anything to paste elsewhere goes in a code block. Refer to code as
   path:line.
-- Rens works on Windows with PowerShell 7; commands in plans are PowerShell 7.
+- Rens works on Windows with PowerShell 7; commands for Rens are PowerShell 7.
 - Before every phase handover, a retro of the phase: evidence (ledger, reflog, CI, logs), not memory; only what an
   existing guard does not cover; a new guard is proven on the real case; at most three new ones; prune the old ones.
 - ordo is used to build ordo (D181). What you may do yourself, you keep doing yourself: ordo is no detour for your own

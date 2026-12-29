@@ -1,60 +1,8 @@
-# Generating plans
+# planrun: what went wrong with it
 
 **History since 2026-12-28 (D183).** This repository gets no new plan: main changes by pull request (CLAUDE.md, "Working with
-Rens"). planrun still makes the scratch clones. What follows is how the plans up to P5-1 were made; the table of failures
-stays useful for a scratch clone and for tests under another PATH.
-
-This file describes planrun 0.5.1. Its `generate` is the same as 0.5.0's (D119-D123 in planrun's decisions); 0.5.1
-changed only the TUI (D124, D125). Check `planrun --version` before every generate. When planrun changes, re-check
-this file against its decisions and handover before the next generate.
-
-Plans are generated from the scratch clone's task commits with `planrun generate`, never written by hand (CLAUDE.md,
-"Working with Rens"). Read this file before every generate and follow it exactly. A failure listed below gets its
-listed fix, once. A failure that is not listed, or a second failure of the same kind, stops the work. Report it with
-planrun's output and propose the row for the table; do not experiment.
-
-## The invocation
-
-Run it from any folder: `--scratch` resolves the scratch from the main clone, the scratch clone or elsewhere (D121).
-`-o` is relative to the current folder, so give it as an absolute path:
-
-    planrun generate <base>..<head> --scratch <name> -o <scratch clone>\docs\superpowers\plans\<date>-<phase>.md --json
-    planrun check <scratch clone>\docs\superpowers\plans\<date>-<phase>.md
-
-- `<base>` is the main branch commit the phase starts from; `<head>` is the scratch branch's last task commit.
-- `<name>` is the scratch's name (`planrun scratch list`), e.g. `p1b-pipelines`.
-- Run it from PowerShell under the registry PATH (Machine + User), not from Git Bash.
-- planrun reuses the leading passed tasks of an earlier run from `<scratch>/ledger.json`, when the run used the same
-  planrun and DevReady versions (D122). Add `--fresh` only when a reused result is suspect; it reuses nothing and
-  still records into the ledger.
-- The plan goes into the scratch clone, never into the main clone (nothing is written to the main clone without
-  Rens' go). Rens moves it.
-
-## Preflight, before the first generate
-
-1. Every task is green at its own commit. Each task's full gate (fmt, clippy for Windows and musl, test with
-   `ORDO_REQUIRE_SHELLS=1`, all `--locked`) passed at that commit under the registry PATH (row 6).
-2. Hand-written derived steps only where planrun's own would not do. planrun writes a derived step, ending in a
-   SHA-256 check, for any file with control characters (CR, ESC, NUL) or binary content up to 1 MiB (D120, D123).
-   A file over 1 MiB still needs a hand-written `derived` entry in `prose.toml`, and so does such a file with the text
-   `git commit` (row 9). A prose entry wins over planrun's own, so existing hand-written steps stay valid. A
-   hand-written step uses only pure string methods (`.Replace`, `Set-Content`, a `Get-FileHash` check), never a static
-   .NET call such as `[Convert]::FromBase64String` (row 3).
-3. Never reuse a `--keep-run` folder without reading its kept header. The first line of the kept file says `(fresh)`
-   or `(resumed, ...)`; only a resumed run reuses build output (row 5).
-4. List the files of the range that have mode 100755: `git ls-tree -r <head>`, compared with `<base>`. When a task adds or
-   changes one, the commit that sets the bits is planned from the start, with its own block after the plans (row 10). A
-   trial of the blocks that cherry-picks the commits does not show the lost bit.
-5. Draft every plan with `--no-replay` into the scratch's drafts folder, once the commits are squashed and before their
-   gates, the stress and the review push, and run `planrun check --draft` on it. It takes seconds and shows errors of
-   form, such as row 9. A draft is never used as a plan.
-
-## A failing test in the replay
-
-A test that fails in the replay is a defect, never bad luck. Find the cause and fix it in the task that owns the code,
-as the P1b `Pty::wait` fix went into P1-T30 (the task that last touched the helper before the failing test's task).
-Re-gate every rewritten task, then generate again. Never re-run hoping it passes. A failure only the replay shows is
-usually a race that its fresh build's timing exposes.
+Rens"). planrun still makes the scratch clones. How the plans up to P5-1 were made is in git, in this file before P6. The
+table of failures stays useful for a scratch clone and for tests under another PATH.
 
 ## Known failures
 
@@ -70,16 +18,3 @@ usually a race that its fresh build's timing exposes.
 | 8 | The tasks are not numbered in the order of their commits: a later number was committed first | `task ordinals must rise in commit order (P2-T34 comes after T45)` | P2c became two plans, one for P2-T45 and one for P2-T34..T43. Tasks are numbered in the order of their commits, and the prose is checked for that before the gates | P2c, 2026-12-24; D126 |
 | 9 | A file with control characters has the text `git commit`; planrun's own derived step carries that text, and the parser takes the step for the commit (planrun 0.5.1) | `the round trip failed: … does not parse: commit-not-last, commit-twice`, within seconds and before a task runs | A prose `derived` entry for that file: planrun's text form with the text `git commit` split by a marker, and the SHA-256 check | P4-2, 2026-12-28, P4-T9 `claude-kit/tools/kit-eval.ps1` |
 | 10 | A task adds a file with mode 100755, and the plan runs on Windows: planrun sets no executable bit there, and `git add` with `core.filemode=false` records 100644 (planrun 0.5.1) | None from planrun: `verified: true` and exit 0. main's tree differs from the scratch's in the mode only | After the plans one commit with `git update-index --chmod=+x <file>`; before the generate, `git ls-tree -r <head>` tells which files have the mode | P4-2, 2026-12-28, P4-T12 `scripts/install.sh`, P4-T14 `hostrun` |
-
-The P1a generate runs (`target/p1-generate.out`, `target/p1-generate2.out` in the main clone) both passed
-(`verified: true`). No other P0 or P1a failure is recorded in the main clone's `target/` logs, handovers or plan
-notes.
-
-## On failure
-
-1. Read the kept file's first line first: `(fresh)` or `(resumed, ...)`.
-2. Then read the kept output (`planrun: kept <path>`, JSON `kept`).
-3. A cause in the table with a fix: apply its fix, once, then generate again.
-4. A cause not in the table, a row without a fix, or the same kind failing a second time: stop. Row 5 allows its one
-   rerun only under its own condition. Report it in `response.md` with planrun's output, and propose the table row (cause,
-   symptom, fix, source).

@@ -194,6 +194,15 @@ pub struct ClaudeFacts {
     pub not_seen: String,
 }
 
+/// Which rules [`ClaudeFacts::lines`] writes out (D189).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// Those that are missing or not known; the number of the others.
+    ToDo,
+    /// Every rule.
+    All,
+}
+
 impl ClaudeFacts {
     /// How many deny rules have this state.
     pub fn denies(&self, state: RuleState) -> usize {
@@ -203,7 +212,7 @@ impl ClaudeFacts {
     }
 
     /// As doctor of the ordo `version` prints it: what to copy as the lines of a JSON list.
-    pub fn lines(&self, version: &str) -> Vec<String> {
+    pub fn lines(&self, version: &str, written: Written) -> Vec<String> {
         let mut out = vec!["claude code:".to_owned()];
         for f in &self.settings {
             let path = f.path.as_deref().unwrap_or("(path not known)");
@@ -217,9 +226,9 @@ impl ClaudeFacts {
             };
             out.push(format!("  {} settings: {path}: {state}", f.scope.as_str()));
         }
-        group(&mut out, "for the user settings", &self.rules.user);
+        group(&mut out, "for the user settings", &self.rules.user, written);
         let of = "for the settings of this project only";
-        group(&mut out, of, &self.rules.project);
+        group(&mut out, of, &self.rules.project, written);
         for n in &self.rules.none {
             out.push(format!("  no rule for {}: {}", n.of, n.why));
         }
@@ -240,7 +249,7 @@ impl ClaudeFacts {
     }
 }
 
-fn group(out: &mut Vec<String>, title: &str, rules: &[ExpectedRule]) {
+fn group(out: &mut Vec<String>, title: &str, rules: &[ExpectedRule], written: Written) {
     for list in [RuleList::Deny, RuleList::Allow] {
         for (state, word) in [
             (RuleState::Missing, "missing"),
@@ -253,6 +262,11 @@ fn group(out: &mut Vec<String>, title: &str, rules: &[ExpectedRule]) {
                 continue;
             }
             let (n, list) = (some.len(), list.as_str());
+            if state == RuleState::There && written == Written::ToDo {
+                out.push(format!("  {title}, permissions.{list}, {word} ({n})"));
+                warnings(out, &some);
+                continue;
+            }
             out.push(format!("  {title}, permissions.{list}, {word} ({n}):"));
             for (i, r) in some.iter().enumerate() {
                 let comma = if i + 1 < n { "," } else { "" };
@@ -270,6 +284,12 @@ fn notes(out: &mut Vec<String>, rules: &[&ExpectedRule]) {
         if r.of.starts_with("executor") {
             out.push(format!("    {} is for {}", r.rule, r.of));
         }
+        warnings(out, &[r]);
+    }
+}
+
+fn warnings(out: &mut Vec<String>, rules: &[&ExpectedRule]) {
+    for r in rules {
         if let Some(why) = &r.misplaced {
             out.push(format!("    WARNING: {}: {why}", r.rule));
         }

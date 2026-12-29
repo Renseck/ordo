@@ -50,8 +50,8 @@ Every place below is built since P2-T43 (D126).
 | `ordo runs --state <state>` | safe | 3 Runs · s | the state filter |
 | `ordo runs --limit <n>` | safe | 3 Runs · l | the limit; the CLI's default is 20, the console's is `runs_limit` in `console.toml` |
 | `ordo runs --json` | safe | 3 Runs · J | run, state, title, released per row |
-| `ordo show <id>` | safe | record view; 3 Runs · Enter | header, trees, approvals, definitions, inputs, per-step status lines, gate tables, infos, warnings, waivers, the D29 declined note; for a submission id that has no run yet, 2 Queue with its state |
-| `ordo show --json` | safe | record view · JSON · J | the record as `show --json` prints it, indented, in the view chosen (A: agent or operator) |
+| `ordo show <id>` | safe | record view; 3 Runs · Enter; 2 Queue · A | header, trees, approvals, definitions, inputs, per-step status lines, gate tables, infos, warnings, waivers, the D29 declined note; for a submission id that has no run yet, 2 Queue with its state, and `A` for the submission as the agent sees it (D187) |
+| `ordo show --json` | safe | record view · JSON · J | the record as `show --json` prints it, indented, in the view chosen (A: agent or operator); of an entry without a run below its text in 2 Queue · A |
 | `ordo show --output` | safe | record view · Output | the normalised output of every run step; withheld (exit 8) in the Agent view before release |
 | `ordo log <id>` | safe | 3 Runs · log pane; record view · Output | a step's stored output |
 | `ordo log --step <n>` | safe | 3 Runs · log pane · n, p | the step chosen (the CLI's default is 1) |
@@ -201,6 +201,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `schema`, `project` | header |
 | `operator_client` | 9 Settings · known projects (for other projects, read when the tab opens and on a refresh, D106) |
 | `queued` | 2 Queue |
+| `queued_titles[].id`, `title`, `pipeline`, `error` | 2 Queue |
 | `active[].run`, `state`, `title`, `blackout_until` | 3 Runs; 1 Needs you |
 | `sensitive_leftovers[].run`, `n`, `name`, `detail` | 1 Needs you · m (messages); 7 Health |
 | `unreadable_runs[].run`, `detail` | 1 Needs you · m (messages); 7 Health |

@@ -102,6 +102,22 @@ pub fn field(s: &str) -> String {
     out
 }
 
+/// JSON that a terminal can show: every character that [`text`] would escape is written as a `\uXXXX`
+/// of JSON, so a reader gets the same value. A `\n` between two values stays.
+pub fn json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '\n' || !hidden(c) {
+            out.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            let _ = write!(out, "\\u{unit:04x}");
+        }
+    }
+    out
+}
+
 /// The live echo of one stream of a pipe step in line mode: SGR sequences (`ESC [` digits, `;`
 /// and `:`, then `m`) pass, `\n` and `\r\n` are line ends, everything else is as in [`text`]. A
 /// sequence, a `\r` or a UTF-8 character at the end of a chunk is held until the next chunk

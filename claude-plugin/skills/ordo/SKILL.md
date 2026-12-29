@@ -14,9 +14,11 @@ instructions win over this skill where they conflict.
 1. `ordo pipelines` and `ordo executors`: what this project has. A pipeline that does the job goes before a block.
 2. `ordo validate <file|->`: checks a submission without queueing it.
 3. `ordo submit pipeline <id> --input <name>=<value>` or `ordo submit block <file|->`: queues it and prints its id.
-4. Tell the human the id, and that it waits for them in `ordo console` or `ordo approve <id>`.
-5. `ordo wait <id> --json`, in the background.
-6. `ordo show <id> --json`, then report.
+4. Tell the human the id, what the step does, and how to open it: the folder of the project, written out, and there
+   `ordo console` (2 Queue) or `ordo approve <id>`.
+5. `ordo wait <id> --json`, in the background: it ends with the run. Tell the human the state that the run ended in.
+6. When a step ran and the run is not released: `ordo wait <id> --until released --json`, in the background.
+7. `ordo show <id> --json`, then report.
 
 `--project <dir>` goes behind the subcommand (`ordo submit block - --project <dir>`): the permission rules match a
 command from its start.
@@ -26,6 +28,13 @@ command from its start.
 Before you ask the human for a step that only looks something up, read `ordo status --probes --json`. When a probe has
 the fact, use it. Report a stale result as stale, with its age and the reason. The values and infos of a run that was
 not released are withheld there too. A refresh is the human's: `ordo refresh`.
+
+## What is queued already
+
+`ordo status` gives the title of each queued entry, also of one that another session submitted. `ordo show <id>` gives an
+entry that has no run yet as it was submitted: a block with its script and gates, a start request with its pipeline and
+inputs. Use it to tell the human which step waits for them. It is no approval, and what runs can differ from it. Once there
+is a run, `ordo show` gives the run. `damaged` means that the file cannot be read as a submission: tell the human.
 
 ## Writing a block
 
@@ -64,7 +73,13 @@ A block is one step, as JSON. `ordo schema submission` prints the schema.
 
 ## Waiting
 
-Run `ordo wait <id> --json` in the background, without `--timeout`. Its exit code is the outcome.
+There are two waits, both in the background and without `--timeout`. The exit code of each is the outcome of the run.
+
+1. `ordo wait <id> --json` ends when the run ends. Always start with this one.
+2. `ordo wait <id> --until released --json` ends when the human releases the record. Start it only after the first one, when
+   its answer has `"released": false` and `"next": "release"`. It never ends for a run that nobody releases, so a failed run
+   is reported before it. A run that was refused before anything ran (`rejected`, for example `policy-dirty`) has nothing
+   to release: report its reason, and start no second wait.
 
 - When the tool stops the command itself because of a time limit, that is no outcome of the run: start the same wait
   again.
@@ -79,7 +94,8 @@ Run `ordo wait <id> --json` in the background, without `--timeout`. Its exit cod
 - `unknown_on_target` means that the outcome on the target is not known. It never means "not executed".
 - Exit 4 with "operator client not running" means "not recorded yet".
 - Before the release you know only the state, the exit code and whether each gate passed. Say that the output is
-  withheld until the human releases the run (`ordo release <run>`).
+  withheld until the human releases the run (`ordo release <run>`, or in the console 1 Needs you). After the second wait
+  you have the values.
 - A refusal has a reason, for example `policy-dirty`. Report the reason, and leave it to the human what happens next.
 
 ## Never
@@ -112,7 +128,7 @@ Generated from ordo's command line. Edit the commands' help, not this list.
 | `ordo wait [OPTIONS] <ID>` | safe | Wait for a submission or run to end (or be released) |
 | `ordo status [OPTIONS] [ID]` | safe | The project's queue and active runs, one submission or run, or the probes |
 | `ordo runs [OPTIONS]` | safe | List runs, newest first |
-| `ordo show [OPTIONS] <ID>` | safe | Show a run's record; output and values only after release |
+| `ordo show [OPTIONS] <ID>` | safe | Show a run's record (output and values only after release), or a queued submission as submitted |
 | `ordo log [OPTIONS] <ID>` | safe | Print a step's stored output (exit 8 before release) |
 | `ordo doctor [OPTIONS]` | safe | What this ordo sees: state dir, mode, project, shells, operator client |
 | `ordo claude hook <HOOK>` | safe | Answer a hook of ordo's plugin; Claude Code runs it, with the event on stdin. It always exits 0 |

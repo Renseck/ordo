@@ -41,7 +41,7 @@ pub const GLOBAL: [Hint; 12] = [
     key("Esc", "close a view, clear a filter"),
     key(":", "command"),
     key("?", "keys"),
-    key("A", "Agent view on a record"),
+    key("A", "Agent view on a record or a queue entry"),
     key("J", "the JSON of the pane"),
     key("q", "quit"),
     key(
@@ -108,7 +108,8 @@ pub const PANES: [Pane; 33] = [
             SELECT,
             key("Enter", "take"),
             key("w", "withdrawn entries"),
-            key("J", "the submission's file"),
+            key("A", "agent view"),
+            key("J", "its file"),
             key("Tab", "to the submission"),
             FILTER,
         ],

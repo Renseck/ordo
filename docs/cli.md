@@ -73,10 +73,10 @@ one that was built from a clone goes with `cargo uninstall --root <root> ordo-cl
 | `ordo submit pipeline <id> [--input k=v...] [--context <text>] [--json]` | safe | queues a pipeline start request; prints its submission id |
 | `ordo withdraw <sub-id>` | safe | withdraws a queued submission the operator client has not taken |
 | `ordo wait <id> [--until terminal\|released] [--timeout <dur>] [--json]` | safe | waits for a block or run to end, or to be released |
-| `ordo status [<id>] [--json]` | safe | the queue, active runs (a run blocked by a blackout window highlighted), sensitive artifacts not deleted, runs whose recovery deleted nothing, and open obligations; or one id |
+| `ordo status [<id>] [--json]` | safe | the queue with the title of each entry, active runs (a run blocked by a blackout window highlighted), sensitive artifacts not deleted, runs whose recovery deleted nothing, and open obligations; or one id |
 | `ordo status --probes [--json]` | safe | the newest result of every probe and value, whether it is stale and why, the one before it, and the open obligations |
 | `ordo runs [--state <s>] [--limit N] [--json]` | safe | runs, newest first |
-| `ordo show <id> [--json] [--output]` | safe | a run's record; output and values only after release |
+| `ordo show <id> [--json] [--output]` | safe | a run's record, output and values only after release; or a queued submission, as submitted |
 | `ordo log <id> [--step N] [--stream out\|err\|merged] [--text\|--raw] [--tail N]` | safe | a step's stored output; exit 8 before release |
 | `ordo schema [<name>] [--write]` | safe | prints a JSON Schema, or regenerates `schema/v1` |
 | `ordo doctor [--json]` | safe | what this ordo sees: state dir, mode, project, definitions source and policy result, executors (program resolves, can be verified; no check runs), shells, operator client, sensitive artifacts not deleted, open obligations; and for Claude Code the permission rules it expects and which are missing, the plugin and its version, the sandbox |
@@ -370,6 +370,22 @@ mismatch for <run> step <n> <stream>` on stderr. `ordo release` re-hashes them f
 (exit 13). Before release, a pipeline run's step texts and its gates' resolved operands are withheld as well: they
 can carry earlier steps' values.
 
+## What is queued
+
+An entry of the queue that has no run is a submission, and the agent may read it (D187):
+
+- `ordo status` gives its title. A start request has the title of its pipeline, as the definition writes it.
+- `ordo show <id>` gives a block with its context, who submitted it, the executor, the script, gates, outcomes, locks and
+  timeout, and a start request with the pipeline and the inputs that were given, never a script.
+
+It is shown as submitted. That is no approval, and what runs can differ from it. It stays readable while you have it open for
+approval. The run is made when you type the hash, or at the take for a pipeline with a choices command; from then on
+`ordo show` shows the run and what is withheld of it, as described above.
+
+The project's `[[policy.redact]]` rules go over it first, and control characters are shown as escapes. A file that is no
+submission is `damaged`, and nothing in it is shown; 2 Queue in the console shows it to you. In `--json`: `queued_titles` in
+`status`, and `title`, `error`, `note` and `as_submitted` in `show`.
+
 ## wait
 
 - `--until terminal` (default) returns when the run ended; `--until released` when its record is released (or needs
@@ -407,9 +423,10 @@ as the folder `ordo-claude-marketplace` beside the binary, with a copy of the pl
 They say in which Claude Code folder it goes. When it fails, that is a warning with the commands to do it by hand, and the
 binary stays.
 
-After it, run `ordo doctor`. It prints the permission rules that it expects, ready to copy, in two groups: those for
+After it, run `ordo doctor`. It prints the permission rules that are missing, ready to copy, in two groups: those for
 your user settings, and those for the settings of this project only, which name the programs of its routed executors. It
-says of each whether it is there, missing or not known. Neither doctor nor the installers write a settings file (D164).
+prints those that are not known in the same way, and of those that are there only the number; `--json` and 7 Health in the
+console have every rule (D189). Neither doctor nor the installers write a settings file (D164).
 
 This block does the copying. Run it yourself, in PowerShell 7 and in the project's folder. It shows the rules that are
 missing and the files, asks, keeps a copy of each file, and adds the rules. The rules for the user go into your user

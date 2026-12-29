@@ -41,17 +41,17 @@ pub fn observable(state: &State) -> bool {
 
 /// `ordo status` without an id.
 pub fn status(project: &Project, state: &State) -> Status {
-    status_of(&project.config.id, &state.store, operator_client(state))
+    status_of(project, &state.store, operator_client(state))
 }
 
 /// The same from inside the operator client that holds `console.lock`.
 pub fn overview(session: &Session) -> Status {
     let client = (OperatorClient::Running, None);
-    status_of(&session.project().config.id, session.store(), client)
+    status_of(&session.project(), session.store(), client)
 }
 
 fn status_of(
-    project: &str,
+    project: &Project,
     store: &ProjectStore,
     (operator_client, lock_error): (OperatorClient, Option<String>),
 ) -> Status {
@@ -63,8 +63,9 @@ fn status_of(
     let leftovers = runs::all_leftovers(store);
     Status {
         schema: SCHEMA,
-        project: project.to_owned(),
+        project: project.config.id.clone(),
         operator_client,
+        queued_titles: crate::queued::titles(project, store, &queued),
         queued,
         active,
         sensitive_leftovers: leftovers.files,

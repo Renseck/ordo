@@ -156,6 +156,56 @@ fn a_submission_is_shown_as_written_with_what_a_take_would_refuse() {
     }
 }
 
+/// The parity rule: the Agent view has what `ordo show` gives, from the same code (D187).
+#[test]
+fn a_shows_an_entry_as_the_agent_sees_it() {
+    let Some(mut o) = on_queue("agent", |f| {
+        let rule = "[[policy.redact]]\nname = \"tok\"\npattern = 'hush-[0-9]+'\n[policy.release]";
+        f.edit("[policy.release]", rule);
+        f.put("pipelines/form.toml", PIPELINE);
+        let block = serde_json::json!({ "schema": 1, "kind": "block", "title": "b\u{9b}x hush-1",
+            "executor": "sh", "script": "echo one\necho hush-2", "no_gates": "a reason" });
+        enqueue(f, "s-20260101T000001Z-00aa", block.to_string().as_bytes());
+        let start = serde_json::json!({ "schema": 1, "kind": "start", "pipeline": "form",
+            "inputs": { "name": "given" } });
+        enqueue(f, "s-20260101T000002Z-00aa", start.to_string().as_bytes());
+        enqueue(f, "s-20260101T000003Z-00aa", b"{\"title\": \"half-told\"}");
+    }) else {
+        return;
+    };
+    o.key(KeyCode::Home);
+    for (n, part) in [
+        (1, "| echo one"),
+        (2, "title: a form"),
+        (3, "error: damaged: "),
+    ] {
+        let id = format!("s-20260101T00000{n}Z-00aa");
+        o.typed("A");
+        let seen = o.see_in(140, 60);
+        assert!(
+            seen.contains(&format!("{id} as the agent sees it")),
+            "{seen}"
+        );
+        assert!(seen.contains(part), "{part}:\n{seen}");
+        assert!(
+            !seen.contains("hush-") && !seen.contains("half-told"),
+            "{seen}"
+        );
+        let project = o.s.session().project();
+        let found = ordo_operator::queued::find(&project, &o.f.store(), &id);
+        let Ok(ordo_operator::queued::Found::Unstarted(entry)) = found else {
+            panic!("{id} has a run");
+        };
+        let json = serde_json::to_string_pretty(&entry.json()).unwrap_or_default();
+        let json = ordo_exec::visible::json(&json);
+        for line in entry.text().lines().chain(json.lines()) {
+            assert!(seen.contains(line), "{line:?}:\n{seen}");
+        }
+        o.key(KeyCode::Esc);
+        o.key(KeyCode::Down);
+    }
+}
+
 #[test]
 fn the_filter_narrows_the_list_and_esc_drops_it() {
     let Some(mut o) = on_queue("filter", |f| {

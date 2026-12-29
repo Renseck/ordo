@@ -170,7 +170,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show a run's record; output and values only after release.
+    /// Show a run's record (output and values only after release), or a queued submission as submitted.
     #[command(after_help = "Agent: safe")]
     Show {
         /// A submission or run id.

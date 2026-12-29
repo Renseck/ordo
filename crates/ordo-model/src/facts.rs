@@ -120,6 +120,19 @@ pub struct ActiveRun {
     pub blackout_until: Option<String>,
 }
 
+/// The title of a queued entry, as submitted (D187).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct QueuedTitle {
+    /// The submission.
+    pub id: String,
+    /// The title of a block, or of the pipeline that a start request names.
+    pub title: Option<String>,
+    /// The pipeline of a start request.
+    pub pipeline: Option<String>,
+    /// Why there is no title.
+    pub error: Option<String>,
+}
+
 /// `ordo status`: the project's queue and active runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Status {
@@ -131,6 +144,8 @@ pub struct Status {
     pub operator_client: OperatorClient,
     /// The queued submissions, oldest first.
     pub queued: Vec<String>,
+    /// Their titles, in the same order.
+    pub queued_titles: Vec<QueuedTitle>,
     /// The runs that have not ended.
     pub active: Vec<ActiveRun>,
     /// Sensitive artifacts not known to be deleted.

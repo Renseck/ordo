@@ -217,7 +217,65 @@ fn the_lines_to_copy_are_a_json_list_and_missing_rules_do_not_change_the_exit_co
     );
     let text = out(&f.run(&["doctor"], ""));
     assert!(!text.contains("deny rules are missing"), "{text}");
-    assert!(text.contains("permissions.deny, there (18):"), "{text}");
+    assert!(text.contains("permissions.deny, there (18)\n"), "{text}");
+}
+
+/// The lines of doctor on the rules (D189): one for a group that is there, and what is to be done in full.
+#[test]
+fn rules_that_are_there_are_one_line_and_the_others_are_written_out() {
+    let f = routed("claude-short");
+    let c = doctor(&f);
+    let of = |group: &str, list: &str| -> Vec<String> {
+        let all = c["rules"][group].as_array().cloned().unwrap_or_default();
+        let of = all.iter().filter(|r| r["list"] == list);
+        of.filter_map(|r| r["rule"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (deny, allow) = (of("user", "deny"), of("user", "allow"));
+    let write = |deny: &[String]| {
+        let text = serde_json::json!({"permissions": {"deny": deny, "allow": allow}});
+        settings(&f, "user", &text.to_string());
+    };
+    let rules = |text: &str| -> Vec<String> {
+        let all = text.lines().map(str::trim);
+        let rule = |l: &&str| l.starts_with("\"") && l.contains('(');
+        all.filter(rule).map(str::to_owned).collect()
+    };
+    let project = serde_json::json!({"permissions": {"deny": of("project", "deny")}});
+    settings(&f, "local", &project.to_string());
+    write(&deny);
+    let text = out(&f.run(&["doctor"], ""));
+    assert_eq!(rules(&text), Vec::<String>::new(), "{text}");
+    for line in [
+        format!(
+            "  for the user settings, permissions.deny, there ({})",
+            deny.len()
+        ),
+        format!(
+            "  for the user settings, permissions.allow, there ({})",
+            allow.len()
+        ),
+        "  for the settings of this project only, permissions.deny, there (2)".to_owned(),
+    ] {
+        assert_eq!(
+            text.lines().filter(|l| **l == line).count(),
+            1,
+            "{line}:\n{text}"
+        );
+    }
+    // The JSON has them all.
+    let now = doctor(&f)["rules"]["user"].as_array().map(Vec::len);
+    assert_eq!(now, Some(deny.len() + allow.len()));
+
+    write(&deny[1..]);
+    let text = out(&f.run(&["doctor"], ""));
+    assert_eq!(rules(&text), [format!("\"{}\"", deny[0])], "{text}");
+    assert!(text.contains("permissions.deny, missing (1):\n"), "{text}");
+    assert!(text.contains(&format!("permissions.deny, there ({})\n", deny.len() - 1)));
+
+    settings(&f, "user", "{");
+    let text = out(&f.run(&["doctor"], ""));
+    assert_eq!(rules(&text).len(), deny.len() + allow.len(), "{text}");
 }
 
 #[test]

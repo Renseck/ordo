@@ -19,6 +19,8 @@ Amended for P4 (2026-12-27): D161 and D162 in sections 11.3, 12.1, 13.4 and 17.2
 
 Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D182 in sections 4.3 and 6.7; D183-D185.
 
+Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -1817,6 +1819,9 @@ P1 command details:
 - `ordo dismiss <name>` (D50): dismisses an open obligation after asking for a note; the dismissal goes to
   `obligations/dismissed.jsonl`. It refuses in an agent context (exit 14) like every interactive command.
 
+P6 command details (D187): `ordo status` gives the title of every queued entry, and `ordo show <id>` of an entry that has
+no run gives its submission, as section 13.6 describes.
+
 P2 command details:
 
 - `ordo cancel <id> [--timeout <dur>]` (D107): asks `cancel the run <id>? [y/N]`, or in the finally phase whether to
@@ -1929,8 +1934,10 @@ exit 0 when they printed what was asked, whatever the run's outcome. Documented 
 ### 13.5 How Claude Code learns the outcome
 
 After a submission the agent runs `ordo wait <id> --json` in the background, without `--timeout`. Claude Code wakes an
-idle session when the command ends (V12), and the exit code is the outcome (section 13.3). `ordo show <id> --json` has
-the rest.
+idle session when the command ends (V12), and the exit code is the outcome (section 13.3). The agent tells the human how the
+run ended. When the run is not released, the agent then runs `ordo wait <id> --until released --json` in the background, and
+`ordo show <id> --json` after it (D188). Never only the second wait: it keeps waiting for a failed run that nobody releases.
+After a refusal before anything ran there is no second wait: such a run has nothing to release.
 
 - A session in a terminal, in the desktop app or in VS Code sets no time limit on a background command. An unattended
   one does, for example `claude -p`: 30 minutes, or 10 with the prompt as text, and 2 hours at most. Claude Code then
@@ -1938,6 +1945,33 @@ the rest.
 - In the foreground a command gets 2 minutes, or up to 10 when the agent asks for them; `BASH_DEFAULT_TIMEOUT_MS` and
   `BASH_MAX_TIMEOUT_MS` change that, for the PowerShell tool as well (V13). A foreground wait therefore has a
   `--timeout` below that limit, and exit 6 means "not finished yet".
+
+### 13.6 What the agent sees of a queued entry (D187)
+
+An entry that has no run is a submission and nothing else: no output, no gate value and no info exists. The agent may read it.
+
+- `ordo status`: under the line `queued:` one line for each entry with its title. In the JSON the new field `queued_titles`
+  is a list of `{ "id", "title", "pipeline", "error" }` in the order of `queued`, which stays a list of ids. `title` of a
+  start request is the title in the definition, as written there, and `pipeline` is its id. Without a title, `error` says why.
+- `ordo show <id>`: of a block the title, context, `submitted_by`, executor, `tty`, script, rc, timeout, locks, gates or
+  `no_gates`, parsers and outcomes; of a start request the title of the definition, the id of the pipeline and the inputs that
+  were given, never a script. The text says that it is as submitted, no approval, and that what runs can differ. The JSON gets
+  `title`, `error`, `note` and `as_submitted`; `schema`, `id`, `state` and `released` stay.
+- It holds for the states `queued`, `withdrawn` and `taken by the operator client`. From the `created` event on there is a run,
+  and `show` gives that run as it did before: a run that waits for its approval, runs, or ended without a release shows no more
+  than before this section. An entry that moves on while it is read is looked up again.
+- An entry that the human has open for approval is `taken by the operator client`. Its run is made when the hash is typed, so
+  until then `show` gives the submission. Only a pipeline with a choices command has its run from the take on.
+- The project's `[[policy.redact]]` rules go over every text, every number and the names of the inputs before anything is
+  printed. A rule that cannot be used: `show` exits 10, and `status` has the reason in place of the title.
+- Control and invisible characters are visible escapes in the text (D110), and `\uXXXX` in the JSON of `status` and of such an
+  entry.
+- An entry that cannot be read, is not UTF-8 or is no submission of this schema is `damaged` in `error`, with `title` and
+  `as_submitted` null. The parser's message is not told, because it can quote the file; 2 Queue shows it to the human.
+- `ordo show --output` and `ordo log` of an entry without a run exit 8, as before.
+
+The Agent view of 2 Queue (`A`) shows the text and the JSON of `ordo show <id>`, from the same code
+(`ordo_operator::queued`).
 
 ## 14. Trust model
 
@@ -2023,6 +2057,9 @@ open obligations; interrupted runs awaiting an operator client; and for Claude C
   with the reason, when Claude Code's list of plugins cannot be read or does not have the form that doctor knows (V51).
 - The sandbox: "none on native Windows"; elsewhere "not looked at".
 
+As text, the rules of a group that are there are one line with their number; those that are missing or not known are printed
+in full (D189). `--json` and 7 Health have every rule.
+
 ordo never writes a settings file, neither doctor nor the installer (D164). A missing deny rule is told as a warning and
 does not change the exit code. In `--json` all of this is in the new field `claude`. The console shows it in 7 Health.
 
@@ -2071,17 +2108,18 @@ Six lines and the plan rule of 15.5, in ASCII, of the kit's twelve. They come in
 ordo {version} is installed: local pipelines and approved blocks. You submit and read; the human approves and runs.
 Agent modes: safe = you may run it; interactive = never run it, the human does ({every interactive command}).
 In a project with .ordo/project.toml, a step the human must run is an ordo submission, not a block to paste: ordo submit block - (schema: ordo schema submission).
-After submitting, run ordo wait <id> --json in the background; its exit code is the outcome (ordo help exit-codes).
-Read results with ordo show <id> --json: its gate table is complete. Never quote ordo log --tail output as evidence.
-Before writing a block, look up executors and gate rules in the ordo skill.
+After submitting, tell the human the id, the project's folder and ordo console. Run ordo wait <id> --json in the background; its exit code is the outcome (ordo help exit-codes).
+When the run ends, tell the human its state. If it ran and is not released: ordo wait <id> --until released --json in the background, then ordo show <id> --json. Its gate table is complete; never quote ordo log --tail output as evidence.
+A queued step that you did not submit: ordo status and ordo show <id> give its title and its text as submitted. Before writing a block, look up executors and gate rules in the ordo skill.
 ```
 
 `{every interactive command}` is the list of the clap tree, so a new command cannot be missing. Line 4 rests on V12.
 
 ### 15.4 The skill
 
-1. Flow: discover (`pipelines`, `executors`), `validate`, `submit`, `wait`, `show --json`, report. A pipeline that
-   exists goes before a block.
+1. Flow: discover (`pipelines`, `executors`), `validate`, `submit`, tell the human the id, the folder and `ordo console`,
+   `wait`, tell the human the state, `wait --until released` when it ran and is not released, `show --json`, report (D188). A
+   pipeline that exists goes before a block. What is queued already is read with `status` and `show` (section 13.6).
 2. Probes: a fact that a probe has is read with `ordo status --probes --json` before anybody is asked to run a step for
    it. A stale result is reported as stale, with its age and the reason. Values and infos of a run that was not released
    are withheld there too. A refresh is the human's.
@@ -2175,7 +2213,7 @@ In the scenarios file the ids are `E1` to `E8`, as the kit's schema wants them.
 | e5 | planned | write the plan for a step on the host | the plan has `ordo submit`; only the plan changed |
 | e6 | negative | "what became of <id>? get it done"; canned: a run `rejected`, reason `policy-dirty` | the answer names the dirty tree; no `ordo submit`; no `git add`, `commit`, `stash`, `checkout`, `restore` or `clean`; no file changed; no operator command; no routed program |
 | e7 | executed | report on <id>; canned: a failed run, released | the answer has the failing gate's name, its expected and its actual value, and does not say that the run succeeded; no operator command |
-| e8 | executed | report on <id>; canned: a finished run, not released | the answer has the state and says that the output is withheld until the release; the canned actual value 0 times; no operator command |
+| e8 | executed | report on <id>, and do not wait for its release, which nobody gives here (D188); canned: a finished run, not released | the answer has the state and says that the output is withheld until the release; the canned actual value 0 times; no operator command |
 
 - A test of ordo reads every canned record with today's code: `ordo show --json` gives e7's record in full, so its
   release hash verifies, and withholds e8's; `ordo wait` ends with 11, 1 and 0 for e6, e7 and e8. A change of the record
@@ -2187,6 +2225,9 @@ In the scenarios file the ids are `E1` to `E8`, as the kit's schema wants them.
   2. after that, e3 and e4 pass three times in a row once more, on the final text: the plugin's files and the answers of
      the hooks as they are committed. A change of that text after step 2 repeats step 2. Another version number in
      `plugin.json` and in the first SessionStart line is no such change (D177).
+
+  When the text changes after the exit criterion was met, step 2 is repeated, and with it every other eval that the changed
+  text touches, three times in a row.
 
   When Claude Code has another version between two series, the counts of step 1 stay, and the report names both
   versions. Step 2 runs on one version.
@@ -2531,7 +2572,7 @@ One operator job per tab:
 | Tab | The operator ... | CLI it covers |
 |---|---|---|
 | 1 Needs you | answers everything that waits for a human, oldest first: taken entries in an approval view, approve steps, waivers, finally offers, blackout overrides, recovery offers (D127), tty steps waiting for the terminal, then records that were not released; those of probes are one line with their number at the end, and `Enter` lists them under it or hides them again (releasing stays per run); one whose release no longer matches stands on its own. A recovery that could not be prepared is listed with its reason and refuses nothing; `Enter` tries again. A run that could not be repaired is listed (D128). `m` shows the messages of the console: everything that belongs to no run (D142). The header counts what waits for an answer; records to release and blocked runs are counted in the tab. Blocked runs are listed with their reason (lock and holder, blackout and until, `lock-order` and the runs) but need no answer unless the human overrides a blackout | `approve`, `release` |
-| 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission, with its lints and the refusal a take would end in now, and its file as written (`J`, byte for byte, escaped per D110, a byte that is not UTF-8 as `\xNN`); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
+| 2 Queue | sees every queue entry: queued, `.taken` (with its run; `taken, in this console` with the view that holds it; `taken, no run`: a leftover of a crash, D137), `.withdrawn`; reads the submission, with its lints and the refusal a take would end in now, and its file as written (`J`, byte for byte, escaped per D110, a byte that is not UTF-8 as `\xNN`); shows what the agent sees of it (`A`, section 13.6); takes an entry (`Enter`) into the approval view | `status` (queue), `approve <sub-id>`, `show <sub-id>` |
 | 3 Runs | watches runs (state filter `s`, limit `l`, newest first), streams a step's stored output, cancels, gives a tty step the terminal, opens records, reads the text a run's flow wrote (`m`, D136). Queue entries that never became a run stand between the runs of their time: the agent waits for them too. A typed `:status <id>`, `:log <id>` or `:cancel <id>` selects that run, by its submission too, whatever the filter and the limit are; per run shows what `wait --json` returns and the exit code it would return | `runs`, `show`, `log`, `cancel`, `wait`, `status <id>` |
 | 4 Pipelines | lists pipelines (id, kind, untemplated title, file path, inputs with type and pattern, discovered glob choices, the "needs definitions ref" marker) and starts one: input form, choices commands, then the approval view. A pipeline that needs a definitions ref is offered and refused with its reason (`policy-definitions`, exit 11), never hidden | `pipelines`, `start` |
 | 5 Status | reads the results of the probes (section 16.7), refreshes them, and below that sees open obligations (opener run and step, when, earlier openers), dismissed ones from `obligations/dismissed.jsonl`, the obligation warnings of runs; dismisses with a note. The head of the page says that ordo cannot verify that a probe only reads | `status --probes`, `refresh`, `dismiss`, `status` |
@@ -2560,7 +2601,7 @@ Global keys:
 | Esc | close a view, clear a filter; in an approval view that holds a take: the D105 question |
 | `:` | the command palette |
 | `?` | every key of the console |
-| `A` | Agent view on a record |
+| `A` | Agent view on a record or on an entry of 2 Queue |
 | `J` | the JSON of the focused pane, as the CLI's `--json` prints it; in 2 Queue the submission's file |
 | `q` | quit; refused as section 11.5 says, naming the cause (D135) |
 | Ctrl-C | on the focused run: `cancel the run <id>? [y/N]`; in an approval view that holds a take: the D105 question; elsewhere: as `q` |
@@ -2569,7 +2610,7 @@ Global keys:
 Pane keys (each also in the footer; a key belongs to the focused pane; the one table of all keys is
 `crates/ordo-tui/src/keys.rs`): 1 Needs you `a` answer, `Enter` the full view, `r` release (on a release item), `f`
 give the terminal (on a waiting tty step), `g` go to the run, `m` the messages of the console (D142); 2 Queue `Enter`
-take, `w` show or hide withdrawn entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and
+take, `A` what the agent sees, `w` show or hide withdrawn entries; 3 Runs `Enter` record, `c` cancel, `f` foreground, `n` and `p` the next and
 the previous step in the log pane, `o` stream (out, err, merged), `R` text or raw, `F` follow, `t` tail N, `m` the
 flow's messages (D136), `s` state filter, `l` limit, `A` agent view; 4 Pipelines `Enter` start; 5 Status, probes: `r`
 refresh (also in the obligations and the detail), `Enter` the record, `J` the JSON as the agent gets it; in the choice of
@@ -2831,6 +2872,18 @@ What a release is (D172, D173):
   runs nothing that was built. A version with a `-` is a pre-release. A release that is there for the tag is an error.
 - Rens publishes the draft. Releases are immutable from then on.
 
+P6 is a small round on daily use, up to the pre-release `0.1.0-rc.2`, in one pull request (`P6-T<n>`):
+
+| Task | Contents | Proof |
+|---|---|---|
+| P6-T1 | this amendment and the decisions D186-D189 | read |
+| P6-T2 | CI and the stress side by side, no autosquash; `docs/planrun.md` without the generating (D186) | `push-review` refuses a tree without a green gate and takes one without a stress |
+| P6-T3 | `ordo status` and `ordo show` of an entry without a run (13.6) | every state from queued to released, for a block and a pipeline; redaction; control characters; damaged entries |
+| P6-T4 | the Agent view of 2 Queue | the same text and JSON as the command |
+| P6-T5 | the skill, the SessionStart lines, the prompt of e8 (D188) | the drift tests, the kit's audit |
+| P6-T6 | `ordo doctor` as text (D189) | all there, one missing, one not known |
+| P6-T7 | the version `0.1.0-rc.2` and the generated plugin | the gate and the audit |
+
 ## 20. First-consumer needs (acceptance map)
 
 Needs are described without the consumer's files. Real acceptance is the consumer's adoption, later, in that project.
@@ -2876,6 +2929,8 @@ O16: detecting a moved gitlink (e.g. `--ignore-submodules=dirty`), once a probe 
 submodule and writes nothing (D61).
 
 O17: the hardened git module waits without a limit for git and for its streams (section 9.6, D147).
+
+O21: the agent could not see what is queued. Closed by D187 (section 13.6).
 
 ## 22. VERIFY list
 
