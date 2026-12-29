@@ -14,8 +14,8 @@
 //! references to planrun's decisions keep their planrun numbers. A fix needed here and in
 //! planrun triggers a shared crate (D2).
 //!
-//! `unsafe` calls live in this module and, for the early descendants of a Windows PTY step, in
-//! `crate::descendants` (D20, D131). Here: the job object, the handle wait, the thread snapshot
+//! `unsafe` calls live in this module, for the early descendants of a Windows PTY step in
+//! `crate::descendants`, and for the search path of libraries in `crate::libraries` (D20, D131, D190). Here: the job object, the handle wait, the thread snapshot
 //! that resumes a suspended child, the job's process list and count, and the console control handler on
 //! Windows; `setsid`,
 //! `prctl`, `getppid`, `waitid`, `kill`, `signal`, `raise`, `write`, `tcgetattr` and `tcsetattr`

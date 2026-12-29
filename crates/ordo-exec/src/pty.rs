@@ -225,6 +225,10 @@ fn run(
 }
 
 fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Queue), String> {
+    // Before portable-pty looks for a `conpty.dll` by its name (D190).
+    #[cfg(windows)]
+    crate::libraries::system_only()
+        .map_err(|e| format!("pty: libraries cannot be limited to the system folder: {e}"))?;
     let size = PtySize {
         rows: ROWS,
         cols: COLUMNS,

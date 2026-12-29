@@ -21,6 +21,8 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
+Amended for P7 (2026-12-29): D190 in section 9.2.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -786,6 +788,9 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 - PTY (`tty = true`): via portable-pty; ConPTY on Windows, a Unix PTY on Linux. One merged stream. The PTY size is
   set to 32767 columns to keep ConPTY from wrapping gate lines (I) (V2). The record marks the stream `conpty` or
   `unix-pty`; ConPTY output is the stream as ConPTY rendered it, not the child's bytes (I) (V1).
+- Before the first PTY on Windows the operator client limits the loading of libraries by name to the system folder, for
+  portable-pty looks for a `conpty.dll` by its bare name. When that fails, the tty step is refused with its own message
+  (D190).
 - Passthrough: an interactive (tty) step in the foreground gets the operator's terminal: the operator client leaves
   the alternate screen (P2) or line mode, puts the terminal in raw mode, copies PTY output to the screen and to the
   record, and copies keystrokes to the PTY without writing them anywhere. At most one step is in the foreground;

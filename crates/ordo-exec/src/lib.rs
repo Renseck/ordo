@@ -10,6 +10,8 @@ pub mod env;
 pub mod fixed;
 pub mod git;
 mod kill;
+#[cfg(windows)]
+mod libraries;
 pub mod normalise;
 pub mod preamble;
 pub mod process;

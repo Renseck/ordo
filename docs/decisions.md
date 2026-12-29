@@ -315,7 +315,7 @@ Rejected:
 
 - Deriving them at render time: the project config may have changed since the run.
 
-## D20 Modules with unsafe code (hard rule 11) (amended by D131)
+## D20 Modules with unsafe code (hard rule 11) (amended by D131, D190)
 
 Decision: `unsafe` is allowed only in these modules, each with its reason:
 
@@ -3203,3 +3203,20 @@ Rationale: 46 rules that need nothing stood between the human and the lines that
 Rejected:
 
 - An option for the full list: `--json` has it.
+
+## D190 Libraries by name come from the system folder only (amends D20)
+
+Decision (Rens): before the first pseudo-terminal the operator client calls
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The call is in `ordo-exec::libraries`, the third module that may use
+`unsafe`, on Windows only. When it fails, tty steps are refused with a message of their own. (S9.2)
+
+Rationale: portable-pty 0.9.0 loads `conpty.dll` by its bare name before it uses the one of Windows (`src/win/psuedocon.rs`,
+`load_conpty`). So a file of that name in the current folder, which is often the consuming repository, or in a folder of PATH
+ran inside the operator client. Programs that ordo starts are not touched: the setting is of the process and is not
+inherited.
+
+Rejected:
+
+- A fork of portable-pty without that line: a copy to maintain for one call.
+- `SetDllDirectoryW("")`: it takes only the current folder out of the search, not PATH.
+- In `kill.rs`: the copy would drift from planrun's.
