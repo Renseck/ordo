@@ -3249,3 +3249,29 @@ Rejected:
 - A ConPTY of our own instead of portable-pty: rejected in D17, more `unsafe` for no gain.
 - A crate that emulates a terminal: a dependency that guesses where this reader has to say that it does not know.
 - Reading old records with version 2: their gates and line numbers would no longer agree with their text.
+
+## D192 A terminal's rows are redacted and stored when they cannot change any more
+
+Decision (Rens): the bytes of a tty step reach disk only when no row that they touch can change any more: it left the window of
+50 rows, or the step ended. The rules look at the raw lines as on a pipe, and at the rows as the normaliser reads them. A row
+with a match is written anew, and the movements that place rows stay. At most 50 x 64 KiB are held. (S9.4, S11.6, S12.2)
+
+Rationale: redaction looked at the bytes up to a line feed. ConPTY draws an empty line as a cursor position, so a rule with `^`
+did not match a secret at the start of a row, nor one with `$` or `\b` between two rows, nor one with spaces that were drawn as
+a movement: the secret reached the disk (hard rule 8).
+
+- The price: when ordo crashes, the last 50 rows at most of a running tty step are missing from the record. The output on disk
+  can be that far behind; the terminal itself shows everything at once.
+- When a whole line was replaced, the movements in it went too, and every row after it had another number in `show` and `log`
+  than in the gates. Now they stay. A property test compares the lines of what is stored with the redacted lines in memory.
+- A marker is longer or shorter than its secret, and a later column would point at the wrong place. So the row's text is
+  written at once instead of in pieces.
+
+Rejected:
+
+- Storing first and redacting later: hard rule 8.
+- Only the rows, without the pass over the raw lines: a match in a title or across two rows, which is redacted on a pipe, would
+  stay.
+- Storing the read lines instead of the bytes: colours are lost for every row, and a later version of the reader has nothing to
+  read.
+- No limit: a program can draw one row for hours.

@@ -9,6 +9,7 @@ pub mod dirty;
 pub mod env;
 pub mod fixed;
 pub mod git;
+mod hold;
 mod kill;
 #[cfg(windows)]
 mod libraries;

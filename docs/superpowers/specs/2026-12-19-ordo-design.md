@@ -21,7 +21,8 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
-Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18.
+Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18;
+D192 in sections 9.4, 11.6 and 12.2.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -897,15 +898,27 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
 - Redaction never fails open: a rule that does not compile is a load error (exit 10), and the operator client compiles
   the rules again when it takes a block; a rule that fails there rejects the run (reason `invalid`, exit 10, naming
   the rule) before anything runs. No rule is ever dropped.
-- Each stream is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
+- A pipe is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
   form; a match in either replaces the matched raw bytes (or, when the match exists only after normalisation, the
   whole raw line) with `[REDACTED:<rule>]` and counts it per rule.
+- A pseudo-terminal's stream is held until no row that the bytes touch can change any more: the row left the 50-row window,
+  or the step ended (D192). Then two passes look for matches. The first is the one of a pipe, on the raw lines and with the
+  same limits, so nothing that is redacted on a pipe stays. The second is on the rows as the normaliser reads them (section
+  9.3), so `^`, `$`, `\b` and spaces mean what a reader sees. Text that was drawn over or cleared is looked at too.
+  - A row without a match is stored as it came. A row with a match is written anew: its text with the marker in it, and
+    after it the column that the next movement starts from. Colours, titles and overwritten text of that row go. A match that
+    exists only after reading, for its bytes do not stand together, takes the whole row.
+  - The movements that place rows always stay. So the lines of the stored bytes are the redacted lines of the bytes in memory,
+    row by row, with the same numbers.
+  - In a line of several rows, which is longer than 32767 columns, the marker fills the cells of the match and is cut off
+    when it is longer, for the rows after it must stay where they are.
+  - At most 50 x 64 KiB are held. At that limit the rules are applied to what is there, and it is stored.
 - Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value.
 - Why a step or a check did not run is redacted before it is recorded or shown; a PTY spawn error names the program,
   never the command line (D139).
 - The operator's screen in passthrough is not redacted.
-- Documented escapes: a secret that straddles the 64 KiB buffer limit; a secret assembled across lines by cursor
-  movement.
+- Documented escapes: a secret that straddles the 64 KiB buffer limit, or on a pseudo-terminal the limit of what is held; a
+  secret that is split over several lines or rows.
 
 ### 9.5 Kill, cancel, timeout
 
@@ -1572,6 +1585,9 @@ A run without a `step-started` event is not offered: its finally steps would not
 synced to disk before the spawn. A run with `recovers` is exempt and is offered in turn, for the run it recovers is not
 offered again (D156). Runs of kind `probe` are offered as pipelines are; the recovery run has kind `pipeline`.
 
+The last rows of a tty step that was running, 50 at most, are not in its output: they could still change, so they were held in
+memory and not stored (D192).
+
 No step runs automatically. There is no resume in v1. An error while the runs to offer are listed is shown, never read
 as "no offers" (D127).
 
@@ -1708,7 +1724,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 
 ### 12.2 Streams
 
-- `steps/<n>/out.raw`, `err.raw`: stored bytes (redacted).
+- `steps/<n>/out.raw`, `err.raw`: stored bytes (redacted). Of a running tty step they can be up to 50 rows behind the
+  terminal (D192).
 - `steps/<n>/index.jsonl`: `{ "t": ..., "stream": "out|err|pty", "offset": N, "len": N }` per chunk. Offsets and
   lengths refer to the stored, redacted bytes.
 

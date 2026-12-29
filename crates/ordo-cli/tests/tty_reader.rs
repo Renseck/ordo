@@ -117,3 +117,29 @@ fn a_stored_output_is_read_with_the_version_of_its_record() {
     assert!(note.contains("version 3"), "{note}");
     assert_eq!(text, "one\n\nthree\n");
 }
+
+#[test]
+fn a_rule_for_the_start_of_a_line_sees_the_start_of_a_row() {
+    let f = Fixture::new("tty-redact");
+    f.edit_project(
+        "[policy.release]",
+        "[[policy.redact]]\nname = \"start\"\npattern = '^SECRET-[0-9]+'\n[[policy.redact]]\nname = \"gap\"\npattern = 'key: +[a-z]+'\n[policy.release]",
+    );
+    let script = r#"printf 'x\033[3;1HSECRET-1 tail\r\nkey:\033[12Cabc\r\nlast\r\n'"#;
+    let r = run(&f, script, json!({ "no_gates": "only its text" }));
+    let id = r["run"].as_str().unwrap_or_default();
+    let step = f.project_state().join("runs").join(id).join("steps/1");
+    let raw = std::fs::read(step.join("out.raw")).unwrap_or_else(|e| panic!("{e}"));
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    assert!(!raw.contains("SECRET-1"), "{raw:?}");
+    assert!(!raw.contains("abc"), "{raw:?}");
+    assert_eq!(r["steps"][0]["redactions"], json!({ "gap": 1, "start": 1 }));
+    let mut pty = f.pty(&["release", id]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    assert_eq!(
+        out(&f.run(&["log", id], "")),
+        "x\n\n[REDACTED:start] tail\n[REDACTED:gap]\nlast\n"
+    );
+}

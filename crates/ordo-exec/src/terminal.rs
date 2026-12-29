@@ -93,6 +93,14 @@ pub(crate) struct Row {
     widest: usize,
     /// The line of the row above goes on in it.
     pub(crate) continued: bool,
+    /// Operations that began in it and whose bytes are held ([`crate::hold`]).
+    pub(crate) held: usize,
+    /// The number of the last of them.
+    pub(crate) last: u64,
+    /// Text ran over the last column out of it or into it, also when that was cleared since.
+    pub(crate) wrapped: bool,
+    /// Bytes of it are stored already, though it can still change.
+    pub(crate) forced: bool,
 }
 
 impl Row {
@@ -194,12 +202,39 @@ impl Terminal {
         self.first
     }
 
+    /// The cursor's row and column.
+    pub(crate) fn cursor(&self) -> (usize, usize) {
+        (self.row, self.column)
+    }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.size.columns
+    }
+
     pub(crate) fn row(&self, row: usize) -> Option<&Row> {
         self.rows.get(row.checked_sub(self.first)?)
     }
 
     pub(crate) fn row_mut(&mut self, row: usize) -> Option<&mut Row> {
         self.rows.get_mut(row.checked_sub(self.first)?)
+    }
+
+    pub(crate) fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.rows.iter_mut()
+    }
+
+    /// The rows of the line that `row` belongs to: the first, and the one after the last.
+    pub(crate) fn line(&self, row: usize) -> (usize, usize) {
+        let continued = |r: usize| self.row(r).is_some_and(|r| r.continued);
+        let mut from = row;
+        while continued(from) && from > self.first {
+            from -= 1;
+        }
+        let mut to = row + 1;
+        while continued(to) {
+            to += 1;
+        }
+        (from, to)
     }
 
     /// Takes the first row away.
@@ -272,7 +307,10 @@ impl Terminal {
                 let changed = self.clear_cells(from, to);
                 return Did { changed, ..before };
             }
-            Op::ClearWindow(part) => self.clear_window(part),
+            Op::ClearWindow(part) => {
+                let changed = self.clear_window(part);
+                return Did { changed, ..before };
+            }
             Op::ClearHistory => {
                 if self.top > 0 {
                     self.note(self.row, CLEARED);
@@ -366,6 +404,10 @@ impl Terminal {
     }
 
     fn wrap(&mut self) {
+        let left = self.row;
+        if let Some(row) = self.row_mut(left) {
+            row.wrapped = true;
+        }
         self.down();
         self.column = 0;
         self.adrift = false;
@@ -375,6 +417,7 @@ impl Terminal {
         };
         let other = !next.continued && next.has_text();
         next.continued |= !other;
+        next.wrapped = true;
         if other {
             self.note(row, CHANGED);
         }
@@ -467,8 +510,8 @@ impl Terminal {
     }
 
     /// Clears the cursor's row in part, and the rows of the window before or after it. Which rows
-    /// have text below them is what counted before the clear.
-    fn clear_window(&mut self, part: Part) {
+    /// have text below them is what counted before the clear. Gives whether the cursor's row changed.
+    fn clear_window(&mut self, part: Part) -> bool {
         self.full = false;
         let end = self.first + self.rows.len();
         let rows = match part {
@@ -477,17 +520,20 @@ impl Terminal {
             Part::All => self.top..end,
         };
         let lowest = self.lowest;
+        let mut own = false;
         for row in rows {
             let (from, to) = match row == self.row {
                 true => self.span(part),
                 false => (0, usize::MAX),
             };
-            self.clear(row, from, to, lowest.is_some_and(|l| l > row));
+            let changed = self.clear(row, from, to, lowest.is_some_and(|l| l > row));
+            own |= changed && row == self.row;
             if let Some(r) = self.row_mut(row).filter(|_| from == 0 && to == usize::MAX) {
                 r.continued = false;
             }
         }
         self.settle();
+        own
     }
 
     /// Finds the lowest row with text again, after a clear.
