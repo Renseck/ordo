@@ -77,7 +77,8 @@ Read the table below before diagnosing a failure; docs/planrun.md has the one fo
    state that its next step needs, never for a text that comes from another source or was there already.
 5. Nothing is rewritten and nothing is squashed, also before the first push. A repair is a commit of its own on the tip,
    `P<N>-T<n> repair: <what>`, and the tip is gated (D186).
-6. Claims about the host and GitHub come with the raw query and its output, or are not made.
+6. Claims about the host and GitHub come with the raw query and its output, or are not made. Claims about ordo's own code
+   come with the path and line that was read, or are not made.
 
 Known failures:
 
