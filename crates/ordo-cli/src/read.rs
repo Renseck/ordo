@@ -7,6 +7,7 @@ use ordo_exec::visible::{self, field};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ordo_model::claude::Written;
 use ordo_model::facts::{Obligations, Observation, QueuedTitle, Status, Unreadable};
 use ordo_operator::facts::{self, Stream};
 use ordo_operator::queued::{Found, find};
@@ -485,7 +486,7 @@ pub fn doctor(flag: Option<&Path>, as_json: bool) -> CmdResult {
     for (k, v) in rest.filter(|(k, _)| *k != "claude") {
         say!("{k}: {v}");
     }
-    for line in facts.claude.lines(&facts.version) {
+    for line in facts.claude.lines(&facts.version, Written::ToDo) {
         say!("{}", field(&line));
     }
     Ok(Exit::Ok)

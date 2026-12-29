@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ordo_model::claude::{ClaudeFacts, RuleState};
+use ordo_model::claude::{ClaudeFacts, RuleState, Written};
 use ordo_model::facts::{Leftover, Unreadable};
 use ordo_operator::facts::{Integrity, RunList};
 use ordo_operator::supervisor::Supervisor;
@@ -226,7 +226,7 @@ fn claude(all: &mut All, facts: &ClaudeFacts, version: &str) {
     };
     item.cells[2] = state;
     item.cells[3] = Cell::Text(detail);
-    item.text = facts.lines(version).join("\n") + "\n";
+    item.text = facts.lines(version, Written::All).join("\n") + "\n";
 }
 
 /// Every field of what `command` prints, under its own name.

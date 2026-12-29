@@ -422,9 +422,10 @@ as the folder `ordo-claude-marketplace` beside the binary, with a copy of the pl
 They say in which Claude Code folder it goes. When it fails, that is a warning with the commands to do it by hand, and the
 binary stays.
 
-After it, run `ordo doctor`. It prints the permission rules that it expects, ready to copy, in two groups: those for
+After it, run `ordo doctor`. It prints the permission rules that are missing, ready to copy, in two groups: those for
 your user settings, and those for the settings of this project only, which name the programs of its routed executors. It
-says of each whether it is there, missing or not known. Neither doctor nor the installers write a settings file (D164).
+prints those that are not known in the same way, and of those that are there only the number; `--json` and 7 Health in the
+console have every rule (D189). Neither doctor nor the installers write a settings file (D164).
 
 This block does the copying. Run it yourself, in PowerShell 7 and in the project's folder. It shows the rules that are
 missing and the files, asks, keeps a copy of each file, and adds the rules. The rules for the user go into your user
