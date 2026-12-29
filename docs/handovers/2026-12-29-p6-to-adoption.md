@@ -62,20 +62,22 @@ Tree `e170e82`, the one that was released; Opus 5.6, Claude Code 2.1.358, 2026-1
 ## The retro of P6
 
 Range `538cf28..799873e`. Sources: the ledgers and reflogs of both scratch clones, the CI runs, the review of pull request
-26, and the errors in the session's transcript. The guard hook keeps no log, so how often it fired is not known.
+26, and the errors in the session's transcript. The guard hook writes a line to `target/dev/blocked.jsonl` of its clone for
+each call that it blocks (`.claude/hooks/guard.ps1:66`). No clone of P6 has that file, and the one in the main clone has no
+line of P6.
 
 | What happened | Times | Cost | Found by |
 |---|---|---|---|
-| A sentence about ordo's own code was wrong, in a report or a document: when a run is made, which JSON is escaped, which evals the changed text touches | 3 | one repair commit, one gate (227 s), one CI run | the reviewer |
+| A sentence about ordo's own code was wrong, in a report or a document: when a run is made, which JSON is escaped, which evals the changed text touches, whether the guard hook keeps a log | 4 | two repair commits, each with a gate and a CI run | the reviewer |
 | `A` right after `↓` in 2 Queue showed the entry before | 1 | a few minutes, before the commit | its own test |
 | A push without a green gate was refused | 1 | none; it was tried on purpose | `dev.ps1` |
 
 No CI run, gate or stress was red. Nothing was lost, and nothing wrong reached main.
 
-**Proposed, not built**: rule 6 of CLAUDE.md also covers claims about ordo's own code. They come with the path and line that
-was read, or are not made. Level 5, argued and not run. The moment: "the run exists before the hash is typed" was written
-without looking at `execute` in `crates/ordo-operator/src/driver.rs`, which makes the run when the hash is typed. No stronger
-level fits, because no tool can check a sentence. Rens decides.
+**Accepted by Rens (2026-12-29)**: rule 6 of CLAUDE.md, under "Failures and repeats", also covers claims about ordo's own
+code. They come with the path and line that was read, or are not made. Level 5, argued and not run. The moment: "the run
+exists before the hash is typed" was written without looking at `execute` in `crates/ordo-operator/src/driver.rs`, which
+makes the run when the hash is typed. No stronger level fits, because no tool can check a sentence.
 
 **Pruned**: nothing. The stress was green in P6, but nothing else looks for failures under load on purpose.
 
@@ -99,5 +101,4 @@ The PC has 16 GB. The gates of P6 left as little as 82 MB of memory free, and no
 
 1. **The adoption by the first consumer (O10)**, in that project and with a session of its own. The trial of rc.2 through mise
    belongs to it.
-2. The proposal of the retro.
-3. O23, O24 and O25, all small.
+2. O23, O24 and O25, all small.
