@@ -456,11 +456,15 @@ fn a_release_is_checked_put_in_place_and_then_its_plugin() {
         let add = format!("claude plugin marketplace add Renseck/ordo#v{OURS}");
         assert!(r.calls[3].starts_with(&add), "{}", r.calls[3]);
         assert_eq!(r.calls[4], "claude plugin install ordo@ordo");
-        let call = match i.script {
-            Script::Ps1 => format!("& '{}' --version", i.binary().display()),
-            Script::Sh => format!("'{}' --version", slashes(&i.binary())),
+        // Without the profile of the user, whose modules can write on stdout.
+        let (options, call) = match i.script {
+            Script::Ps1 => (
+                &["-NoProfile", "-NonInteractive", "-Command"][..],
+                format!("& '{}' --version", i.binary().display()),
+            ),
+            Script::Sh => (&["-c"][..], format!("'{}' --version", slashes(&i.binary()))),
         };
-        let o = Command::new(&i.shell).args(["-c", &call]).output();
+        let o = Command::new(&i.shell).args(options).arg(&call).output();
         let o = o.unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(out(&o).trim(), format!("ordo {OURS}"), "{}", err(&o));
         assert!(!exists(&i.market()), "{}", r.said);
