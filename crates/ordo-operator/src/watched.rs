@@ -106,13 +106,14 @@ pub fn watched(store: &ProjectStore, watch: &Watch, before: Option<&Arc<Watched>
     let Some(run) = run else {
         return Arc::new(out);
     };
+    // Before the record is read: one that is written after this has another stamp the next time.
+    out.ended = crate::facts::stamp(store, &run);
     let record = store.read_record(&run).ok().flatten();
     match store.events(&run) {
         Ok(events) => out.steps = steps(record.as_ref(), &events),
         Err(e) => out.errors.push(format!("events.jsonl: {e}")),
     }
     out.step = watch.step.or(out.steps.last().map(|s| s.n));
-    out.ended = crate::facts::stamp(store, &run);
     // The raw files are hashed again when the record is another one, not at every reading.
     let known = before.filter(|b| b.ended == out.ended);
     out.warnings = match known {
@@ -123,7 +124,7 @@ pub fn watched(store: &ProjectStore, watch: &Watch, before: Option<&Arc<Watched>
         return Arc::new(out);
     };
     out.files = lengths(store, &run, step);
-    if let Some(b) = before.filter(|b| b.step == out.step && b.files == out.files) {
+    if let Some(b) = known.filter(|b| b.step == out.step && b.files == out.files) {
         out.output = Arc::clone(&b.output);
         out.omitted = b.omitted;
         out.notes = b.notes.clone();

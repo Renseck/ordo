@@ -5,6 +5,8 @@
 mod common;
 
 use common::{Fixture, document_hash, out, record, submit};
+use ordo_operator::facts::Stream;
+use ordo_operator::watched::{Watch, watched};
 use serde_json::{Value, json};
 
 /// Submits a tty block with this script and these gates, approves it and gives its record.
@@ -111,6 +113,39 @@ fn log_of_version(tag: &str, version: u32) -> String {
     let log = out(&f.run(&["log", id], ""));
     assert!(shown.contains(&log), "{shown}\n---\n{log}");
     log
+}
+
+/// The console's reading: the notes come from the record as soon as there is one, though the stored
+/// files are as long as before.
+#[test]
+fn a_reading_from_before_the_record_is_not_kept() {
+    let f = Fixture::new("tty-watched");
+    let r = run(
+        &f,
+        r#"printf "one\r\n""#,
+        json!({ "no_gates": "only its text" }),
+    );
+    let id = r["run"].as_str().unwrap_or_default();
+    let path = f.project_state().join("runs").join(id).join("record.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{e}"));
+    let store = ordo_store::ProjectStore::new(f.project_state());
+    let watch = Watch {
+        id: id.to_owned(),
+        step: Some(1),
+        stream: Stream::Out,
+        raw: false,
+        tail: None,
+    };
+    let before = watched(&store, &watch, None);
+    assert_eq!((before.output.trim_end(), before.notes.len()), ("one", 0));
+    let newer = text.replace("\"normaliser\": 2", "\"normaliser\": 3");
+    assert_ne!(newer, text);
+    std::fs::write(&path, newer).unwrap_or_else(|e| panic!("{e}"));
+    let after = watched(&store, &watch, Some(&before));
+    assert_eq!(after.output, before.output);
+    assert_eq!(after.notes.len(), 1, "{:?}", after.notes);
+    assert!(after.notes[0].contains("version 3"), "{:?}", after.notes);
 }
 
 #[test]

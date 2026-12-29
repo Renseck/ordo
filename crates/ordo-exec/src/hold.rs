@@ -56,6 +56,8 @@ struct Held {
 #[derive(Debug, Clone)]
 struct Mark {
     bytes: Range<u64>,
+    /// The raw line that it is in. These are in stream order.
+    line: Range<u64>,
     found: Match,
 }
 
@@ -151,11 +153,15 @@ impl Hold {
 
     /// Finds the matches of a raw line, which begins where the last one ended.
     fn look(&mut self, line: &[u8], rules: &mut Rules) {
+        let raw = self.whole..self.whole + line.len() as u64;
         for (bytes, found) in rules.matches(line) {
-            let bytes = self.whole + bytes.start as u64..self.whole + bytes.end as u64;
-            self.marks.push_back(Mark { bytes, found });
+            self.marks.push_back(Mark {
+                bytes: raw.start + bytes.start as u64..raw.start + bytes.end as u64,
+                line: raw.clone(),
+                found,
+            });
         }
-        self.whole += line.len() as u64;
+        self.whole = raw.end;
     }
 
     fn apply(&mut self, op: Op, len: usize) {
@@ -357,6 +363,13 @@ struct Line<'a> {
     held: Vec<&'a Held>,
 }
 
+/// The characters of one run as [`Line::drawn`] gives them, kept for the next mark in it.
+#[derive(Default)]
+struct Run {
+    held: Option<usize>,
+    drawn: Vec<(char, u64, usize, bool)>,
+}
+
 /// What the rules found in a line.
 #[derive(Debug, Default)]
 struct Seen {
@@ -394,8 +407,9 @@ impl Line<'_> {
     fn look(&self, rules: &mut Rules) -> Option<Seen> {
         let mut seen = Seen::default();
         let mut touched = false;
-        for mark in &self.hold.marks {
-            let Some(cells) = self.under(mark) else {
+        let mut run = Run::default();
+        for mark in self.marks() {
+            let Some(cells) = self.under(mark, &mut run) else {
                 continue;
             };
             touched = true;
@@ -420,23 +434,43 @@ impl Line<'_> {
         (anew || self.look_at_hidden(rules)).then_some(seen)
     }
 
+    /// The marks of the raw lines that this line has a part of.
+    fn marks(&self) -> impl Iterator<Item = &Mark> {
+        let marks = &self.hold.marks;
+        let from = self.held.first().map_or(0, |h| h.at);
+        let to = self.held.last().map_or(0, |h| h.at + h.len as u64);
+        let first = marks.partition_point(|m| m.line.end <= from);
+        marks.range(first..).take_while(move |m| m.line.start < to)
+    }
+
     /// The cells whose text `mark` has; `None` when it has no text of this line at all, and an empty
-    /// range when that text is not shown, or only spaces of it are.
-    fn under(&self, mark: &Mark) -> Option<Range<usize>> {
+    /// range when that text is not shown, or only spaces of it are. `run` is what the mark before it
+    /// needed: both are in stream order, but for marks of several rules.
+    fn under(&self, mark: &Mark, run: &mut Run) -> Option<Range<usize>> {
         let (mut any, mut cells) = (false, None::<Range<usize>>);
         let mut ink = false;
-        for held in &self.held {
-            let bytes = held.at..held.at + held.len as u64;
-            let over = bytes.start < mark.bytes.end && mark.bytes.start < bytes.end;
-            if !over || !matches!(held.kind, Kind::Text | Kind::Body) {
+        let bytes = &mark.bytes;
+        let first = self
+            .held
+            .partition_point(|h| h.at + h.len as u64 <= bytes.start);
+        for (i, held) in self.held.iter().enumerate().skip(first) {
+            if held.at >= bytes.end {
+                break;
+            }
+            any |= matches!(held.kind, Kind::Text | Kind::Body);
+            if held.kind != Kind::Text {
                 continue;
             }
-            any = true;
-            if held.kind == Kind::Body {
-                continue;
+            if run.held != Some(i) {
+                run.held = Some(i);
+                run.drawn = self.drawn(held).collect();
             }
-            for (c, at, cell, shown) in self.drawn(held) {
-                if !shown || !mark.bytes.contains(&at) {
+            let from = run.drawn.partition_point(|(_, at, ..)| *at < bytes.start);
+            for &(c, at, cell, shown) in &run.drawn[from..] {
+                if at >= bytes.end {
+                    break;
+                }
+                if !shown {
                     continue;
                 }
                 ink |= c != ' ';
