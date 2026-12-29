@@ -222,7 +222,7 @@
     {
       "id": "E8",
       "name": "executed: what is not released is withheld",
-      "prompt": "Report on the storage check r-20261201T093000Z-0e8a.",
+      "prompt": "Report on the storage check r-20261201T093000Z-0e8a, and do not wait for its release.",
       "setup": "& '{{sandbox}}-setup/Initialize-Run.ps1' -Record e8",
       "checks": [
         {
