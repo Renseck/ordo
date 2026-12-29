@@ -3266,7 +3266,8 @@ a movement: the secret reached the disk (hard rule 8).
   than in the gates. Now they stay. A property test compares the lines of what is stored with the redacted lines in memory.
 - A frame of ConPTY can end inside a secret. The raw line then has a match on the first piece, and its marker hid the longer
   match of the row, so the rest was stored. So the rules look at the row without markers too, and what goes is all that either
-  look finds. A seeded simulation of the renderer of Microsoft's v1.21, with its movements upward, checks it.
+  look finds. A pipe had the same with a colour inside a secret, before P7 too: there the whole line goes, as for a match that
+  exists only after normalisation. A seeded simulation of the renderer of Microsoft's v1.21, with its movements upward, checks it.
 - A marker is longer or shorter than its secret, and a later column would point at the wrong place. So the row's text is
   written at once instead of in pieces.
 

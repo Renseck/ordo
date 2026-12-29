@@ -90,6 +90,37 @@ pub fn normalise(bytes: &[u8]) -> Normalised {
     }
 }
 
+/// What [`normalise_line`] gives, each character with the place of the byte that it begins at.
+pub(crate) fn normalise_traced(bytes: &[u8]) -> Vec<(char, usize)> {
+    let mut chars = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    for chunk in bytes.utf8_chunks() {
+        chars.extend(chunk.valid().char_indices().map(|(i, c)| (c, at + i)));
+        at += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            chars.push(('\u{FFFD}', at));
+            at += chunk.invalid().len();
+        }
+    }
+    let mut kept: Vec<(char, usize)> = Vec::with_capacity(chars.len());
+    strip(chars.into_iter(), |c, at| {
+        if c == '\n' && kept.last().is_some_and(|(c, _)| *c == '\r') {
+            kept.pop();
+        }
+        kept.push((c, at));
+    });
+    let mut out = Vec::with_capacity(kept.len());
+    for line in kept.split_inclusive(|(c, _)| *c == '\n') {
+        let (end, line) = match line.split_last() {
+            Some((end, line)) if end.0 == '\n' => (Some(*end), line),
+            _ => (None, line),
+        };
+        out.extend(overwrite_cells(line.iter().copied()));
+        out.extend(end);
+    }
+    out
+}
+
 /// One line normalised the same way (used by redaction on a raw line).
 pub fn normalise_line(bytes: &[u8]) -> String {
     let (text, _) = decode(bytes);
@@ -119,10 +150,16 @@ fn decode(bytes: &[u8]) -> (String, u64) {
 /// BEL, `ESC \` or U+009C), other two-character `ESC x`, and the remaining C1 controls.
 fn strip_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    strip(text.chars().map(|c| (c, ())), |c, ()| out.push(c));
+    out
+}
+
+/// Gives `keep` the characters that are in no sequence, each with what came with it.
+fn strip<T>(chars: impl Iterator<Item = (char, T)>, mut keep: impl FnMut(char, T)) {
+    let mut chars = chars.peekable();
+    while let Some((c, with)) = chars.next() {
         let kind = match c {
-            '\u{1b}' => match chars.next() {
+            '\u{1b}' => match chars.next().map(|(c, _)| c) {
                 Some('[') => Seq::Csi,
                 Some(']') => Seq::Osc,
                 Some(_) | None => continue,
@@ -131,24 +168,24 @@ fn strip_escapes(text: &str) -> String {
             '\u{9d}' => Seq::Osc,
             '\u{80}'..='\u{9f}' => continue,
             _ => {
-                out.push(c);
+                keep(c, with);
                 continue;
             }
         };
         match kind {
             Seq::Csi => {
-                for d in chars.by_ref() {
+                for (d, _) in chars.by_ref() {
                     if ('\u{40}'..='\u{7e}').contains(&d) {
                         break;
                     }
                 }
             }
             Seq::Osc => {
-                while let Some(d) = chars.next() {
+                while let Some((d, _)) = chars.next() {
                     if d == '\u{7}' || d == '\u{9c}' {
                         break;
                     }
-                    if d == '\u{1b}' && chars.peek() == Some(&'\\') {
+                    if d == '\u{1b}' && chars.peek().is_some_and(|(c, _)| *c == '\\') {
                         chars.next();
                         break;
                     }
@@ -156,7 +193,6 @@ fn strip_escapes(text: &str) -> String {
             }
         }
     }
-    out
 }
 
 enum Seq {
@@ -167,27 +203,35 @@ enum Seq {
 /// Terminal overwrite semantics within one line: CR returns to column 0, BS moves one column
 /// left, other characters write at the column and advance.
 fn overwrite(line: &str) -> String {
-    let mut cells: Vec<char> = Vec::with_capacity(line.len());
+    let cells = overwrite_cells(line.chars().map(|c| (c, ())));
+    cells.into_iter().map(|(c, ())| c).collect()
+}
+
+/// The same for characters that each come with something.
+fn overwrite_cells<T>(line: impl Iterator<Item = (char, T)>) -> Vec<(char, T)> {
+    let mut cells: Vec<(char, T)> = Vec::with_capacity(line.size_hint().0);
     let mut col = 0usize;
-    for c in line.chars() {
+    for (c, with) in line {
         match c {
             '\r' => col = 0,
             '\u{8}' => col = col.saturating_sub(1),
             _ => {
                 if col < cells.len() {
-                    cells[col] = c;
+                    cells[col] = (c, with);
                 } else {
-                    cells.push(c);
+                    cells.push((c, with));
                 }
                 col += 1;
             }
         }
     }
-    cells.into_iter().collect()
+    cells
 }
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn lines(bytes: &[u8]) -> Vec<String> {
@@ -258,5 +302,45 @@ mod tests {
     fn version_1_does_not_resolve_cursor_movement_across_lines() {
         let raw = b"::gate n x=1\n\x1b[1A::gate n x=2\n";
         assert_eq!(lines(raw), ["::gate n x=1", "::gate n x=2"]);
+    }
+
+    const PIECES: &[&[u8]] = &[
+        b"ab",
+        b" ",
+        b"\r",
+        b"\n",
+        b"\r\n",
+        b"\x08",
+        b"\x1b[31m",
+        b"\x1b]0;t\x07",
+        b"\x1b]t\x1b\\",
+        b"\x1b",
+        b"\x1b[",
+        b"\xff",
+        b"\xc3",
+        "\u{e9}".as_bytes(),
+        "\u{9b}".as_bytes(),
+        "\u{85}".as_bytes(),
+        "\u{20ac}".as_bytes(),
+    ];
+
+    proptest! {
+        /// The traced form is the same text, and each character is the one at its place.
+        #[test]
+        fn the_traced_line_is_the_normalised_line(
+            pieces in proptest::collection::vec(
+                proptest::sample::select(PIECES),
+                0..30,
+            ),
+        ) {
+            let raw = pieces.concat();
+            let traced = normalise_traced(&raw);
+            let text: String = traced.iter().map(|(c, _)| *c).collect();
+            prop_assert_eq!(text, normalise_line(&raw));
+            for (c, at) in traced {
+                let is = String::from_utf8_lossy(&raw[at..]).chars().next();
+                prop_assert_eq!(is, Some(c));
+            }
+        }
     }
 }

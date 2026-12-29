@@ -3,13 +3,14 @@
 //! A pseudo-terminal's stream is redacted on the rows of the reader ([`crate::hold`]). A pipe is
 //! buffered per line, up to LF or 64 KiB. Every rule is applied to the raw line
 //! and to its normalised form; a raw match replaces the matched bytes with `[REDACTED:<rule>]`,
-//! and a match that exists only after normalisation replaces the whole raw line. Documented
+//! and a match that exists only after normalisation, or is longer there, replaces the whole raw
+//! line. Documented
 //! escapes: a secret straddling the 64 KiB limit, and one that is split over lines.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::normalise::normalise_line;
+use crate::normalise::{normalise_line, normalise_traced};
 
 /// The line buffer limit.
 pub const LINE_LIMIT: usize = 64 * 1024;
@@ -46,7 +47,7 @@ impl Rule {
 pub(crate) enum Match {
     /// The matched bytes go.
     Part(String),
-    /// The whole line goes: the match exists only in its normalised form.
+    /// The whole line goes: the match, or a part of it, exists only in its normalised form.
     Line(String),
 }
 
@@ -115,36 +116,46 @@ impl Rules {
             Some(b) => (b, &b"\n"[..]),
             None => (raw, &b""[..]),
         };
-        let mut out = body.to_vec();
-        for rule in &self.rules {
-            let n = rule.raw.find_iter(&out).count() as u64;
-            if n == 0 {
-                continue;
-            }
-            out = rule
-                .raw
-                .replace_all(&out, rule.marker().as_slice())
-                .into_owned();
-            *self.counts.entry(rule.name.clone()).or_default() += n;
-        }
-        let normalised = normalise_line(&out);
-        if let Some(rule) = self.rules.iter().find(|r| r.text.is_match(&normalised)) {
-            let n = rule.text.find_iter(&normalised).count() as u64;
-            *self.counts.entry(rule.name.clone()).or_default() += n;
-            out = rule.marker();
-        }
+        let (bytes, found) = self.redact(body);
+        let mut out = match found.last() {
+            Some((_, Match::Line(marker))) => marker.clone().into_bytes(),
+            _ => bytes,
+        };
         out.extend_from_slice(end);
         out
     }
 
     /// What [`Rules::line`] would replace in `raw`, as places in it. Counts the same.
     pub(crate) fn matches(&mut self, raw: &[u8]) -> Vec<(Range<usize>, Match)> {
-        let body = raw.strip_suffix(b"\n").unwrap_or(raw);
+        self.redact(raw.strip_suffix(b"\n").unwrap_or(raw)).1
+    }
+
+    /// The line with its raw matches replaced, and what was found. [`Match::Line`] comes last.
+    fn redact(&mut self, body: &[u8]) -> (Vec<u8>, Vec<(Range<usize>, Match)>) {
+        let mut out = Vec::new();
+        let mut bytes = body.to_vec();
+        if self.rules.iter().any(|r| r.raw.is_match(body)) {
+            bytes = self.replace(body, &mut out);
+        }
+        let normalised = normalise_line(&bytes);
+        let whole = match self.rules.iter().find(|r| r.text.is_match(&normalised)) {
+            Some(rule) => Some((rule, rule.text.find_iter(&normalised).count() as u64)),
+            None => self.longer(body, &out),
+        };
+        if let Some((rule, n)) = whole {
+            let marker = rule.shown_marker();
+            *self.counts.entry(rule.name.clone()).or_default() += n;
+            out.push((0..body.len(), Match::Line(marker)));
+        }
+        (bytes, out)
+    }
+
+    /// Replaces every raw match; the places go to `out`.
+    fn replace(&mut self, body: &[u8], out: &mut Vec<(Range<usize>, Match)>) -> Vec<u8> {
         let mut line = Traced {
             bytes: body.to_vec(),
             from: (0..body.len()).map(|i| i..i + 1).collect(),
         };
-        let mut out = Vec::new();
         for rule in &self.rules {
             if !rule.raw.is_match(&line.bytes) {
                 continue;
@@ -154,13 +165,31 @@ impl Rules {
             let marker = rule.shown_marker();
             out.extend(places.into_iter().map(|p| (p, Match::Part(marker.clone()))));
         }
-        let normalised = normalise_line(&line.bytes);
-        if let Some(rule) = self.rules.iter().find(|r| r.text.is_match(&normalised)) {
-            let n = rule.text.find_iter(&normalised).count() as u64;
-            *self.counts.entry(rule.name.clone()).or_default() += n;
-            out.push((0..body.len(), Match::Line(rule.shown_marker())));
+        line.bytes
+    }
+
+    /// A rule that matches more in the normalised form of the line as it came than the raw matches
+    /// `taken` have: the raw line had only a piece of it, and the marker hides the rest. With it how
+    /// many matches it adds to the count: none when a piece was counted.
+    fn longer(&self, body: &[u8], taken: &[(Range<usize>, Match)]) -> Option<(&Rule, u64)> {
+        if taken.is_empty() {
+            return None;
         }
-        out
+        let mut gone = vec![false; body.len()];
+        for (place, _) in taken {
+            gone[place.clone()].fill(true);
+        }
+        let mut text = String::with_capacity(body.len());
+        let mut kept = Vec::with_capacity(body.len());
+        for (c, at) in normalise_traced(body) {
+            text.push(c);
+            kept.resize(text.len(), !gone[at]);
+        }
+        self.rules.iter().find_map(|rule| {
+            let mut found = rule.text.find_iter(&text).map(|m| &kept[m.range()]);
+            let more = found.find(|kept| kept.contains(&true))?;
+            Some((rule, u64::from(!more.contains(&false))))
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -274,6 +303,44 @@ mod tests {
         let out = r.line(b"SEC\x1b[0mRET-9 tail\n");
         assert_eq!(out, b"[REDACTED:key]\n");
         assert_eq!(r.counts().get("key"), Some(&1));
+    }
+
+    /// An escape sequence inside the secret: the raw line has a match only on the first piece.
+    #[test]
+    fn a_match_that_is_longer_after_normalisation_replaces_the_whole_line() {
+        for raw in [
+            &b"SECRET-1\x1b[31m23456 x\n"[..],
+            b"a SECRET-9 SECRET-1\x1b[0m\x1b[1m2 x\r\n",
+            b"SECRET-1x\x0823456 x\n",
+        ] {
+            let mut r = rules();
+            assert_eq!(r.line(raw), b"[REDACTED:key]\n", "{raw:?}");
+            let mut m = rules();
+            let whole = Match::Line("[REDACTED:key]".into());
+            assert_eq!(m.matches(raw).last(), Some(&(0..raw.len() - 1, whole)));
+            assert_eq!(m.counts(), r.counts());
+        }
+        let mut r = rules();
+        r.line(b"SECRET-1\x1b[31m23456 x\n");
+        assert_eq!(r.counts().get("key"), Some(&1), "found both ways");
+    }
+
+    #[test]
+    fn a_line_whose_raw_matches_have_everything_keeps_its_other_bytes() {
+        let mut r = rules();
+        let raw = b"\x1b[31ma SECRET-12\x1b[0m b\xff SECRET-3\r\n";
+        let want = b"\x1b[31ma [REDACTED:key]\x1b[0m b\xff [REDACTED:key]\r\n";
+        assert_eq!(r.line(raw), want);
+        assert_eq!(r.counts().get("key"), Some(&2));
+    }
+
+    /// The marker of one rule must not hide what another one matches.
+    #[test]
+    fn a_longer_match_of_a_later_rule_replaces_the_whole_line() {
+        let rule = |n: &str, p: &str| Rule::new(n, p).unwrap_or_else(|e| panic!("{e}"));
+        let mut r = Rules::new(vec![rule("a", "KEY-[0-9]"), rule("b", "KEY-[0-9]+")]);
+        assert_eq!(r.line(b"x KEY-12 y\n"), b"[REDACTED:b]\n");
+        assert_eq!((r.counts()["a"], r.counts()["b"]), (1, 0));
     }
 
     #[test]

@@ -869,13 +869,14 @@ mod tests {
     /// A raw line ends, or is interrupted, inside the secret: the rule matches a short piece there.
     #[test]
     fn the_rest_of_a_secret_goes_with_the_piece_that_a_raw_line_has() {
-        for raw in [
-            &b"KEY-1\x1b[?25h\x1b[?25l23456 x\r\n"[..],
-            b"KEY-1\r\n\x1b[1;6H23456 x\r\n",
-            b"KEY-1\x1b[31m23456 x\n",
+        // Where one raw line has the whole secret, all of the line goes, as on a pipe.
+        for (raw, first) in [
+            (&b"KEY-1\x1b[?25h\x1b[?25l23456 x\r\n"[..], "[REDACTED:k]"),
+            (b"KEY-1\r\n\x1b[1;6H23456 x\r\n", "[REDACTED:k] x"),
+            (b"KEY-1\x1b[31m23456 x\n", "[REDACTED:k]"),
         ] {
             let (out, want, n) = store(&[raw], &[KEY], SIZE);
-            assert_eq!(want[0], "[REDACTED:k] x", "{}", text(raw));
+            assert_eq!(want[0], first, "{}", text(raw));
             assert_eq!(read(&out, SIZE).lines, want, "{}", text(raw));
             assert!(!text(&out).contains("23456"), "{}", text(&out));
             assert_eq!(n, 1, "{}", text(raw));
@@ -889,8 +890,8 @@ mod tests {
     /// The marker of one rule must not hide what another one matches.
     #[test]
     fn a_longer_match_of_a_later_rule_is_redacted_too() {
-        let (out, want, n) = store(&[b"a\x1b[3;1HKEY-12 b\r\n"], &["KEY-[0-9]", KEY], SIZE);
-        assert_eq!(want, ["a", "", "[REDACTED:k] b"]);
+        let (out, want, n) = store(&[b"KEY-1\r\n\x1b[1;6H2 b\r\n"], &["KEY-[0-9]", KEY], SIZE);
+        assert_eq!(want, ["[REDACTED:k] b"]);
         assert_eq!((read(&out, SIZE).lines, n), (want, 1));
     }
 

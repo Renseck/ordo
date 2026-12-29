@@ -901,7 +901,9 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
   the rule) before anything runs. No rule is ever dropped.
 - A pipe is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
   form; a match in either replaces the matched raw bytes (or, when the match exists only after normalisation, the
-  whole raw line) with `[REDACTED:<rule>]` and counts it per rule.
+  whole raw line) with `[REDACTED:<rule>]` and counts it per rule. The whole line goes as well when a rule matches more in
+  the normalised form of the line as it came than the raw matches took, such as a secret with a colour inside it. A line
+  whose raw matches have everything keeps its other bytes.
 - A pseudo-terminal's stream is held until no row that the bytes touch can change any more: the row left the 50-row window,
   or the step ended (D192). Then two passes look for matches. The first is the one of a pipe, on the raw lines and with the
   same limits, so nothing that is redacted on a pipe stays. The second is on the rows as the normaliser reads them (section
