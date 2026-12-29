@@ -3275,3 +3275,25 @@ Rejected:
 - Storing the read lines instead of the bytes: colours are lost for every row, and a later version of the reader has nothing to
   read.
 - No limit: a program can draw one row for hours.
+
+## D193 A terminal that was not followed fails closed (`cursor-unresolved`)
+
+Decision (Rens): when the stream of a tty step has an unresolved movement, every gate that reads the stream fails with the
+reason `cursor-unresolved`, which cannot be waived. No `::set` value is passed on, and a pipeline step that declares `sets`
+fails with the same code. rc is still compared. A step without gates and `sets` gets a warning only. Parser scripts read a
+pipe of their own and are not touched. `show`, `log`, the console and the approve step say it with the output. (S9.3, S10.2,
+S10.6, S10.7, S12.3, S12.4)
+
+Rationale: the lines of such a stream may differ from what the terminal showed, so a value in them proves nothing. A `ne` gate
+could pass on it.
+
+- Not waivable: there is no actual value that the human could judge, as for `missing` (D41).
+- A full-screen program in a tty step, such as an editor, is not followed. With gates its step fails now. Such a step gets a
+  reason for no gates, and the check goes into a step after it.
+- The schemas stay as they are: a parser that does not run is `parser-not-run` with the code as its error.
+
+Rejected:
+
+- Only the gates whose lines are near the movement: which lines are touched is what is not known.
+- A warning only: a gate would pass or fail on text that nobody saw.
+- Failing every step with such a movement: an interactive step without gates claims nothing.

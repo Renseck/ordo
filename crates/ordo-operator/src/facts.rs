@@ -14,6 +14,7 @@ use ordo_exec::env::resolve_program;
 use ordo_exec::normalise::{self, Reading};
 use ordo_exec::shells::{self, Shell};
 use ordo_exec::visible;
+use ordo_gate::compare::CURSOR_UNRESOLVED;
 use ordo_model::ProjectConfig;
 use ordo_model::Submission;
 use ordo_model::claude::Commands;
@@ -24,7 +25,7 @@ use ordo_model::facts::{
 };
 use ordo_model::pipeline::{InputValue, Pipeline, PipelineKind, StartRequest};
 use ordo_model::project::{Blackout, Executor, Handoff};
-use ordo_model::record::{ApprovalLint, RunKind, RunRecord, RunState, Warning};
+use ordo_model::record::{ApprovalLint, RunKind, RunRecord, RunState, StepRecord, Warning};
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{Seen, exit_for, seen, state_name};
 use ordo_store::{ProjectStore, QueueState};
@@ -468,10 +469,30 @@ pub fn text(
             normalise::VERSION
         )
     });
+    // The record says it of the bytes that the step wrote. A redacted row is drawn anew, so the
+    // stored bytes decide only when there is no record.
+    let found = match step_record {
+        Some(s) if reading == Reading::Terminal => unresolved(s),
+        Some(_) => None,
+        None => read.unresolved.as_ref().map(ToString::to_string),
+    };
+    let unresolved = found.map(|what| format!("step {step}: {}", unresolved_note(&what)));
     Text {
         lines: read.lines,
-        notes: unknown.into_iter().collect(),
+        notes: unknown.into_iter().chain(unresolved).collect(),
     }
+}
+
+/// What the terminal of `step` did that the reader does not follow, as its record has it (D193).
+pub(crate) fn unresolved(step: &StepRecord) -> Option<String> {
+    let mut warnings = step.warnings.iter();
+    let found = warnings.find(|w| w.code == CURSOR_UNRESOLVED)?;
+    Some(found.detail.clone())
+}
+
+/// What a reader of such an output is told.
+pub(crate) fn unresolved_note(what: &str) -> String {
+    format!("{CURSOR_UNRESOLVED}: {what}; the lines may differ from what the terminal showed")
 }
 
 /// Whether the step's index has the tag of a pseudo-terminal.

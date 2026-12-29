@@ -1089,7 +1089,11 @@ pub fn step_document(
                 };
                 let reading = Reading::stored(r.normaliser, r.io, false);
                 let normalised = ordo_exec::normalise::read(&bytes, reading);
-                json!({ "text": normalised.lines.join("\n"), "sha256": sha256 })
+                let mut value = json!({ "text": normalised.lines.join("\n"), "sha256": sha256 });
+                if let Some(what) = crate::facts::unresolved(r) {
+                    value["note"] = json!(crate::facts::unresolved_note(&what));
+                }
+                value
             }
             _ => Value::Null,
         };
@@ -1127,6 +1131,9 @@ pub fn show_step_document(doc: &Value, human: &mut dyn Sink) -> String {
             continue;
         }
         let value = &item["value"];
+        if let Some(note) = value["note"].as_str() {
+            say!(human, "{name}: {note}");
+        }
         if let Some(text) = value["text"].as_str() {
             say!(
                 human,
@@ -1219,6 +1226,15 @@ mod tests {
         );
         assert_eq!(doc["show"][1]["value"][0]["value"], "3");
         assert_eq!(doc["show"][2]["missing"], "the step did not run");
+        assert!(doc["show"][0]["value"].get("note").is_none());
+        let mut unfollowed = record("plan", 1);
+        unfollowed.warnings.push(ordo_model::record::Warning {
+            code: "cursor-unresolved".into(),
+            detail: "line 2: a scroll".into(),
+        });
+        let noted = step_document("r-1", &step, "f00d", &[unfollowed], &output);
+        let note = noted["show"][0]["value"]["note"].as_str();
+        assert!(note.is_some_and(|n| n.starts_with("cursor-unresolved: line 2: a scroll")));
         let again = step_document("r-1", &step, "f00d", &records, &output);
         assert_eq!(doc.to_string(), again.to_string());
         for changed in [Some(b"one\n".to_vec()), None] {

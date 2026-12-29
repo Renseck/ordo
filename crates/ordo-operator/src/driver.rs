@@ -20,7 +20,7 @@ use ordo_exec::env::{child_env, resolve_program};
 use ordo_exec::process::{Control, End, STREAM_LEFT_OPEN, StepRun, StepSpec, run_step, sha256_hex};
 use ordo_exec::redact::{Rule, Rules};
 use ordo_exec::stream::{StepStreams, Stream};
-use ordo_gate::compare::Resolve;
+use ordo_gate::compare::{CURSOR_UNRESOLVED, Resolve};
 use ordo_gate::eval::{GateOutcome, ParserRun};
 use ordo_gate::parsers::{self, ParserError, Values};
 use ordo_gate::refs::WithParsed;
@@ -431,7 +431,8 @@ fn run_in(
     let ended = now();
     let reading = ordo_exec::normalise::Reading::of(io);
     let normalised = ordo_exec::normalise::read(streams.stdout(), reading);
-    let parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
+    let mut parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
+    parsed.unresolved = normalised.unresolved.is_some();
     // D42: produced artifacts are hashed only when the process exited with the expected rc,
     // before the parsers.
     let rc_ok = matches!(run.end, End::Exited) && run.rc == Some(job.rc_expected);
@@ -448,6 +449,7 @@ fn run_in(
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let text = job.parser_texts.get(i).cloned().flatten();
         let done = match text {
+            None if parsed.unresolved => ParserDone::unresolved(),
             None => ParserDone::ran(parsers::run_scriptless(
                 p.parser,
                 &normalised.lines,
@@ -497,6 +499,7 @@ fn run_in(
         let run = match &done.result {
             Some(Ok(v)) => ParserRun::Values(v),
             Some(Err(e)) => ParserRun::Failed(e),
+            None if done.unresolved => ParserRun::Unresolved,
             None => ParserRun::NotRun,
         };
         let outcomes = ordo_gate::eval::evaluate_parser_gates(&p.gates, run, &parsed, &scope);
@@ -521,7 +524,8 @@ fn run_in(
                 .result
                 .as_ref()
                 .and_then(|r| r.as_ref().err())
-                .map(|e| streams.rules_mut().value(&e.0)),
+                .map(|e| streams.rules_mut().value(&e.0))
+                .or(done.unresolved.then(|| CURSOR_UNRESOLVED.into())),
             text: done.text.as_ref().map(|t| streams.rules_mut().value(t)),
             rc: done.rc,
             stderr: done.stderr.clone(),
@@ -577,6 +581,13 @@ fn run_in(
             detail: what.clone(),
         });
         note!(human, "ordo: {STREAM_LEFT_OPEN}: {what}");
+    }
+    if let Some(what) = &normalised.unresolved {
+        warnings.push(Warning {
+            code: CURSOR_UNRESOLVED.into(),
+            detail: what.to_string(),
+        });
+        note!(human, "ordo: {CURSOR_UNRESOLVED}: {what}");
     }
     for (code, name) in eval.bad_value.iter().chain(&eval.set_failure) {
         warnings.push(Warning {
@@ -661,6 +672,8 @@ struct ParserDone {
     stderr: Option<ordo_model::record::OutputSummary>,
     /// Whether the human cancelled while it ran.
     cancelled: bool,
+    /// It did not run, for the terminal that it reads was not followed (D193).
+    unresolved: bool,
 }
 
 impl ParserDone {
@@ -671,6 +684,14 @@ impl ParserDone {
             rc: None,
             stderr: None,
             cancelled: false,
+            unresolved: false,
+        }
+    }
+
+    fn unresolved() -> ParserDone {
+        ParserDone {
+            unresolved: true,
+            ..ParserDone::not_run()
         }
     }
 
@@ -681,6 +702,7 @@ impl ParserDone {
             rc: None,
             stderr: None,
             cancelled: false,
+            unresolved: false,
         }
     }
 }
@@ -728,6 +750,7 @@ fn run_parser_script(
         rc: run.rc,
         stderr: Some(stderr),
         cancelled: run.end == End::Cancelled,
+        unresolved: false,
     };
     Ok((done, streams.into_rules()))
 }

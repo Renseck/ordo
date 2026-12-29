@@ -18,10 +18,6 @@ pub use crate::terminal::Unresolved;
 /// The normaliser version recorded with every gate evaluation.
 pub const VERSION: u32 = 2;
 
-/// The warning, and the reason of a gate, that a terminal's stream did what the reader does not
-/// follow (D191).
-pub const CURSOR_UNRESOLVED: &str = "cursor-unresolved";
-
 /// How a stream becomes lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {

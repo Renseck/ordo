@@ -1,13 +1,14 @@
 //! Step evaluation (spec section 10.2): rc, then contract gates (each declared name exactly once),
 //! then comparators after resolving references. Gates are evaluated even when rc failed. Parser
 //! gates (spec 10.7, D42) are evaluated against their parser's values, or fail with
-//! `parser-error` or `parser-not-run`.
+//! `parser-error` or `parser-not-run`. When the step's terminal was not followed, every gate that
+//! reads it fails with `cursor-unresolved` (D193).
 
 use std::collections::BTreeSet;
 
 use ordo_model::{GateSpec, ParsedValue};
 
-use crate::compare::{Reason, Resolve, compare, compare_value, resolve_gate};
+use crate::compare::{CURSOR_UNRESOLVED, Reason, Resolve, compare, compare_value, resolve_gate};
 use crate::contract::{Kind, Parsed};
 use crate::parsers::{ParserError, Values};
 
@@ -50,7 +51,8 @@ pub struct StepEval {
     /// the variable's name. It fails the step.
     pub bad_value: Option<(&'static str, String)>,
     /// Pipelines (D38): a declared name missing (`set-missing`) or set more than once
-    /// (`set-duplicate`), with the name. It fails the step.
+    /// (`set-duplicate`), or any declared name when the terminal was not followed
+    /// (`cursor-unresolved`), with the name. It fails the step.
     pub set_failure: Option<(&'static str, String)>,
     /// The values exported to later steps: blocks, every `::set` value (P0); pipelines, the
     /// declared names set exactly once (D38).
@@ -76,6 +78,7 @@ struct SelfScope<'a> {
 impl Resolve for SelfScope<'_> {
     fn resolve(&self, path: &str) -> Option<String> {
         let single = |kind, name| match self.parsed.values(kind, name).as_slice() {
+            _ if self.parsed.unresolved => None,
             [(v, _)] => Some((*v).to_owned()),
             _ => None,
         };
@@ -108,6 +111,9 @@ pub enum ParserRun<'a> {
     Failed(&'a ParserError),
     /// It did not run (D42): every gate fails with `parser-not-run`.
     NotRun,
+    /// It would have read a terminal that was not followed (D193): every gate fails with
+    /// `cursor-unresolved`.
+    Unresolved,
 }
 
 /// Evaluates one parser's gates. References resolve like a contract gate's: `self.gates` and
@@ -135,6 +141,7 @@ pub fn evaluate_parser_gates(
                 ParserRun::Values(v) => v,
                 ParserRun::Failed(_) => return fail(None, Reason::ParserError),
                 ParserRun::NotRun => return fail(None, Reason::ParserNotRun),
+                ParserRun::Unresolved => return fail(None, Reason::CursorUnresolved),
             };
             let Some(value) = values.get(&gate.name) else {
                 return fail(None, Reason::Missing);
@@ -202,6 +209,11 @@ pub fn evaluate_step(
     });
     let mut set_failure = None;
     let exported = match sets {
+        _ if parsed.unresolved => {
+            let first = sets.and_then(<[String]>::first);
+            set_failure = first.map(|name| (CURSOR_UNRESOLVED, name.clone()));
+            Vec::new()
+        }
         None => vars.clone(),
         Some(declared) => {
             for (name, _) in &vars {
@@ -253,6 +265,9 @@ fn evaluate_gate(gate: &GateSpec, parsed: &Parsed, scope: &dyn Resolve) -> GateO
         reason: Some(reason),
         line,
     };
+    if parsed.unresolved {
+        return fail(None, None, Reason::CursorUnresolved);
+    }
     let (value, line) = match found.as_slice() {
         [] => return fail(None, None, Reason::Missing),
         [(v, l)] => ((*v).to_owned(), *l),
@@ -367,6 +382,49 @@ mod tests {
         let killed = eval(&[], &gates, None);
         assert!(!killed.rc_ok);
         assert_eq!(reasons(&killed), [Some("missing")]);
+    }
+
+    #[test]
+    fn nothing_of_a_terminal_that_was_not_followed_counts_d193() {
+        let lines: Vec<String> = ["::gate n a=1", "::set n v=2"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let mut parsed = parse(&lines, "n");
+        parsed.unresolved = true;
+        let gates = [
+            gate(r#"{"name":"a","ne":"0","waivable":true}"#),
+            gate(r#"{"name":"b","eq":"1"}"#),
+        ];
+        let sets = ["v".to_owned()];
+        let e = evaluate_step(&gates, 0, Some(0), &parsed, &Outer, Some(&sets));
+        assert_eq!(reasons(&e), [Some("cursor-unresolved"); 2]);
+        assert!(e.gates.iter().all(|g| g.actual.is_none()));
+        assert_eq!(e.set_failure, Some(("cursor-unresolved", "v".to_owned())));
+        assert!(e.rc_ok && e.exported.is_empty() && !e.passed());
+        // A block, or a step that declares none, only loses the value.
+        for sets in [None, Some(&[][..])] {
+            let e = evaluate_step(&[], 0, Some(0), &parsed, &Outer, sets);
+            assert!(e.passed() && e.exported.is_empty());
+        }
+        // A parser script has a pipe of its own, but it cannot refer to what the terminal showed.
+        let values = Values::from([("n".to_owned(), ParsedValue::Text("1".into()))]);
+        let gates = [
+            gate(r#"{"name":"n","eq":"1"}"#),
+            gate(r#"{"name":"n","eq":"${self.gates.a}"}"#),
+        ];
+        let of = |run| -> Vec<_> {
+            let outcomes = evaluate_parser_gates(&gates, run, &parsed, &Outer);
+            outcomes
+                .iter()
+                .map(|g| g.reason.map(Reason::code))
+                .collect()
+        };
+        assert_eq!(
+            of(ParserRun::Values(&values)),
+            [None, Some("unresolved-reference")]
+        );
+        assert_eq!(of(ParserRun::Unresolved), [Some("cursor-unresolved"); 2]);
     }
 
     #[test]

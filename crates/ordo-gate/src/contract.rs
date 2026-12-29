@@ -32,6 +32,9 @@ pub struct Parsed {
     pub lines: Vec<Line>,
     /// Warnings: `(code, detail)`; `foreign-nonce` for a right-shaped line with another nonce.
     pub warnings: Vec<(String, String)>,
+    /// The stream has a movement that the reader does not follow (D193): its lines may differ from
+    /// what the terminal showed, so no gate of it passes and no value of it is passed on.
+    pub unresolved: bool,
 }
 
 impl Parsed {

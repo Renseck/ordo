@@ -233,7 +233,14 @@ Run reasons added in P1b: `policy-executor-check`, `policy-definitions` (exit 11
 `artifact-dir-failed` (the run's artifact directory, D84; exit 1, no step runs); `finally-cancelled` (exit 3). Step
 reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). Warning codes on a
 step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
-could not be written; the step still passes), `journal-failed` (D91), `stream-left-open` (D147).
+could not be written; the step still passes), `journal-failed` (D91), `stream-left-open` (D147), `cursor-unresolved`
+(D193).
+
+`cursor-unresolved`: ordo reads the output of a tty step as the rows of a terminal. When the program did something that ordo
+does not follow, such as the alternate screen of an editor, or drew over a line that has text below it, the lines may differ
+from what the terminal showed. The warning says in which line and what. Every gate that reads this output then fails with that
+reason and cannot be waived, and so does a pipeline step with `sets`. The rc counts as always. Leave out `tty` when the step
+needs no terminal, or put the check in a step after it.
 
 `stream-left-open`: when a step's process has ended, ordo reads its output for 5 seconds at most. A process that the
 step left behind outside its tree (on Linux with `setsid`) can hold the output longer: what it writes later is not in

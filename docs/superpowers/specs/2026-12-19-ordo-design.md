@@ -22,7 +22,7 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
 Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18;
-D192 in sections 9.4, 11.6 and 12.2.
+D192 in sections 9.4, 11.6 and 12.2; D193 in sections 9.3, 10.2, 10.6, 10.7, 12.3 and 12.4.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -882,7 +882,7 @@ A pseudo-terminal, since version 2: a window of 32767 columns and 50 rows that s
   may reach the last column, where such a character counts as two columns and a tab as eight.
 
 An unresolved movement gives lines all the same, as good as they can be; that they may differ from what the terminal showed
-is told with them.
+is told with them (section 10.2, `cursor-unresolved`).
 
 Which reading applies comes from the step's record: `normaliser` 1 is read as version 1, with its code, so that the text, the
 line numbers and the gates of an old record keep agreeing; 2 is read by the step's `io`. A run without a record yet, running
@@ -1087,6 +1087,16 @@ Order at step end (D42), after the step's process ended:
 
 `waived` counts as passed for consumers of the step's artifacts and for `opens`/`closes`.
 
+A terminal that was not followed (D193): when the stream of a tty step has an unresolved movement (section 9.3),
+
+- the step gets the warning `cursor-unresolved`, with the line, what it was, and how many there were;
+- every gate that reads the stream, contract gates and those of `ansible-recap` and `terraform-apply`, fails with the reason
+  `cursor-unresolved` and without an actual value, which is not waivable. These parsers do not run: their outcome is
+  `parser-not-run`, with that code as the error. `self.gates` and `self.vars` do not resolve;
+- no `::set` value is passed on, and a pipeline step that declares `sets` fails with the reason `cursor-unresolved`;
+- rc is compared and recorded as always, and a parser with a script runs as always, for it has pipes of its own;
+- a step without gates and without `sets` gets only the warning.
+
 `::set` in pipelines (D38): a step declares the names it sets (`sets`). A declared name that is missing at step end
 fails the step (reason `set-missing`); a declared name set more than once fails it (`set-duplicate`); an
 undeclared `::set` is a warning (`undeclared-set`), is recorded and is not exported. Only declared names are
@@ -1147,7 +1157,7 @@ approval and recorded. Load and submit refuse a step with neither (exit 10).
 
 - Only gates declared `waivable = true`.
 - Only failures where a value was present (D41): reasons `mismatch`, `not-an-int`, `not-a-time`. Failures with reason
-  `missing`, `duplicate`, `unresolved-reference`, `parser-error` or `parser-not-run` are never offered for a waiver,
+  `missing`, `duplicate`, `unresolved-reference`, `parser-error`, `parser-not-run` or `cursor-unresolved` are never offered for a waiver,
   so a waived gate always has an actual value for later references (section 10.4).
 - Offered only at the stop the failure causes. Waiving and continuing is one human action in the operator client,
   with a mandatory note.
@@ -1159,7 +1169,8 @@ approval and recorded. Load and submit refuse a step with neither (exit 10).
 
 Contract: bytes (or a command's stdout held in memory) in; named values or a parser error out; no other I/O.
 
-`ansible-recap` (input: the step's normalised stdout or tty stream):
+`ansible-recap` (input: the step's normalised stdout or tty stream; a tty stream that was not followed fails its gates,
+section 10.2):
 
 - Exactly one `PLAY RECAP` block; zero or more than one is a parser error.
 - Per host line `<host> : ok=N changed=N unreachable=N failed=N skipped=N rescued=N ignored=N`; any line in the block
@@ -1232,7 +1243,7 @@ memory only):
   `resource_drift` at 1.16.4 in that shape, in the normal and the refresh-only plan.
 - The record keeps only these counts and address sets.
 
-`terraform-apply` (input: normalised stdout):
+`terraform-apply` (input: normalised stdout or tty stream, as for `ansible-recap`):
 
 - Exactly one line beginning `Apply complete! Resources:`; zero or more is a parser error.
 - The line must match one of the forms present in the fixtures of the pinned Terraform version; any other form is a
@@ -1775,7 +1786,7 @@ main phase ended), written when the run arrives at a finally step, before that s
 - `release_required` (run), `rc_expected` (step), `reason` (run, step and gate: a stable kebab-case code of why it
   ended or failed, e.g. run `declined`, `invalid`, `policy-dirty`, `policy-forbid`, `policy-filter`,
   `policy-dirty-check-failed`, `tree-changed`; step `rc`, `gate`, `timeout`, `value-has-cr`, `value-has-nul`; gate
-  `missing`, `duplicate`, `unresolved-reference`) and `trees[].error` (git's message when a dirty check failed) are
+  `missing`, `duplicate`, `unresolved-reference`, `cursor-unresolved`) and `trees[].error` (git's message when a dirty check failed) are
   part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
@@ -1823,6 +1834,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 - `ordo log <run> [--step N] [--stream out|err|merged] [--text|--raw] [--tail N]`: `--tail` prints a header line
   `-- <M> earlier lines omitted --`. With `--raw` the line goes to stderr: stdout has stored bytes only. Before
   release: exit 8.
+- `show --output`, `log --text`, the console's output and the document of an approve step say in a line of their own when the
+  step's terminal was not followed (`cursor-unresolved`, D193).
 - What `show`, `log`, `runs` and `status` cannot read they tell on stderr, one line each, also with `--json`; the exit
   code and the JSON stay as they are (D126).
 

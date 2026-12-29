@@ -22,6 +22,14 @@ fn run(f: &Fixture, script: &str, more: Value) -> Value {
     record(f)
 }
 
+/// Releases the run.
+fn release(f: &Fixture, id: &str) {
+    let mut pty = f.pty(&["release", id]);
+    pty.expect("release the full record");
+    pty.type_line("y");
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
+}
+
 #[test]
 fn a_gate_value_ends_where_its_row_ends() {
     let f = Fixture::new("tty-glued");
@@ -98,10 +106,7 @@ fn log_of_version(tag: &str, version: u32) -> String {
     );
     assert_eq!(text.matches(&now).count(), 1, "{text}");
     std::fs::write(&path, text.replace(&now, &then)).unwrap_or_else(|e| panic!("{e}"));
-    let mut pty = f.pty(&["release", id]);
-    pty.expect("release the full record");
-    pty.type_line("y");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    release(&f, id);
     let shown = out(&f.run(&["show", id, "--output"], ""));
     let log = out(&f.run(&["log", id], ""));
     assert!(shown.contains(&log), "{shown}\n---\n{log}");
@@ -134,12 +139,159 @@ fn a_rule_for_the_start_of_a_line_sees_the_start_of_a_row() {
     assert!(!raw.contains("SECRET-1"), "{raw:?}");
     assert!(!raw.contains("abc"), "{raw:?}");
     assert_eq!(r["steps"][0]["redactions"], json!({ "gap": 1, "start": 1 }));
-    let mut pty = f.pty(&["release", id]);
-    pty.expect("release the full record");
-    pty.type_line("y");
-    assert_eq!(pty.wait(), 0, "{}", pty.text());
+    release(&f, id);
     assert_eq!(
         out(&f.run(&["log", id], "")),
         "x\n\n[REDACTED:start] tail\n[REDACTED:gap]\nlast\n"
     );
+}
+
+/// More rows than the window has, empty lines among them, contract lines and a recap.
+#[test]
+fn gates_and_a_recap_after_more_rows_than_the_window_has() {
+    let f = Fixture::new("tty-long");
+    let script = concat!(
+        "i=1; while [ $i -le 70 ]; do printf \"row $i\\r\\n\\r\\n\"; i=$((i+1)); done\n",
+        "printf \"::gate $ORDO_NONCE free=12\\r\\n\\r\\n\"\n",
+        r#"printf 'PLAY [all] ****\r\n\r\nTASK [one] ****\r\nok: [web]\r\n\r\nTASK [two] ****\r\nchanged: [web]\r\n\r\n'"#,
+        "\n",
+        r#"printf 'PLAY RECAP ****\r\nweb : ok=2 changed=1 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\r\n\r\n'"#,
+        "\nprintf \"::gate $ORDO_NONCE last=yes\\r\\n\"",
+    );
+    let recap = json!([
+        { "name": "ansible.changed_tasks", "set": { "eq": ["two"] } },
+        { "name": "ansible.total.changed", "eq": "1" }
+    ]);
+    let r = run(
+        &f,
+        script,
+        json!({ "gates": [{ "name": "free", "eq": "12" }, { "name": "last", "eq": "yes" }],
+                "parsers": [{ "parser": "ansible-recap", "gates": recap }] }),
+    );
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert_eq!(r["steps"][0]["warnings"], json!([]));
+    assert_eq!(r["steps"][0]["gates"][0]["line"], 141);
+    let id = r["run"].as_str().unwrap_or_default();
+    release(&f, id);
+    let log = out(&f.run(&["log", id], ""));
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!((lines[0], lines[1], lines[2]), ("row 1", "", "row 2"));
+    assert_eq!((lines[138], lines[139]), ("row 70", ""));
+    assert!(lines[140].starts_with("::gate "), "{}", lines[140]);
+    assert_eq!(
+        lines[142..146],
+        ["PLAY [all] ****", "", "TASK [one] ****", "ok: [web]"]
+    );
+    assert_eq!(lines.len(), 154, "{log}");
+}
+
+/// Draws over a row that has text below it. The pause lets ConPTY draw what came before.
+const OVER: &str = concat!(
+    "printf \"first\\r\\n::gate $ORDO_NONCE n=1\\r\\n::set $ORDO_NONCE v=1\\r\\n\"\n",
+    "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done\n",
+    "printf '\\033[1;1Hother\\033[5;1Hend\\r\\n'\n",
+);
+
+const UNRESOLVED: &str = "cursor-unresolved: line 1: text above other text was changed";
+
+fn warned(step: &Value) -> bool {
+    let warnings = step["warnings"].as_array();
+    warnings.is_some_and(|w| w.iter().any(|w| w["code"] == "cursor-unresolved"))
+}
+
+#[test]
+fn no_gate_passes_on_a_terminal_that_was_not_followed() {
+    let f = Fixture::new("tty-unresolved");
+    let r = run(
+        &f,
+        OVER,
+        json!({ "gates": [{ "name": "n", "eq": "1", "waivable": true }],
+                "parsers": [{ "parser": "ansible-recap",
+                              "gates": [{ "name": "ansible.total.changed", "eq": "0" }] }] }),
+    );
+    let step = &r["steps"][0];
+    assert_eq!(r["state"], "failed", "{r}");
+    assert_eq!((&step["rc"], &step["reason"]), (&json!(0), &json!("gate")));
+    for gate in step["gates"].as_array().into_iter().flatten() {
+        assert_eq!(gate["reason"], "cursor-unresolved", "{gate}");
+        assert_eq!(gate["actual"], Value::Null, "{gate}");
+    }
+    assert_eq!(step["gates"].as_array().map(Vec::len), Some(2));
+    assert_eq!(step["parsers"][0]["outcome"], "parser-not-run");
+    assert_eq!(step["parsers"][0]["error"], "cursor-unresolved");
+    assert!(warned(step), "{step}");
+    let id = r["run"].as_str().unwrap_or_default();
+    release(&f, id);
+    for args in [&["show", id, "--output"][..], &["log", id]] {
+        let text = out(&f.run(args, ""));
+        assert!(text.contains(&format!("-- step 1: {UNRESOLVED}")), "{text}");
+    }
+}
+
+#[test]
+fn without_gates_an_unresolved_movement_is_only_a_warning() {
+    let f = Fixture::new("tty-warning");
+    let r = run(&f, OVER, json!({ "no_gates": "only its text" }));
+    assert_eq!(r["state"], "succeeded", "{r}");
+    assert!(warned(&r["steps"][0]), "{r}");
+}
+
+/// A pipeline whose tty step runs `OVER`; `more` is what else the step has.
+fn start(f: &Fixture, more: &str) -> common::Pty {
+    f.edit_project(
+        "name = \"Example\"\n",
+        "name = \"Example\"\npipelines = [\".ordo/pipelines/*.toml\"]\n",
+    );
+    let pipeline = format!(
+        r#"schema = 1
+id = "over"
+kind = "pipeline"
+title = "over"
+[[stages]]
+id = "only"
+  [[stages.steps]]
+  id = "draw"
+  type = "run"
+  executor = "box"
+  tty = true
+  script = '''
+{OVER}'''
+  no_gates = "only its text"
+  {more}
+  [[stages.steps]]
+  id = "ok"
+  type = "approve"
+  show = ["draw.output"]
+"#
+    );
+    f.put(".ordo/pipelines/over.toml", &pipeline);
+    let mut pty = f.pty(&["start", "over"]);
+    let text = pty.expect("approve: type the first 8 hex digits");
+    pty.type_line(&document_hash(&text)[..8]);
+    pty
+}
+
+#[test]
+fn a_step_that_declares_sets_fails_on_a_terminal_that_was_not_followed() {
+    let f = Fixture::new("tty-sets");
+    let mut pty = start(&f, "sets = [\"v\"]");
+    assert_eq!(pty.wait(), 1, "{}", pty.text());
+    let r = record(&f);
+    let step = &r["steps"][0];
+    assert_eq!(step["outcome"], "failed", "{r}");
+    assert_eq!(step["reason"], "cursor-unresolved", "{r}");
+}
+
+#[test]
+fn an_approve_step_tells_that_the_output_was_not_followed() {
+    let f = Fixture::new("tty-approve-step");
+    let mut pty = start(&f, "");
+    let text = pty.expect("approve step ok: type");
+    assert!(
+        text.contains(&format!("draw.output: {UNRESOLVED}")),
+        "{text}"
+    );
+    let at = text.rfind("step document sha256: ").map_or(0, |at| at + 22);
+    pty.type_line(&text[at..at + 8]);
+    assert_eq!(pty.wait(), 0, "{}", pty.text());
 }
