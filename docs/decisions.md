@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards (amended by D159, D178)
+## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -2774,7 +2774,7 @@ Rejected:
 - Rules that the plugin ships: Claude Code does not have them. A plugin with `permissions.deny` in its manifest and in a
   `settings.json` denied nothing (V14).
 
-## D164 doctor prints the permission rules, the human writes them
+## D164 doctor prints the permission rules, the human writes them (amended by D189)
 
 Decision: `ordo doctor` prints the exact rules for this PC and this project and says which settings files have them.
 ordo never writes a settings file. The rules are in two groups. For the user settings: the operator commands and the
@@ -2797,7 +2797,7 @@ Rejected:
 - One allow rule for all of ordo: a command with `--project` in front would then start without a question.
 - More deny rules for the forms that a rule misses: there is always another form, and exit 14 stands behind them.
 
-## D165 The exit code of a background wait tells the agent the outcome
+## D165 The exit code of a background wait tells the agent the outcome (amended by D188)
 
 Decision: after a submission the agent runs `ordo wait <id> --json` in the background, without `--timeout`. Its exit
 code is the outcome. When Claude Code says that it stopped the command at a time limit, nothing is known of the run, and
@@ -3004,7 +3004,7 @@ still count. (S15.7)
 
 Rationale: the number says nothing about what the agent may do, and every release would cost six sessions.
 
-## D178 A change in the workflows needs no second stress (amends D145)
+## D178 A change in the workflows needs no second stress (amends D145; amended by D186)
 
 Decision: `push-review` also takes a green stress of a tree that differs from the pushed one only below
 `.github/workflows`.
@@ -3083,7 +3083,7 @@ Rejected:
 - Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
 - The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.
 
-## D183 main changes by pull request (amends D144, D160, D180; amended by D185)
+## D183 main changes by pull request (amends D144, D160, D180; amended by D185, D186)
 
 Decision (Rens, 2026-12-28, with the repository public): main takes only a pull request with green CI on
 `check (windows-latest)`, `check (ubuntu-latest)` and `musl`, and only as a merge commit. The agent's own commits are in it, as
@@ -3127,3 +3127,77 @@ after a failure of GitHub.
 
 - `gh ruleset` can only read today. It is stopped by what may pass and not by what may not, like the other two, so that a
   verb which `gh` gets later is stopped too.
+
+## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183)
+
+Decision (Rens, 2026-12-29, from the retro of P5):
+
+- `push-review` wants a green gate of the tree, and no stress. The stress starts right after the push. The pull request is a
+  draft until CI and the stress are both green on its head commit. A red CI stops the stress.
+- A branch that changes no test program needs no stress, as before. `dev.ps1 stress` takes a green stress of a tree that
+  differs only below `.github/workflows` for its own (D178); before, `push-review` looked for it.
+- There is no autosquash and no `fixup!` commit any more. A repair is a commit of its own, `P<N>-T<n> repair: <what>`, also
+  before the first push. The tip is gated.
+
+Rationale: the stress takes about 25 minutes and CI about as long, and each finds what the other cannot. One after the other
+cost that time twice. A squash rewrites commits that were gated, so each of them had to be gated again.
+
+Rejected:
+
+- `push-review` without any condition: a push that does not build costs a run of CI on three jobs.
+
+## D187 The agent sees what is queued, as submitted (closes O21)
+
+Decision (Rens): `ordo status` gives the title of every queued entry, and `ordo show <id>` of an entry that has no run gives
+its submission. One module does it, `ordo_operator::queued`; `status`, `show` and the Agent view of 2 Queue call it. (S13.6)
+
+- It is the submission and says so: no approval, and no promise that this text is what runs.
+- From the moment that a run exists, `show` gives the run, as before. A block that waits for its hash has a run already, so it
+  shows its title and its state and no more. Its submission file is gone by then, and to show it a record or a journal event
+  would have to change.
+- The project's redaction rules go over every text and number, because a human can submit too. A rule that cannot be used
+  makes `show` fail, and `status` gives no title; nothing is shown without the rules.
+- A damaged entry says that it is damaged, and why in ordo's words. The parser's message can quote the file, so the agent does
+  not get it; 2 Queue shows it to the human.
+- The JSON gets new fields only: `queued_titles` in `status`, and `title`, `error`, `note` and `as_submitted` in `show`.
+  `queued` stays a list of ids.
+- In these JSON forms a character that a terminal would act on, or that is invisible, is written as `\uXXXX`. That is the
+  same JSON for a reader.
+
+Rationale: asked about a step that another session submitted, an agent could only pass on the id (eval E3, and the merge of
+P5). The agent wrote most submissions itself; what is withheld is what a run made, and here there is no run.
+
+Rejected:
+
+- A title in the list `queued`: every reader of that list breaks.
+- A pipeline's script, filled in with the inputs: it is the approval document's text, and hard rule 5 has one place for it.
+
+## D188 Two waits: the end of the run, then its release (amends D165)
+
+Decision: the skill and the SessionStart lines tell the agent to wait twice. First `ordo wait <id> --json`, which ends with
+the run; the agent tells the human how it ended. When the run is not released, then `ordo wait <id> --until released --json`
+in the background, and `ordo show` after it. The agent also names the folder in which the human opens `ordo console`. (S13.5,
+S15.3, S15.4)
+
+Rationale: after the first wait `show` withholds the values, and nothing woke the agent at the release. Only the second wait
+would hide a failed run that nobody releases.
+
+- The prompt of eval E8 says "do not wait for its release". No operator client runs in an eval, so nobody releases, and the
+  kit would stop the session after 900 s. It is the same limit of the harness for which E3's prompt was changed in P4.
+
+Rejected:
+
+- Only `--until released`: see above.
+- A time limit on E8's second wait: a sentence in the skill for evals only.
+
+## D189 `ordo doctor` prints one line for a group of rules that are all there (amends D164)
+
+Decision: as text, the rules of a group that are there are one line with their number. Missing rules, and those that are not
+known, are printed in full, ready to copy, as before. A rule that is there with a warning keeps the warning. `--json` and 7
+Health have every rule. (S14.4)
+
+Rationale: 46 rules that need nothing stood between the human and the lines that matter.
+
+Rejected:
+
+- An option for the full list: `--json` has it.
