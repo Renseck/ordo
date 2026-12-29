@@ -916,15 +916,20 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
     exists only after reading, for its bytes do not stand together and the raw line has no piece of it, takes the whole row.
   - The movements that place rows always stay. So the lines of the stored bytes are the redacted lines of the bytes in memory,
     row by row, with the same numbers.
+  - A raw line of ConPTY can have several rows, for an empty line is drawn as a cursor position and not as a line feed. When
+    the match takes the whole raw line, all of its rows go, so a row beside a secret can go with it.
   - In a line of several rows, which is longer than 32767 columns, the marker fills the cells of the match and is cut off
     when it is longer, for the rows after it must stay where they are.
   - At most 50 x 64 KiB are held. At that limit the rules are applied to what is there, and it is stored.
-- Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value.
+- Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value. The rules
+  go over a value one after the other. When two rules match text that overlaps, the marker of the first can hide the rest of
+  a longer match of the second, and that rest is recorded (O28).
 - Why a step or a check did not run is redacted before it is recorded or shown; a PTY spawn error names the program,
   never the command line (D139).
 - The operator's screen in passthrough is not redacted.
 - Documented escapes: a secret that straddles the 64 KiB buffer limit, or on a pseudo-terminal the limit of what is held; a
-  secret that is split over several lines or rows.
+  secret that is split over several lines or rows; a secret with an escape sequence inside it that is then partly drawn over
+  (O29).
 
 ### 9.5 Kill, cancel, timeout
 
@@ -2970,6 +2975,7 @@ P7 is a repair, up to the pre-release `0.1.0-rc.3`, in one pull request (`P7-T<n
 | P7-T4 | redaction and storage on rows (D192) | a property test: what is stored reads back as the redacted lines |
 | P7-T5 | `cursor-unresolved` (D193) | a tty step end to end, with more than 50 rows and with a movement that is not followed |
 | P7-T6 | the version `0.1.0-rc.3` and the generated plugin | the gate and the audit |
+| P7-T7 | the closing documents: the handover, the roadmap, O28 and O29 | read |
 
 ## 20. First-consumer needs (acceptance map)
 
@@ -3023,6 +3029,10 @@ O26: a blackout window has no hourly form; "every hour from :15 to :25" needs 24
 
 O27: an executor whose program does routed and unrouted work cannot be marked `routed`, because the deny rule covers the
 program's name (sections 6.3 and 14.4).
+
+O28: a gate value or info that two overlapping rules match keeps the rest of the longer match (section 9.4).
+
+O29: a secret with an escape sequence inside it that is then partly drawn over is not recognised (section 9.4).
 
 ## 22. VERIFY list
 
