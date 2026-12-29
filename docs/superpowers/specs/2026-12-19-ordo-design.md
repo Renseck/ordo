@@ -22,7 +22,8 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
 Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18;
-D192 in sections 9.4, 11.6 and 12.2; D193 in sections 9.3, 10.2, 10.6, 10.7, 12.3 and 12.4.
+D192 in sections 9.4, 11.6 and 12.2; D193 in sections 9.3, 10.2, 10.6, 10.7, 12.3 and 12.4;
+sections 19, 21 and 22.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -2954,6 +2955,17 @@ P6 is a small round on daily use, up to the pre-release `0.1.0-rc.2`, in one pul
 | P6-T6 | `ordo doctor` as text (D189) | all there, one missing, one not known |
 | P6-T7 | the version `0.1.0-rc.2` and the generated plugin | the gate and the audit |
 
+P7 is a repair, up to the pre-release `0.1.0-rc.3`, in one pull request (`P7-T<n>`):
+
+| Task | Contents | Proof |
+|---|---|---|
+| P7-T1 | captures of what ConPTY draws, native and through WSL (V54) | 34 cases beside the same text on a pipe |
+| P7-T2 | libraries by name from the system folder only (D190) | a DLL in the current folder is not loaded |
+| P7-T3 | the normaliser, version 2 (D191) | the captures; a glued gate value, a missed duplicate, a missed TASK header, lost spaces |
+| P7-T4 | redaction and storage on rows (D192) | a property test: what is stored reads back as the redacted lines |
+| P7-T5 | `cursor-unresolved` (D193) | a tty step end to end, with more than 50 rows and with a movement that is not followed |
+| P7-T6 | the version `0.1.0-rc.3` and the generated plugin | the gate and the audit |
+
 ## 20. First-consumer needs (acceptance map)
 
 Needs are described without the consumer's files. Real acceptance is the consumer's adoption, later, in that project.
@@ -3001,6 +3013,11 @@ submodule and writes nothing (D61).
 O17: the hardened git module waits without a limit for git and for its streams (section 9.6, D147).
 
 O21: the agent could not see what is queued. Closed by D187 (section 13.6).
+
+O26: a blackout window has no hourly form; "every hour from :15 to :25" needs 24 tables (section 6.4).
+
+O27: an executor whose program does routed and unrouted work cannot be marked `routed`, because the deny rule covers the
+program's name (sections 6.3 and 14.4).
 
 ## 22. VERIFY list
 
@@ -3070,7 +3087,7 @@ For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163
 and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
 For P5 (2026-12-28): V16 is settled, for a probe repository and then for ordo's own pre-release, on mise 2026.9.16. V53 is
 open, and nothing relies on it.
-For P7 (2026-12-29): V54 is settled on Windows 11 build 26300.
+For P7 (2026-12-29): V54 is settled on Windows 11 build 26300. V18 is settled at the first consumer.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic
