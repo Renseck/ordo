@@ -378,8 +378,9 @@ An entry of the queue that has no run is a submission, and the agent may read it
 - `ordo show <id>` gives a block with its context, who submitted it, the executor, the script, gates, outcomes, locks and
   timeout, and a start request with the pipeline and the inputs that were given, never a script.
 
-It is shown as submitted. That is no approval, and what runs can differ from it. From the moment that there is a run, which
-is before you type the hash, `ordo show` shows the run and what is withheld of it, as described above.
+It is shown as submitted. That is no approval, and what runs can differ from it. It stays readable while you have it open for
+approval. The run is made when you type the hash, or at the take for a pipeline with a choices command; from then on
+`ordo show` shows the run and what is withheld of it, as described above.
 
 The project's `[[policy.redact]]` rules go over it first, and control characters are shown as escapes. A file that is no
 submission is `damaged`, and nothing in it is shown; 2 Queue in the console shows it to you. In `--json`: `queued_titles` in

@@ -3152,9 +3152,9 @@ Decision (Rens): `ordo status` gives the title of every queued entry, and `ordo 
 its submission. One module does it, `ordo_operator::queued`; `status`, `show` and the Agent view of 2 Queue call it. (S13.6)
 
 - It is the submission and says so: no approval, and no promise that this text is what runs.
-- From the moment that a run exists, `show` gives the run, as before. A block that waits for its hash has a run already, so it
-  shows its title and its state and no more. Its submission file is gone by then, and to show it a record or a journal event
-  would have to change.
+- From the moment that a run exists, `show` gives the run, as before. The run is made when the hash is typed, so an entry that
+  the human has open for approval still shows its submission (Rens, 2026-12-29): it is the text that was queued. Only a
+  pipeline with a choices command has its run from the take on, and shows its title and its state and no more.
 - The project's redaction rules go over every text and number, because a human can submit too. A rule that cannot be used
   makes `show` fail, and `status` gives no title; nothing is shown without the rules.
 - A damaged entry says that it is damaged, and why in ordo's words. The parser's message can quote the file, so the agent does
@@ -3175,13 +3175,15 @@ Rejected:
 ## D188 Two waits: the end of the run, then its release (amends D165)
 
 Decision: the skill and the SessionStart lines tell the agent to wait twice. First `ordo wait <id> --json`, which ends with
-the run; the agent tells the human how it ended. When the run is not released, then `ordo wait <id> --until released --json`
+the run; the agent tells the human how it ended. When it ran and is not released, then `ordo wait <id> --until released --json`
 in the background, and `ordo show` after it. The agent also names the folder in which the human opens `ordo console`. (S13.5,
 S15.3, S15.4)
 
 Rationale: after the first wait `show` withholds the values, and nothing woke the agent at the release. Only the second wait
 would hide a failed run that nobody releases.
 
+- A run that was refused before anything ran has nothing to release, so there is no second wait after it. Eval E6 has such a
+  run, and in an eval that wait would never end.
 - The prompt of eval E8 says "do not wait for its release". No operator client runs in an eval, so nobody releases, and the
   kit would stop the session after 900 s. It is the same limit of the harness for which E3's prompt was changed in P4.
 

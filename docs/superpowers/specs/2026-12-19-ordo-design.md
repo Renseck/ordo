@@ -1937,6 +1937,7 @@ After a submission the agent runs `ordo wait <id> --json` in the background, wit
 idle session when the command ends (V12), and the exit code is the outcome (section 13.3). The agent tells the human how the
 run ended. When the run is not released, the agent then runs `ordo wait <id> --until released --json` in the background, and
 `ordo show <id> --json` after it (D188). Never only the second wait: it keeps waiting for a failed run that nobody releases.
+After a refusal before anything ran there is no second wait: such a run has nothing to release.
 
 - A session in a terminal, in the desktop app or in VS Code sets no time limit on a background command. An unattended
   one does, for example `claude -p`: 30 minutes, or 10 with the prompt as text, and 2 hours at most. Claude Code then
@@ -1959,6 +1960,8 @@ An entry that has no run is a submission and nothing else: no output, no gate va
 - It holds for the states `queued`, `withdrawn` and `taken by the operator client`. From the `created` event on there is a run,
   and `show` gives that run as it did before: a run that waits for its approval, runs, or ended without a release shows no more
   than before this section. An entry that moves on while it is read is looked up again.
+- An entry that the human has open for approval is `taken by the operator client`. Its run is made when the hash is typed, so
+  until then `show` gives the submission. Only a pipeline with a choices command has its run from the take on.
 - The project's `[[policy.redact]]` rules go over every text, every number and the names of the inputs before anything is
   printed. A rule that cannot be used: `show` exits 10, and `status` has the reason in place of the title.
 - Control and invisible characters are visible escapes in the text (D110), and `\uXXXX` in the JSON of `status` and of such an
@@ -2106,7 +2109,7 @@ ordo {version} is installed: local pipelines and approved blocks. You submit and
 Agent modes: safe = you may run it; interactive = never run it, the human does ({every interactive command}).
 In a project with .ordo/project.toml, a step the human must run is an ordo submission, not a block to paste: ordo submit block - (schema: ordo schema submission).
 After submitting, tell the human the id, the project's folder and ordo console. Run ordo wait <id> --json in the background; its exit code is the outcome (ordo help exit-codes).
-When the run ends, tell the human its state. If it is not released: ordo wait <id> --until released --json in the background, then ordo show <id> --json. Its gate table is complete; never quote ordo log --tail output as evidence.
+When the run ends, tell the human its state. If it ran and is not released: ordo wait <id> --until released --json in the background, then ordo show <id> --json. Its gate table is complete; never quote ordo log --tail output as evidence.
 A queued step that you did not submit: ordo status and ordo show <id> give its title and its text as submitted. Before writing a block, look up executors and gate rules in the ordo skill.
 ```
 
@@ -2115,7 +2118,7 @@ A queued step that you did not submit: ordo status and ordo show <id> give its t
 ### 15.4 The skill
 
 1. Flow: discover (`pipelines`, `executors`), `validate`, `submit`, tell the human the id, the folder and `ordo console`,
-   `wait`, tell the human the state, `wait --until released` when it is not released, `show --json`, report (D188). A
+   `wait`, tell the human the state, `wait --until released` when it ran and is not released, `show --json`, report (D188). A
    pipeline that exists goes before a block. What is queued already is read with `status` and `show` (section 13.6).
 2. Probes: a fact that a probe has is read with `ordo status --probes --json` before anybody is asked to run a step for
    it. A stale result is reported as stale, with its age and the reason. Values and infos of a run that was not released

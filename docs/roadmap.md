@@ -69,6 +69,8 @@ Carried from the P0 review; P1's own contents are in the phase table.
 | O21 | The agent cannot see the title or the script of a queued step: `ordo status` and `ordo show` do not give them. Asked about a step that it did not submit itself, it can only pass on the id. Seen in the runs of eval E3 (2026-12-27), in most of which the agent told the human so. | closed: P6-T3, P6-T4 (D187) |
 | O22 | The archive for Linux had the main license of musl only. `licenses/musl-1.2.5.txt` is now the whole `COPYRIGHT` file of musl 1.2.5, byte for byte (D173). | closed (P5-T6) |
 | O23 | The folders of an executor's artifacts are compared as text (`crates/ordo-operator/src/artifacts.rs:241`). Two executors that name one folder in two spellings make the run fail with "exists"; nothing is lost. D182 has the comparison that would solve it. | open |
+| O24 | An id can read as "no submission" for a moment: `target` (`crates/ordo-store/src/view.rs:56`) looks for the run first and for the queue entry after it, and a run that is made between the two looks is missed. `ordo wait` then ends with "not found" while the run goes on. Read in the code, not seen. | open |
+| O25 | `ordo show --json` of a run prints its JSON without the escape of D187 (`crates/ordo-cli/src/read.rs:133`), so an invisible or C1 character in a record reaches the terminal as it is. | open |
 
 ## VERIFY
 

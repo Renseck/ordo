@@ -17,7 +17,7 @@ instructions win over this skill where they conflict.
 4. Tell the human the id, what the step does, and how to open it: the folder of the project, written out, and there
    `ordo console` (2 Queue) or `ordo approve <id>`.
 5. `ordo wait <id> --json`, in the background: it ends with the run. Tell the human the state that the run ended in.
-6. When the run is not released: `ordo wait <id> --until released --json`, in the background.
+6. When a step ran and the run is not released: `ordo wait <id> --until released --json`, in the background.
 7. `ordo show <id> --json`, then report.
 
 `--project <dir>` goes behind the subcommand (`ordo submit block - --project <dir>`): the permission rules match a
@@ -78,7 +78,8 @@ There are two waits, both in the background and without `--timeout`. The exit co
 1. `ordo wait <id> --json` ends when the run ends. Always start with this one.
 2. `ordo wait <id> --until released --json` ends when the human releases the record. Start it only after the first one, when
    its answer has `"released": false` and `"next": "release"`. It never ends for a run that nobody releases, so a failed run
-   is reported before it.
+   is reported before it. A run that was refused before anything ran (`rejected`, for example `policy-dirty`) has nothing
+   to release: report its reason, and start no second wait.
 
 - When the tool stops the command itself because of a time limit, that is no outcome of the run: start the same wait
   again.
