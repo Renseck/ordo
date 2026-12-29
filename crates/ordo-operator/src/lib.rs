@@ -25,6 +25,7 @@ pub mod pipeline;
 pub mod prompt;
 mod prun;
 pub mod prune;
+pub mod queued;
 pub mod recovery;
 pub mod refresh;
 pub mod requests;

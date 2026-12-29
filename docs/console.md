@@ -201,6 +201,7 @@ the tables for `status`, `wait` and `doctor` with what those can hold.
 | `schema`, `project` | header |
 | `operator_client` | 9 Settings · known projects (for other projects, read when the tab opens and on a refresh, D106) |
 | `queued` | 2 Queue |
+| `queued_titles[].id`, `title`, `pipeline`, `error` | 2 Queue |
 | `active[].run`, `state`, `title`, `blackout_until` | 3 Runs; 1 Needs you |
 | `sensitive_leftovers[].run`, `n`, `name`, `detail` | 1 Needs you · m (messages); 7 Health |
 | `unreadable_runs[].run`, `detail` | 1 Needs you · m (messages); 7 Health |

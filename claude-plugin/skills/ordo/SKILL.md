@@ -112,7 +112,7 @@ Generated from ordo's command line. Edit the commands' help, not this list.
 | `ordo wait [OPTIONS] <ID>` | safe | Wait for a submission or run to end (or be released) |
 | `ordo status [OPTIONS] [ID]` | safe | The project's queue and active runs, one submission or run, or the probes |
 | `ordo runs [OPTIONS]` | safe | List runs, newest first |
-| `ordo show [OPTIONS] <ID>` | safe | Show a run's record; output and values only after release |
+| `ordo show [OPTIONS] <ID>` | safe | Show a run's record (output and values only after release), or a queued submission as submitted |
 | `ordo log [OPTIONS] <ID>` | safe | Print a step's stored output (exit 8 before release) |
 | `ordo doctor [OPTIONS]` | safe | What this ordo sees: state dir, mode, project, shells, operator client |
 | `ordo claude hook <HOOK>` | safe | Answer a hook of ordo's plugin; Claude Code runs it, with the event on stdin. It always exits 0 |

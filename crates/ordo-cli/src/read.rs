@@ -3,23 +3,23 @@
 //! output, actual values, parsed values, vars or infos (hard rule 4).
 
 use crate::out::{note, say};
-use ordo_exec::visible::field;
+use ordo_exec::visible::{self, field};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ordo_model::facts::{Obligations, Observation, Status, Unreadable};
+use ordo_model::facts::{Obligations, Observation, QueuedTitle, Status, Unreadable};
 use ordo_operator::facts::{self, Stream};
-use ordo_store::QueueState;
+use ordo_operator::queued::{Found, find};
 use ordo_store::view::{Seen, Target, declined_note, observe, seen, show_json, state_name, target};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::ctx;
 use crate::exit::{CmdResult, Exit, Fail};
 
-/// Prints `facts` as one line of JSON, its keys sorted.
+/// Prints `facts` as one line of JSON, its keys sorted, with no character that a terminal acts on.
 pub fn print_json(facts: serde_json::Result<Value>) -> CmdResult {
     let v = facts.map_err(|e| Fail::new(Exit::Internal, e.to_string()))?;
-    println!("{v}");
+    println!("{}", visible::json(&v.to_string()));
     Ok(Exit::Ok)
 }
 
@@ -104,20 +104,12 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
     let project = ctx::load_project(flag)?;
     let state = ctx::state(&project, false, &mut crate::term::Stdio)?;
     let store = &state.store;
-    let (run, _sub) = match target(store, id)? {
-        Target::Queued { id, state } => {
-            let s = match state {
-                QueueState::Withdrawn => "withdrawn",
-                QueueState::Taken => "taken by the operator client",
-                _ => "queued",
-            };
-            if as_json {
-                println!(
-                    "{}",
-                    json!({ "schema": 1, "id": id, "state": s, "released": false })
-                );
-            } else {
-                say!("{id}: {s}");
+    let run = match find(&project, store, id)? {
+        Found::Run(run) => run,
+        Found::Unstarted(entry) => {
+            match as_json {
+                true => _ = print_json(Ok(entry.json()))?,
+                false => say!("{}", entry.text().trim_end()),
             }
             return if output {
                 Err(Fail::new(Exit::Withheld, "output withheld: no run yet"))
@@ -125,7 +117,6 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
                 Ok(Exit::Ok)
             };
         }
-        Target::Run { id, sub } => (id, sub),
     };
     let mut seen = seen(store, &run)?;
     seen.rehash(store, &run);
@@ -389,6 +380,9 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
             facts.queued.join(", ")
         }
     );
+    for q in &facts.queued_titles {
+        say!("  {}", queued_line(q));
+    }
     for a in &facts.active {
         say!(
             "active: {} {} {}",
@@ -410,6 +404,17 @@ pub fn status(flag: Option<&Path>, id: Option<&str>, as_json: bool) -> CmdResult
     }
     print_obligations(&facts.obligations);
     Ok(Exit::Ok)
+}
+
+/// A queued entry with its title, as submitted.
+fn queued_line(q: &QueuedTitle) -> String {
+    let title = match (&q.title, &q.error) {
+        (Some(title), _) => field(title),
+        (None, why) => format!("no title: {}", field(why.as_deref().unwrap_or("not known"))),
+    };
+    let pipeline = q.pipeline.as_ref();
+    let pipeline = pipeline.map(|p| format!(" (pipeline {})", field(p)));
+    format!("{}: {title}{}", q.id, pipeline.unwrap_or_default())
 }
 
 /// Tells on stderr what the facts have no field for: what could not be read.
