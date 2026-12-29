@@ -2989,6 +2989,7 @@ O21: the agent could not see what is queued. Closed by D187 (section 13.6).
 | V51 | the form of Claude Code's list of installed plugins | 14.4 |
 | V52 | a session takes its plugins from the folder of `CLAUDE_CONFIG_DIR` too | 15.7 |
 | V53 | the version of gh that verifies the attestation of an immutable release | 15.6 |
+| V54 | how ConPTY draws empty lines, long output and wide lines | 9.3 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
@@ -2999,6 +3000,7 @@ For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163
 and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
 For P5 (2026-12-28): V16 is settled, for a probe repository and then for ordo's own pre-release, on mise 2026.9.16. V53 is
 open, and nothing relies on it.
+For P7 (2026-12-29): V54 is settled on Windows 11 build 26300.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic
