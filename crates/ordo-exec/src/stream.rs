@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use ordo_model::record::{OutputSummary, Outputs};
 use sha2::{Digest, Sha256};
 
+use crate::hold::Hold;
 use crate::redact::{LineBuffer, Rules};
+use crate::terminal::SIZE;
 
 /// Which stream a chunk came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,8 @@ impl Stream {
 struct Stored {
     file: File,
     buffer: LineBuffer,
+    /// A pseudo-terminal's stream is held by its rows instead.
+    hold: Option<Hold>,
     bytes: u64,
     lines: u64,
     hash: Sha256,
@@ -54,6 +58,7 @@ impl Stored {
         Ok(Stored {
             file: File::create(path)?,
             buffer: LineBuffer::default(),
+            hold: None,
             bytes: 0,
             lines: 0,
             hash: Sha256::new(),
@@ -124,7 +129,8 @@ impl StepStreams {
         &self.dir
     }
 
-    /// Takes a chunk: kept in memory (stdout and pty), buffered per line, redacted, written. After
+    /// Takes a chunk: kept in memory (stdout and pty), buffered per line, or held until its rows
+    /// cannot change any more (pty), redacted, written. After
     /// [`StepStreams::finish`] it is an error, and nothing is kept.
     pub fn chunk(&mut self, stream: Stream, bytes: &[u8], at: &str) -> io::Result<()> {
         if self.finished {
@@ -136,6 +142,9 @@ impl StepStreams {
         let Some(target) = self.target(stream) else {
             return Ok(());
         };
+        if stream == Stream::Pty {
+            return self.hold(bytes, at);
+        }
         let lines = target.buffer.push(bytes);
         for line in lines {
             self.store(stream, &line, at)?;
@@ -146,6 +155,11 @@ impl StepStreams {
     /// Flushes the partial last lines at end of stream; nothing is taken after it.
     pub fn finish(&mut self, at: &str) -> io::Result<()> {
         self.finished = true;
+        let hold = self.out.as_mut().and_then(|out| out.hold.take());
+        if let Some(mut hold) = hold {
+            let rest = hold.finish(&mut self.rules);
+            self.write(Stream::Pty, &rest, at)?;
+        }
         for stream in [Stream::Out, Stream::Err] {
             let rest = self.target(stream).and_then(|t| t.buffer.finish());
             if let Some(rest) = rest {
@@ -169,8 +183,25 @@ impl StepStreams {
         }
     }
 
+    fn hold(&mut self, bytes: &[u8], at: &str) -> io::Result<()> {
+        let Some(out) = self.out.as_mut() else {
+            return Ok(());
+        };
+        let hold = out.hold.get_or_insert_with(|| Hold::new(SIZE));
+        let ready = hold.push(bytes, &mut self.rules);
+        self.write(Stream::Pty, &ready, at)
+    }
+
     fn store(&mut self, stream: Stream, raw: &[u8], at: &str) -> io::Result<()> {
         let redacted = self.rules.line(raw);
+        self.write(stream, &redacted, at)
+    }
+
+    /// Writes redacted bytes and their entry in the index.
+    fn write(&mut self, stream: Stream, redacted: &[u8], at: &str) -> io::Result<()> {
+        if redacted.is_empty() {
+            return Ok(());
+        }
         let target = match stream {
             Stream::Out | Stream::Pty => match self.out.as_mut() {
                 Some(out) => out,
@@ -179,8 +210,8 @@ impl StepStreams {
             Stream::Err => &mut self.err,
         };
         let offset = target.bytes;
-        target.file.write_all(&redacted)?;
-        target.hash.update(&redacted);
+        target.file.write_all(redacted)?;
+        target.hash.update(redacted);
         target.bytes += redacted.len() as u64;
         target.lines += redacted.iter().filter(|b| **b == b'\n').count() as u64;
         let entry = serde_json::json!({
@@ -252,6 +283,29 @@ mod tests {
         let o = s.outputs();
         assert_eq!((o.out.bytes, o.out.lines, o.err.lines), (22, 1, 1));
         assert_eq!(o.out.sha256.len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_terminal_s_rows_are_stored_when_they_cannot_change_any_more() {
+        let dir = std::env::temp_dir().join(format!("ordo-tstreams-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rules = Rules::new(vec![
+            Rule::new("k", "^KEY-[0-9]+").unwrap_or_else(|e| panic!("{e}")),
+        ]);
+        let stored = || std::fs::read(dir.join("out.raw")).unwrap_or_default();
+        let mut s = StepStreams::create(&dir, rules).unwrap_or_else(|e| panic!("{e}"));
+        s.chunk(Stream::Pty, b"a\x1b[3;1HKEY-1\r\n", "t1")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(stored(), b"");
+        s.chunk(Stream::Pty, &b"\n".repeat(47), "t2")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(stored(), b"a\x1b[3;1H");
+        s.finish("t3").unwrap_or_else(|e| panic!("{e}"));
+        assert!(stored().starts_with(b"a\x1b[3;1H[REDACTED:k]\r\n"));
+        let index = std::fs::read_to_string(dir.join("index.jsonl")).unwrap_or_default();
+        assert!(index.lines().all(|l| l.contains("\"pty\"")), "{index}");
+        assert_eq!(index.lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

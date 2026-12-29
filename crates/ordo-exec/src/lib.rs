@@ -9,7 +9,10 @@ pub mod dirty;
 pub mod env;
 pub mod fixed;
 pub mod git;
+mod hold;
 mod kill;
+#[cfg(windows)]
+mod libraries;
 pub mod normalise;
 pub mod preamble;
 pub mod process;
@@ -19,6 +22,8 @@ pub mod shells;
 pub mod stream;
 mod tail;
 pub mod template;
+mod terminal;
+mod tokens;
 pub mod visible;
 
 /// Installs the interrupt handling of the operator client: call once, from the main thread.

@@ -1,6 +1,7 @@
-//! Parsers over the fixture streams as ordo stores them: the tty captures go through normaliser
-//! v1 first, as a tty step's merged stream does (spec 9.3, 10.7).
+//! Parsers over the fixture streams as ordo stores them: the tty captures are read as a terminal
+//! first, as a tty step's merged stream is (spec 9.3, 10.7).
 
+use ordo_exec::normalise::{Reading, read};
 use ordo_gate::parsers::ansible;
 use ordo_model::ParsedValue;
 
@@ -11,7 +12,13 @@ const DIR: &str = concat!(
 
 fn normalised(name: &str) -> Vec<String> {
     let bytes = std::fs::read(format!("{DIR}{name}")).unwrap_or_else(|e| panic!("{name}: {e}"));
-    ordo_exec::normalise::normalise(&bytes).lines
+    let reading = match name.contains("-tty") {
+        true => Reading::Terminal,
+        false => Reading::Text,
+    };
+    let read = read(&bytes, reading);
+    assert_eq!(read.unresolved, None, "{name}");
+    read.lines
 }
 
 fn text(v: &ordo_gate::parsers::Values, k: &str) -> String {

@@ -21,6 +21,10 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
+Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18;
+D192 in sections 9.4, 11.6 and 12.2; D193 in sections 9.3, 10.2, 10.6, 10.7, 12.3 and 12.4;
+sections 19, 21 and 22.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -786,6 +790,9 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 - PTY (`tty = true`): via portable-pty; ConPTY on Windows, a Unix PTY on Linux. One merged stream. The PTY size is
   set to 32767 columns to keep ConPTY from wrapping gate lines (I) (V2). The record marks the stream `conpty` or
   `unix-pty`; ConPTY output is the stream as ConPTY rendered it, not the child's bytes (I) (V1).
+- Before the first PTY on Windows the operator client limits the loading of libraries by name to the system folder, for
+  portable-pty looks for a `conpty.dll` by its bare name. When that fails, the tty step is refused with its own message
+  (D190).
 - Passthrough: an interactive (tty) step in the foreground gets the operator's terminal: the operator client leaves
   the alternate screen (P2) or line mode, puts the terminal in raw mode, copies PTY output to the screen and to the
   record, and copies keystrokes to the PTY without writing them anywhere. At most one step is in the foreground;
@@ -796,8 +803,8 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
   is open the PTY's output goes to the record as it comes and to the screen after the answer.
 - Cursor position queries (D22): ordo answers every `ESC[6n` in the PTY output itself with `ESC[1;1R` and never
   forwards one to the operator's terminal, which would type a second answer into the PTY. ConPTY sends one at start-up
-  and does not start the child until it is answered (V28). The raw record keeps the queries; the normaliser strips
-  them.
+  and does not start the child until it is answered (V28). The raw record keeps the queries; the normaliser gives them no
+  text.
 - Terminal input (V31): on Windows the operator client keeps the console's input in raw mode for its whole session and
   edits prompt lines itself (echo, backspace, Enter; Ctrl-C arrives as a byte and interrupts), because a cooked
   console read already waiting when passthrough starts keeps waiting for Enter. On Linux prompts stay cooked and
@@ -839,18 +846,52 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
   - Passthrough is the only exception: the step's program owns the terminal. Every hash is computed over the in-memory
     document, never over the escaped text.
 
-### 9.3 Normaliser (version 1)
+### 9.3 Normaliser (version 2)
 
-Input: the stored bytes of one stream (pipes: stdout; tty: the merged stream). Output: lines of text.
+Input: the stored bytes of one stream (pipes: stdout; tty: the merged stream). Output: lines of text. A pipe is read line by
+line, as in version 1. The stream of a pseudo-terminal, of ConPTY and of Unix alike, is read as a terminal (D191).
 
-1. Decode UTF-8, lossy; count replacement characters (recorded).
-2. Strip ECMA-48 sequences: CSI (`ESC [` ... final byte 0x40-0x7E), OSC (`ESC ]` ... BEL or `ESC \`), other two-byte
+Decoding is the same for both: UTF-8, lossy; the replacement characters are counted (recorded).
+
+A pipe, and everything in version 1:
+
+1. Strip ECMA-48 sequences: CSI (`ESC [` ... final byte 0x40-0x7E), OSC (`ESC ]` ... BEL or `ESC \`), other two-byte
    `ESC x` sequences, and C1 equivalents.
-3. CRLF becomes LF.
-4. Within a line, apply terminal overwrite semantics to the remaining bare CRs and BS: CR moves to column 0 and later
+2. CRLF becomes LF.
+3. Within a line, apply terminal overwrite semantics to the remaining bare CRs and BS: CR moves to column 0 and later
    characters overwrite; BS moves one column left.
 
-Cursor addressing across lines is not resolved. The normaliser version is recorded with every gate evaluation.
+A pseudo-terminal, since version 2: a window of 32767 columns and 50 rows that starts empty, with the cursor at 1;1.
+
+- LF goes one row down and keeps the column; at the bottom row the window scrolls. VT and FF do the same. CR, BS and the
+  absolute and relative cursor movements are applied, clamped to the window. A row that runs over the last column goes on in
+  the next row as the same line, until its end is cleared.
+- Cells that were jumped over are spaces. ECH, EL and ED clear cells.
+- The lines are the rows from first to last, up to the last one with cells or the cursor's, whichever is lower. The cursor's
+  own row counts only when the cursor is not in column 1.
+- Rows are written from top to bottom. While no lower row has text, a row may be drawn again, as a progress line is. Once a
+  lower row has text, a change of what a row shows is unresolved. Drawing the same characters again, or spaces over empty
+  cells, is no change.
+- Unresolved as well: clearing cells that have text above other text; insert and delete of lines or characters; scroll
+  regions, scroll up and down, reverse line feed; saving and restoring the cursor; the alternate screen; a full reset;
+  clearing the scrolled-out rows when there are any; a control string without its end; and every sequence that is not on the
+  list of those known to move and change nothing (colour, modes such as `?25`, `?1004`, `?2004` and `?9001`, queries, OSC,
+  the charset selections).
+- There is no table of character widths. A tab and other control characters stay in the text, as on a pipe. In a row with a
+  character that is not printable ASCII these are unresolved: an absolute column other than 1; a relative movement across
+  such a character; a movement to another row that keeps the column, with such a character left of the cursor; and a row that
+  may reach the last column, where such a character counts as two columns and a tab as eight.
+
+An unresolved movement gives lines all the same, as good as they can be; that they may differ from what the terminal showed
+is told with them (section 10.2, `cursor-unresolved`).
+
+Which reading applies comes from the step's record: `normaliser` 1 is read as version 1, with its code, so that the text, the
+line numbers and the gates of an old record keep agreeing; 2 is read by the step's `io`. A run without a record yet, running
+or crashed, is read as a terminal when its index has the tag `pty`. A version that this ordo does not know is read with the
+newest one, and `show` and `log` say so in a line of their own.
+
+ConPTY draws a screen again from its cells, so three things of the child's output cannot come back: spaces at the end of a
+line may be missing, a tab is drawn as spaces, and control characters are gone (V54).
 
 ### 9.4 Redaction
 
@@ -858,15 +899,32 @@ Cursor addressing across lines is not resolved. The normaliser version is record
 - Redaction never fails open: a rule that does not compile is a load error (exit 10), and the operator client compiles
   the rules again when it takes a block; a rule that fails there rejects the run (reason `invalid`, exit 10, naming
   the rule) before anything runs. No rule is ever dropped.
-- Each stream is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
+- A pipe is buffered per line, up to LF or 64 KiB. ordo applies every rule to the raw line and to its normalised
   form; a match in either replaces the matched raw bytes (or, when the match exists only after normalisation, the
-  whole raw line) with `[REDACTED:<rule>]` and counts it per rule.
+  whole raw line) with `[REDACTED:<rule>]` and counts it per rule. The whole line goes as well when a rule matches more in
+  the normalised form of the line as it came than the raw matches took, such as a secret with a colour inside it. A line
+  whose raw matches have everything keeps its other bytes.
+- A pseudo-terminal's stream is held until no row that the bytes touch can change any more: the row left the 50-row window,
+  or the step ended (D192). Then two passes look for matches. The first is the one of a pipe, on the raw lines and with the
+  same limits, so nothing that is redacted on a pipe stays. The second is on the rows as the normaliser reads them (section
+  9.3), so `^`, `$`, `\b` and spaces mean what a reader sees. Text that was drawn over or cleared is looked at too.
+  - The rows are looked at as they are, without a marker, and then once more with the markers. What goes is every cell that
+    the raw line or the row has a match for: a raw line can end inside a secret, and the piece that matches there must not
+    hide the rest. A match that is found both ways counts once.
+  - A row without a match is stored as it came. A row with a match is written anew: its text with the marker in it, and
+    after it the column that the next movement starts from. Colours, titles and overwritten text of that row go. A match that
+    exists only after reading, for its bytes do not stand together and the raw line has no piece of it, takes the whole row.
+  - The movements that place rows always stay. So the lines of the stored bytes are the redacted lines of the bytes in memory,
+    row by row, with the same numbers.
+  - In a line of several rows, which is longer than 32767 columns, the marker fills the cells of the match and is cut off
+    when it is longer, for the rows after it must stay where they are.
+  - At most 50 x 64 KiB are held. At that limit the rules are applied to what is there, and it is stored.
 - Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value.
 - Why a step or a check did not run is redacted before it is recorded or shown; a PTY spawn error names the program,
   never the command line (D139).
 - The operator's screen in passthrough is not redacted.
-- Documented escapes: a secret that straddles the 64 KiB buffer limit; a secret assembled across lines by cursor
-  movement.
+- Documented escapes: a secret that straddles the 64 KiB buffer limit, or on a pseudo-terminal the limit of what is held; a
+  secret that is split over several lines or rows.
 
 ### 9.5 Kill, cancel, timeout
 
@@ -998,7 +1056,7 @@ git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The trac
 ::set  <nonce> <name>=<value>
 ```
 
-- At column 0 of a normalised line; `<nonce>` is the step's 32-hex-digit nonce from the OS RNG; `<name>` matches
+- At column 0 of a normalised line (section 9.3; of a tty step that is a row of the terminal); `<nonce>` is the step's 32-hex-digit nonce from the OS RNG; `<name>` matches
   `[a-z][a-z0-9_.]*`; `<value>` is the rest of the line (trailing CR already removed by normalisation).
 - Lines are read from the normalised stdout (pipes) or normalised merged stream (tty). stderr is never parsed.
 - A line with the right shape and a different nonce is a warning (`foreign-nonce`), shown and recorded.
@@ -1034,6 +1092,16 @@ Order at step end (D42), after the step's process ended:
 5. The waiver stop (section 10.6), when the only failures are waivable.
 
 `waived` counts as passed for consumers of the step's artifacts and for `opens`/`closes`.
+
+A terminal that was not followed (D193): when the stream of a tty step has an unresolved movement (section 9.3),
+
+- the step gets the warning `cursor-unresolved`, with the line, what it was, and how many there were;
+- every gate that reads the stream, contract gates and those of `ansible-recap` and `terraform-apply`, fails with the reason
+  `cursor-unresolved` and without an actual value, which is not waivable. These parsers do not run: their outcome is
+  `parser-not-run`, with that code as the error. `self.gates` and `self.vars` do not resolve;
+- no `::set` value is passed on, and a pipeline step that declares `sets` fails with the reason `cursor-unresolved`;
+- rc is compared and recorded as always, and a parser with a script runs as always, for it has pipes of its own;
+- a step without gates and without `sets` gets only the warning.
 
 `::set` in pipelines (D38): a step declares the names it sets (`sets`). A declared name that is missing at step end
 fails the step (reason `set-missing`); a declared name set more than once fails it (`set-duplicate`); an
@@ -1095,7 +1163,7 @@ approval and recorded. Load and submit refuse a step with neither (exit 10).
 
 - Only gates declared `waivable = true`.
 - Only failures where a value was present (D41): reasons `mismatch`, `not-an-int`, `not-a-time`. Failures with reason
-  `missing`, `duplicate`, `unresolved-reference`, `parser-error` or `parser-not-run` are never offered for a waiver,
+  `missing`, `duplicate`, `unresolved-reference`, `parser-error`, `parser-not-run` or `cursor-unresolved` are never offered for a waiver,
   so a waived gate always has an actual value for later references (section 10.4).
 - Offered only at the stop the failure causes. Waiving and continuing is one human action in the operator client,
   with a mandatory note.
@@ -1107,7 +1175,8 @@ approval and recorded. Load and submit refuse a step with neither (exit 10).
 
 Contract: bytes (or a command's stdout held in memory) in; named values or a parser error out; no other I/O.
 
-`ansible-recap` (input: the step's normalised stdout or tty stream):
+`ansible-recap` (input: the step's normalised stdout or tty stream; a tty stream that was not followed fails its gates,
+section 10.2):
 
 - Exactly one `PLAY RECAP` block; zero or more than one is a parser error.
 - Per host line `<host> : ok=N changed=N unreachable=N failed=N skipped=N rescued=N ignored=N`; any line in the block
@@ -1180,7 +1249,7 @@ memory only):
   `resource_drift` at 1.16.4 in that shape, in the normal and the refresh-only plan.
 - The record keeps only these counts and address sets.
 
-`terraform-apply` (input: normalised stdout):
+`terraform-apply` (input: normalised stdout or tty stream, as for `ansible-recap`):
 
 - Exactly one line beginning `Apply complete! Resources:`; zero or more is a parser error.
 - The line must match one of the forms present in the fixtures of the pinned Terraform version; any other form is a
@@ -1533,6 +1602,9 @@ A run without a `step-started` event is not offered: its finally steps would not
 synced to disk before the spawn. A run with `recovers` is exempt and is offered in turn, for the run it recovers is not
 offered again (D156). Runs of kind `probe` are offered as pipelines are; the recovery run has kind `pipeline`.
 
+The last rows of a tty step that was running, 50 at most, are not in its output: they could still change, so they were held in
+memory and not stored (D192).
+
 No step runs automatically. There is no resume in v1. An error while the runs to offer are listed is shown, never read
 as "no offers" (D127).
 
@@ -1669,7 +1741,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 
 ### 12.2 Streams
 
-- `steps/<n>/out.raw`, `err.raw`: stored bytes (redacted).
+- `steps/<n>/out.raw`, `err.raw`: stored bytes (redacted). Of a running tty step they can be up to 50 rows behind the
+  terminal (D192).
 - `steps/<n>/index.jsonl`: `{ "t": ..., "stream": "out|err|pty", "offset": N, "len": N }` per chunk. Offsets and
   lengths refer to the stored, redacted bytes.
 
@@ -1697,7 +1770,7 @@ main phase ended), written when the run arrives at a finally step, before that s
     "text": "<preamble + script, redacted>",
     "started": "...", "ended": "...", "rc_expected": 0, "rc": 0, "killed": false, "outcome": "passed",
     "reason": null,
-    "locks": [], "normaliser": 1,
+    "locks": [], "normaliser": 2,
     "gates": [ { "name": "tf.destroy", "source": "parser:terraform-plan", "declared": { "int": { "eq": 0 } },
                  "resolved": { "int": { "eq": 0 } }, "actual": "0", "result": "pass|fail|waived", "reason": null,
                  "line": null, "input_waived": false, "waiver": null } ],
@@ -1719,7 +1792,7 @@ main phase ended), written when the run arrives at a finally step, before that s
 - `release_required` (run), `rc_expected` (step), `reason` (run, step and gate: a stable kebab-case code of why it
   ended or failed, e.g. run `declined`, `invalid`, `policy-dirty`, `policy-forbid`, `policy-filter`,
   `policy-dirty-check-failed`, `tree-changed`; step `rc`, `gate`, `timeout`, `value-has-cr`, `value-has-nul`; gate
-  `missing`, `duplicate`, `unresolved-reference`) and `trees[].error` (git's message when a dirty check failed) are
+  `missing`, `duplicate`, `unresolved-reference`, `cursor-unresolved`) and `trees[].error` (git's message when a dirty check failed) are
   part of record_schema 1 (D19, D16).
 - `release.sha256` is over `record.json` with `release` set to null; since the record carries every raw file's
   sha256, a changed raw file is detected. It is integrity against accidents, not tampering.
@@ -1756,7 +1829,7 @@ main phase ended), written when the run arrives at a finally step, before that s
 
 - `ordo show <run>`: header (title, state, reason, commit, trees, approvals), per-step status lines, then per step a
   complete gate table (`name | expected | actual | result`), infos, warnings, waivers. `--output` appends the
-  normalised output. `--json` prints `record.json` (while running: a record built from the journal).
+  normalised output, read with the version in the record (section 9.3). `--json` prints `record.json` (while running: a record built from the journal).
 - Before release (when release is required): state, rc and gate pass/fail only; no output, actual values, parsed
   values, vars or infos (main and finally steps). For runs of pipelines and probes each step's `text` and each gate's
   `resolved` operand are withheld as well (D71): a text carries earlier steps' `::set` values (D28) and a resolved
@@ -1767,6 +1840,8 @@ main phase ended), written when the run arrives at a finally step, before that s
 - `ordo log <run> [--step N] [--stream out|err|merged] [--text|--raw] [--tail N]`: `--tail` prints a header line
   `-- <M> earlier lines omitted --`. With `--raw` the line goes to stderr: stdout has stored bytes only. Before
   release: exit 8.
+- `show --output`, `log --text`, the console's output and the document of an approve step say in a line of their own when the
+  step's terminal was not followed (`cursor-unresolved`, D193).
 - What `show`, `log`, `runs` and `status` cannot read they tell on stderr, one line each, also with `--json`; the exit
   code and the JSON stay as they are (D126).
 
@@ -2739,7 +2814,8 @@ No task relies on one of them before it is settled.
 
 - Engine: unit tests with fake clock, fake process and scripted human actions; snapshot tests of state sequences.
 - Quoting: property tests per dialect against real shells (section 8.2).
-- Normaliser and redaction: table tests, including the documented escapes as tests that show the escape.
+- Normaliser and redaction: table tests, including the documented escapes as tests that show the escape. The captures of
+  ConPTY in `tests/fixtures/conpty-26300` give the lines of the same text on a pipe.
 - Gates: comparator tables; rotation; references; waivers.
 - Parsers: sanitised fixtures at pinned versions (V7, V8, V9), one file per form.
 - Exec: real shells (bash, sh, pwsh) where present; `ORDO_REQUIRE_SHELLS=1` turns skips into failures; WSL and
@@ -2884,6 +2960,17 @@ P6 is a small round on daily use, up to the pre-release `0.1.0-rc.2`, in one pul
 | P6-T6 | `ordo doctor` as text (D189) | all there, one missing, one not known |
 | P6-T7 | the version `0.1.0-rc.2` and the generated plugin | the gate and the audit |
 
+P7 is a repair, up to the pre-release `0.1.0-rc.3`, in one pull request (`P7-T<n>`):
+
+| Task | Contents | Proof |
+|---|---|---|
+| P7-T1 | captures of what ConPTY draws, native and through WSL (V54) | 34 cases beside the same text on a pipe |
+| P7-T2 | libraries by name from the system folder only (D190) | a DLL in the current folder is not loaded |
+| P7-T3 | the normaliser, version 2 (D191) | the captures; a glued gate value, a missed duplicate, a missed TASK header, lost spaces |
+| P7-T4 | redaction and storage on rows (D192) | a property test: what is stored reads back as the redacted lines |
+| P7-T5 | `cursor-unresolved` (D193) | a tty step end to end, with more than 50 rows and with a movement that is not followed |
+| P7-T6 | the version `0.1.0-rc.3` and the generated plugin | the gate and the audit |
+
 ## 20. First-consumer needs (acceptance map)
 
 Needs are described without the consumer's files. Real acceptance is the consumer's adoption, later, in that project.
@@ -2931,6 +3018,11 @@ submodule and writes nothing (D61).
 O17: the hardened git module waits without a limit for git and for its streams (section 9.6, D147).
 
 O21: the agent could not see what is queued. Closed by D187 (section 13.6).
+
+O26: a blackout window has no hourly form; "every hour from :15 to :25" needs 24 tables (section 6.4).
+
+O27: an executor whose program does routed and unrouted work cannot be marked `routed`, because the deny rule covers the
+program's name (sections 6.3 and 14.4).
 
 ## 22. VERIFY list
 
@@ -2989,6 +3081,7 @@ O21: the agent could not see what is queued. Closed by D187 (section 13.6).
 | V51 | the form of Claude Code's list of installed plugins | 14.4 |
 | V52 | a session takes its plugins from the folder of `CLAUDE_CONFIG_DIR` too | 15.7 |
 | V53 | the version of gh that verifies the attestation of an immutable release | 15.6 |
+| V54 | how ConPTY draws empty lines, long output and wide lines | 9.3 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
@@ -2999,6 +3092,7 @@ For P4 (2026-12-27): V10, V12, V13, V14 and V15 are settled; V14 with "no" (D163
 and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
 For P5 (2026-12-28): V16 is settled, for a probe repository and then for ordo's own pre-release, on mise 2026.9.16. V53 is
 open, and nothing relies on it.
+For P7 (2026-12-29): V54 is settled on Windows 11 build 26300. V18 is settled at the first consumer.
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic

@@ -6,17 +6,17 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 ## Installing
 
 There are releases for Windows and Linux on x86_64, at https://github.com/Renseck/ordo/releases. You always name the
-version; nothing installs "the newest". `0.1.0-rc.2` below is an example.
+version; nothing installs "the newest". `0.1.0-rc.3` below is an example.
 
 **With the script.** Take it from the tag of the release, read it, and run it:
 
     # Windows, PowerShell 7
-    curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.2/scripts/install.ps1
-    ./install.ps1 -Version 0.1.0-rc.2 [-Root <root>] [-NoClaude]
+    curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.3/scripts/install.ps1
+    ./install.ps1 -Version 0.1.0-rc.3 [-Root <root>] [-NoClaude]
 
     # Linux
-    curl -fsSLo install.sh https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.2/scripts/install.sh
-    sh install.sh --version 0.1.0-rc.2 [--root <root>] [--no-claude]
+    curl -fsSLo install.sh https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.3/scripts/install.sh
+    sh install.sh --version 0.1.0-rc.3 [--root <root>] [--no-claude]
 
 - The binary goes into `%LOCALAPPDATA%\Programs\ordo\bin` or `~/.local/bin`, or into `<root>/bin` (D175). The script checks
   the download first. When something is wrong it says so, exits 1, and an ordo that was there stays as it was.
@@ -25,18 +25,18 @@ version; nothing installs "the newest". `0.1.0-rc.2` below is an example.
   not change PATH itself. An open terminal keeps the PATH that it had, and so does VS Code until it is restarted.
 - Then the plugin for Claude Code, when `claude` is on PATH; see "Claude Code" below.
 
-A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.2`.
+A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.3`.
 
 **With mise** (tried with `0.1.0-rc.1` on Linux, with mise 2026.9.16; not tried on Windows):
 
     [tools]
-    "github:Renseck/ordo" = "0.1.0-rc.2"
+    "github:Renseck/ordo" = "0.1.0-rc.3"
 
 An exact version works for a pre-release too. `mise ls-remote` does not show it, and `latest` does not find it, unless the
 option `prerelease` is on. mise installs the binary only; the plugin is then three commands:
 
     claude plugin marketplace remove ordo
-    claude plugin marketplace add 'Renseck/ordo#v0.1.0-rc.2'
+    claude plugin marketplace add 'Renseck/ordo#v0.1.0-rc.3'
     claude plugin install ordo@ordo
 
 **From a clone**, with git and Rust:
@@ -53,7 +53,7 @@ shows that `ordo` comes from `Renseck/ordo`.
 
 **What the checksum does not prove.** The scripts compare the archive with `SHA256SUMS`. That shows that the download is
 whole. It does not show who made it: both files come from the same release, so whoever could replace one could replace the
-other. `gh release verify-asset v0.1.0-rc.2 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
+other. `gh release verify-asset v0.1.0-rc.3 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
 published in that release. It needs a newer gh than 2.78.0: that one looks for an older form of GitHub's statement and says
 `no attestations found`, although there is one. Which version is new enough has not been tried (I) (V53). Neither shows from
 which source it was built.
@@ -233,7 +233,14 @@ Run reasons added in P1b: `policy-executor-check`, `policy-definitions` (exit 11
 `artifact-dir-failed` (the run's artifact directory, D84; exit 1, no step runs); `finally-cancelled` (exit 3). Step
 reasons: `artifact-missing` (D42, D86), `parser-error`, `parser-not-run` (D45). Warning codes on a
 step: `artifact-not-deleted`, `obligation-reopened`, `obligation-not-open`, `obligation-failed` (the obligation file
-could not be written; the step still passes), `journal-failed` (D91), `stream-left-open` (D147).
+could not be written; the step still passes), `journal-failed` (D91), `stream-left-open` (D147), `cursor-unresolved`
+(D193).
+
+`cursor-unresolved`: ordo reads the output of a tty step as the rows of a terminal. When the program did something that ordo
+does not follow, such as the alternate screen of an editor, or drew over a line that has text below it, the lines may differ
+from what the terminal showed. The warning says in which line and what. Every gate that reads this output then fails with that
+reason and cannot be waived, and so does a pipeline step with `sets`. The rc counts as always. Leave out `tty` when the step
+needs no terminal, or put the check in a step after it.
 
 `stream-left-open`: when a step's process has ended, ordo reads its output for 5 seconds at most. A process that the
 step left behind outside its tree (on Linux with `setsid`) can hold the output longer: what it writes later is not in

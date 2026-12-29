@@ -225,6 +225,10 @@ fn run(
 }
 
 fn spawn(spec: &StepSpec, script: &str) -> Result<(Live, Queue), String> {
+    // Before portable-pty looks for a `conpty.dll` by its name (D190).
+    #[cfg(windows)]
+    crate::libraries::system_only()
+        .map_err(|e| format!("pty: libraries cannot be limited to the system folder: {e}"))?;
     let size = PtySize {
         rows: ROWS,
         cols: COLUMNS,
@@ -371,7 +375,7 @@ mod tests {
 
     use super::{DSR, Queries, Screen, run_pty_step};
     use crate::env::child_env;
-    use crate::normalise::normalise;
+    use crate::normalise::{Reading, read};
     #[cfg(target_os = "linux")]
     use crate::process::StepRun;
     use crate::process::{Control, End, StepSpec};
@@ -438,7 +442,7 @@ mod tests {
 
     fn lines(dir: &Path) -> Vec<String> {
         let raw = std::fs::read(dir.join("step").join("out.raw")).unwrap_or_default();
-        normalise(&raw).lines
+        read(&raw, Reading::Terminal).lines
     }
 
     #[test]

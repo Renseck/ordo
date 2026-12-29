@@ -11,8 +11,10 @@ use std::time::{Duration, Instant, SystemTime};
 use ordo_config::check::{BlockError, check_block, lints};
 use ordo_config::inputs::{check_given, discover};
 use ordo_exec::env::resolve_program;
+use ordo_exec::normalise::{self, Reading};
 use ordo_exec::shells::{self, Shell};
 use ordo_exec::visible;
+use ordo_gate::compare::CURSOR_UNRESOLVED;
 use ordo_model::ProjectConfig;
 use ordo_model::Submission;
 use ordo_model::claude::Commands;
@@ -23,7 +25,7 @@ use ordo_model::facts::{
 };
 use ordo_model::pipeline::{InputValue, Pipeline, PipelineKind, StartRequest};
 use ordo_model::project::{Blackout, Executor, Handoff};
-use ordo_model::record::{ApprovalLint, RunKind, RunState, Warning};
+use ordo_model::record::{ApprovalLint, RunKind, RunRecord, RunState, StepRecord, Warning};
 use ordo_store::locks::console_lock_free;
 use ordo_store::view::{Seen, exit_for, seen, state_name};
 use ordo_store::{ProjectStore, QueueState};
@@ -428,6 +430,81 @@ pub fn output(store: &ProjectStore, run: &str, step: u32, stream: Stream) -> Out
         }
     };
     Output { bytes, errors }
+}
+
+/// The lines of a step's stored output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Text {
+    /// The lines.
+    pub lines: Vec<String>,
+    /// What the reader must know of them, in a line each.
+    pub notes: Vec<String>,
+}
+
+/// The lines of `output`, which is stream `stream` of step `step` of `run`, read as the step's
+/// record says (spec 9.3). Before there is a record the index says whether it was a terminal.
+pub fn text(
+    store: &ProjectStore,
+    run: &str,
+    record: Option<&RunRecord>,
+    step: u32,
+    stream: Stream,
+    output: &Output,
+) -> Text {
+    let steps = record
+        .into_iter()
+        .flat_map(|r| r.steps.iter().chain(&r.finally));
+    let step_record = steps.into_iter().find(|s| s.n == step);
+    let (version, io) = step_record.map_or((None, None), |s| (s.normaliser, s.io));
+    let tagged = version.is_none() && tagged_pty(store, run, step);
+    let reading = match stream {
+        // A terminal has one stream; its err.raw is empty.
+        Stream::Err => Reading::Text,
+        Stream::Out | Stream::Merged => Reading::stored(version, io, tagged),
+    };
+    let read = normalise::read(&output.bytes, reading);
+    let unknown = version.filter(|v| *v > normalise::VERSION).map(|v| {
+        format!(
+            "step {step} was read with version {v} of the normaliser, which this ordo does not know; this is version {}",
+            normalise::VERSION
+        )
+    });
+    // The record says it of the bytes that the step wrote. A redacted row is drawn anew, so the
+    // stored bytes decide only when there is no record.
+    let found = match step_record {
+        Some(s) if reading == Reading::Terminal => unresolved(s),
+        Some(_) => None,
+        None => read.unresolved.as_ref().map(ToString::to_string),
+    };
+    let unresolved = found.map(|what| format!("step {step}: {}", unresolved_note(&what)));
+    Text {
+        lines: read.lines,
+        notes: unknown.into_iter().chain(unresolved).collect(),
+    }
+}
+
+/// What the terminal of `step` did that the reader does not follow, as its record has it (D193).
+pub(crate) fn unresolved(step: &StepRecord) -> Option<String> {
+    let mut warnings = step.warnings.iter();
+    let found = warnings.find(|w| w.code == CURSOR_UNRESOLVED)?;
+    Some(found.detail.clone())
+}
+
+/// What a reader of such an output is told.
+pub(crate) fn unresolved_note(what: &str) -> String {
+    format!("{CURSOR_UNRESOLVED}: {what}; the lines may differ from what the terminal showed")
+}
+
+/// Whether the step's index has the tag of a pseudo-terminal.
+fn tagged_pty(store: &ProjectStore, run: &str, step: u32) -> bool {
+    use std::io::BufRead;
+    let dir = store.run_dir(run).join("steps").join(step.to_string());
+    let Ok(index) = std::fs::File::open(dir.join("index.jsonl")) else {
+        return false;
+    };
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(index).read_line(&mut line);
+    serde_json::from_str::<Value>(&line).is_ok_and(|e| e["stream"] == "pty")
 }
 
 /// The two streams interleaved by the index.

@@ -18,6 +18,10 @@ pub trait Resolve {
     }
 }
 
+/// The code of a stream that was not followed: the reason of its gates, of a step that declares
+/// `sets`, and the warning's code (D193).
+pub const CURSOR_UNRESOLVED: &str = "cursor-unresolved";
+
 /// Why a gate failed, as a stable code (record `reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -39,6 +43,8 @@ pub enum Reason {
     ParserError,
     /// The gate's parser did not run (D42); not waivable.
     ParserNotRun,
+    /// The step's terminal did what the reader does not follow (D193); not waivable.
+    CursorUnresolved,
 }
 
 impl Reason {
@@ -54,6 +60,7 @@ impl Reason {
             Reason::Mismatch => "mismatch",
             Reason::ParserError => "parser-error",
             Reason::ParserNotRun => "parser-not-run",
+            Reason::CursorUnresolved => CURSOR_UNRESOLVED,
         }
     }
 }

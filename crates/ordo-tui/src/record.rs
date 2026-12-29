@@ -467,6 +467,9 @@ impl RecordView {
         for e in &w.errors {
             out.push_str(&format!("CANNOT BE READ: {}\n", field(e)));
         }
+        for n in &w.notes {
+            out.push_str(&format!("-- {} --\n", field(n)));
+        }
         out.push_str(&w.output);
     }
 }

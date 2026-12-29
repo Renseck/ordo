@@ -315,7 +315,7 @@ Rejected:
 
 - Deriving them at render time: the project config may have changed since the run.
 
-## D20 Modules with unsafe code (hard rule 11) (amended by D131)
+## D20 Modules with unsafe code (hard rule 11) (amended by D131, D190)
 
 Decision: `unsafe` is allowed only in these modules, each with its reason:
 
@@ -3203,3 +3203,101 @@ Rationale: 46 rules that need nothing stood between the human and the lines that
 Rejected:
 
 - An option for the full list: `--json` has it.
+
+## D190 Libraries by name come from the system folder only (amends D20)
+
+Decision (Rens): before the first pseudo-terminal the operator client calls
+`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The call is in `ordo-exec::libraries`, the third module that may use
+`unsafe`, on Windows only. When it fails, tty steps are refused with a message of their own. (S9.2)
+
+Rationale: portable-pty 0.9.0 loads `conpty.dll` by its bare name before it uses the one of Windows (`src/win/psuedocon.rs`,
+`load_conpty`). So a file of that name in the current folder, which is often the consuming repository, or in a folder of PATH
+ran inside the operator client. Programs that ordo starts are not touched: the setting is of the process and is not
+inherited.
+
+Rejected:
+
+- A fork of portable-pty without that line: a copy to maintain for one call.
+- `SetDllDirectoryW("")`: it takes only the current folder out of the search, not PATH.
+- In `kill.rs`: the copy would drift from planrun's.
+
+## D191 A pseudo-terminal's stream is read as a terminal (normaliser version 2)
+
+Decision: the stream of a tty step is read as the rows of a terminal of 32767 x 50, with the rules of S9.3. What the reader
+does not follow is unresolved, never guessed. A pipe is read as in version 1. An old record is read with the code of
+version 1, which stays as it is. (S9.2, S9.3, S10.1, S12.3, S12.4)
+
+Rationale: ConPTY can draw an empty line as an absolute cursor position (`ESC[3;1H`) and a run of spaces as a movement
+(`ESC[20C`). Version 1 dropped every movement, so the next line was glued to the one before: a gate's value had the next line
+in it, a second contract line was not seen, so a `ne` gate passed where it had to fail as a duplicate, and a TASK header was
+missed beside an intact recap. The captures (V54, 34 cases, native and through WSL) all fit the model.
+
+- A row above other text may not change: gates read lines in order, and a line that changes after a later one was written has
+  no one meaning.
+- Without a table of widths a column in a row with other than ASCII is not known, and a wrong guess would put text in the wrong
+  place without a sign. So it is unresolved, except where no column is needed. Four cases are stricter than the brief of P7:
+  relative movements across such a character; a line feed that keeps the column behind one; a tab, which counts as eight
+  columns; and the characters that count as two before the last column is reached.
+
+Rejected:
+
+- A rule for the one form `ESC[<row>;1H`: after a scroll the same empty line is a bare line feed, and spaces are a movement in
+  the row.
+- Flags of `CreatePseudoConsole` that pass the child's bytes through: portable-pty fixes the flags.
+- A newer `conpty.dll` with its `OpenConsole.exe`: two binaries more in a release, to keep up to date and to trust.
+- More rows, so that nothing scrolls: it only delays the scroll, and it does not touch the empty lines.
+- A ConPTY of our own instead of portable-pty: rejected in D17, more `unsafe` for no gain.
+- A crate that emulates a terminal: a dependency that guesses where this reader has to say that it does not know.
+- Reading old records with version 2: their gates and line numbers would no longer agree with their text.
+
+## D192 A terminal's rows are redacted and stored when they cannot change any more
+
+Decision (Rens): the bytes of a tty step reach disk only when no row that they touch can change any more: it left the window of
+50 rows, or the step ended. The rules look at the raw lines as on a pipe, and at the rows as the normaliser reads them. A row
+with a match is written anew, and the movements that place rows stay. At most 50 x 64 KiB are held. (S9.4, S11.6, S12.2)
+
+Rationale: redaction looked at the bytes up to a line feed. ConPTY draws an empty line as a cursor position, so a rule with `^`
+did not match a secret at the start of a row, nor one with `$` or `\b` between two rows, nor one with spaces that were drawn as
+a movement: the secret reached the disk (hard rule 8).
+
+- The price: when ordo crashes, the last 50 rows at most of a running tty step are missing from the record. The output on disk
+  can be that far behind; the terminal itself shows everything at once.
+- When a whole line was replaced, the movements in it went too, and every row after it had another number in `show` and `log`
+  than in the gates. Now they stay. A property test compares the lines of what is stored with the redacted lines in memory.
+- A frame of ConPTY can end inside a secret. The raw line then has a match on the first piece, and its marker hid the longer
+  match of the row, so the rest was stored. So the rules look at the row without markers too, and what goes is all that either
+  look finds. A pipe had the same with a colour inside a secret, before P7 too: there the whole line goes, as for a match that
+  exists only after normalisation. A seeded simulation of the renderer of Microsoft's v1.21, with its movements upward, checks it.
+- A marker is longer or shorter than its secret, and a later column would point at the wrong place. So the row's text is
+  written at once instead of in pieces.
+
+Rejected:
+
+- Storing first and redacting later: hard rule 8.
+- Only the rows, without the pass over the raw lines: a match in a title or across two rows, which is redacted on a pipe, would
+  stay.
+- Storing the read lines instead of the bytes: colours are lost for every row, and a later version of the reader has nothing to
+  read.
+- No limit: a program can draw one row for hours.
+
+## D193 A terminal that was not followed fails closed (`cursor-unresolved`)
+
+Decision (Rens): when the stream of a tty step has an unresolved movement, every gate that reads the stream fails with the
+reason `cursor-unresolved`, which cannot be waived. No `::set` value is passed on, and a pipeline step that declares `sets`
+fails with the same code. rc is still compared. A step without gates and `sets` gets a warning only. Parser scripts read a
+pipe of their own and are not touched. `show`, `log`, the console and the approve step say it with the output. (S9.3, S10.2,
+S10.6, S10.7, S12.3, S12.4)
+
+Rationale: the lines of such a stream may differ from what the terminal showed, so a value in them proves nothing. A `ne` gate
+could pass on it.
+
+- Not waivable: there is no actual value that the human could judge, as for `missing` (D41).
+- A full-screen program in a tty step, such as an editor, is not followed. With gates its step fails now. Such a step gets a
+  reason for no gates, and the check goes into a step after it.
+- The schemas stay as they are: a parser that does not run is `parser-not-run` with the code as its error.
+
+Rejected:
+
+- Only the gates whose lines are near the movement: which lines are touched is what is not known.
+- A warning only: a gate would pass or fail on text that nobody saw.
+- Failing every step with such a movement: an interactive step without gates claims nothing.
