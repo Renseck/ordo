@@ -429,7 +429,8 @@ fn run_in(
         (run_step(&spec, &mut streams, &mut control), Io::Pipe)
     };
     let ended = now();
-    let normalised = ordo_exec::normalise::normalise(streams.stdout());
+    let reading = ordo_exec::normalise::Reading::of(io);
+    let normalised = ordo_exec::normalise::read(streams.stdout(), reading);
     let parsed = ordo_gate::contract::parse(&normalised.lines, &job.nonce);
     // D42: produced artifacts are hashed only when the process exited with the expected rc,
     // before the parsers.

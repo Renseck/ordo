@@ -3220,3 +3220,32 @@ Rejected:
 - A fork of portable-pty without that line: a copy to maintain for one call.
 - `SetDllDirectoryW("")`: it takes only the current folder out of the search, not PATH.
 - In `kill.rs`: the copy would drift from planrun's.
+
+## D191 A pseudo-terminal's stream is read as a terminal (normaliser version 2)
+
+Decision: the stream of a tty step is read as the rows of a terminal of 32767 x 50, with the rules of S9.3. What the reader
+does not follow is unresolved, never guessed. A pipe is read as in version 1. An old record is read with the code of
+version 1, which stays as it is. (S9.2, S9.3, S10.1, S12.3, S12.4)
+
+Rationale: ConPTY can draw an empty line as an absolute cursor position (`ESC[3;1H`) and a run of spaces as a movement
+(`ESC[20C`). Version 1 dropped every movement, so the next line was glued to the one before: a gate's value had the next line
+in it, a second contract line was not seen, so a `ne` gate passed where it had to fail as a duplicate, and a TASK header was
+missed beside an intact recap. The captures (V54, 34 cases, native and through WSL) all fit the model.
+
+- A row above other text may not change: gates read lines in order, and a line that changes after a later one was written has
+  no one meaning.
+- Without a table of widths a column in a row with other than ASCII is not known, and a wrong guess would put text in the wrong
+  place without a sign. So it is unresolved, except where no column is needed. Four cases are stricter than the brief of P7:
+  relative movements across such a character; a line feed that keeps the column behind one; a tab, which counts as eight
+  columns; and the characters that count as two before the last column is reached.
+
+Rejected:
+
+- A rule for the one form `ESC[<row>;1H`: after a scroll the same empty line is a bare line feed, and spaces are a movement in
+  the row.
+- Flags of `CreatePseudoConsole` that pass the child's bytes through: portable-pty fixes the flags.
+- A newer `conpty.dll` with its `OpenConsole.exe`: two binaries more in a release, to keep up to date and to trust.
+- More rows, so that nothing scrolls: it only delays the scroll, and it does not touch the empty lines.
+- A ConPTY of our own instead of portable-pty: rejected in D17, more `unsafe` for no gain.
+- A crate that emulates a terminal: a dependency that guesses where this reader has to say that it does not know.
+- Reading old records with version 2: their gates and line numbers would no longer agree with their text.

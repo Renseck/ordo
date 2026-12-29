@@ -14,6 +14,7 @@ use ordo_config::defs::{Loaded, script_files};
 use ordo_config::display::{lock_names, obligation_name, render};
 use ordo_config::pipeline::script_text;
 use ordo_exec::env::resolve_program;
+use ordo_exec::normalise::Reading;
 use ordo_exec::process::sha256_hex;
 use ordo_exec::template::Template;
 use ordo_model::pipeline::{ApproveStep, FinallyWhen, Pipeline, PipelineKind, RunStep, Step};
@@ -1086,7 +1087,8 @@ pub fn step_document(
                     items.push(json!({ "item": item, "changed": OUTPUT_CHANGED }));
                     continue;
                 };
-                let normalised = ordo_exec::normalise::normalise(&bytes);
+                let reading = Reading::stored(r.normaliser, r.io, false);
+                let normalised = ordo_exec::normalise::read(&bytes, reading);
                 json!({ "text": normalised.lines.join("\n"), "sha256": sha256 })
             }
             _ => Value::Null,

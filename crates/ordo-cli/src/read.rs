@@ -193,7 +193,11 @@ pub fn show(flag: Option<&Path>, id: &str, as_json: bool, output: bool) -> CmdRe
             let read = facts::output(store, &run, s.n, Stream::Out);
             unread(&format!("the output of step {}", s.n), &read.errors);
             say!("--- step {} output ---", s.n);
-            for line in ordo_exec::normalise::normalise(&read.bytes).lines {
+            let text = facts::text(store, &run, Some(record), s.n, Stream::Out, &read);
+            for note in &text.notes {
+                say!("-- {note} --");
+            }
+            for line in text.lines {
                 say!("{line}");
             }
         }
@@ -251,7 +255,11 @@ pub fn log(
         let _ = std::io::stdout().write_all(bytes);
         return Ok(Exit::Ok);
     }
-    let lines = ordo_exec::normalise::normalise(&read.bytes).lines;
+    let text = facts::text(store, &run, seen.record.as_ref(), step, stream, &read);
+    for note in &text.notes {
+        say!("-- {note} --");
+    }
+    let lines = text.lines;
     let skip = tail.map_or(0, |n| lines.len().saturating_sub(n));
     if skip > 0 {
         say!("-- {skip} earlier lines omitted --");

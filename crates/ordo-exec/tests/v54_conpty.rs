@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use ordo_exec::env::{child_env, resolve_program};
+use ordo_exec::normalise::{Reading, read};
 use ordo_exec::process::{Control, End, StepSpec, run_step};
 use ordo_exec::pty::{COLUMNS, Screen, run_pty_step};
 use ordo_exec::redact::Rules;
@@ -377,12 +378,43 @@ fn capture(runner: &Runner, dir: &Path, to: &Path, times: u32) {
             let name = format!("{}.{}.{kind}", case.name, runner.name);
             std::fs::write(to.join(name), bytes).unwrap_or_else(|e| panic!("{e}"));
         };
-        save(&stream(runner, &case, dir, false), "pipe");
+        let pipe = stream(runner, &case, dir, false);
+        save(&pipe, "pipe");
         for k in 1..=times {
-            save(&stream(runner, &case, dir, true), &format!("{k}.pty"));
+            let pty = stream(runner, &case, dir, true);
+            save(&pty, &format!("{k}.pty"));
+            same(&case, &pty, &pipe);
         }
         println!("{} {}: {times} times", runner.name, case.name);
     }
+}
+
+/// The terminal's stream gives the lines of the pipe, but for spaces at their end. The console turns
+/// tabs into cells and drops control characters, so those two cases have no pipe to agree with.
+fn same(case: &Case, pty: &[u8], pipe: &[u8]) {
+    let read = read(pty, Reading::Terminal);
+    let name = case.name;
+    assert_eq!(
+        read.unresolved,
+        None,
+        "{name}: {:?}",
+        String::from_utf8_lossy(pty)
+    );
+    if matches!(name, "tabs" | "control") {
+        return;
+    }
+    let trimmed = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.trim_end_matches(' ').to_owned())
+            .collect()
+    };
+    let pipe = self::read(pipe, Reading::Text);
+    assert!(
+        trimmed(&read.lines) == trimmed(&pipe.lines),
+        "{name}: {:?}",
+        String::from_utf8_lossy(pty)
+    );
 }
 
 fn captures(test: &str) -> Option<(PathBuf, PathBuf, u32)> {

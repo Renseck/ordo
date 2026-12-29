@@ -21,6 +21,8 @@ pub mod shells;
 pub mod stream;
 mod tail;
 pub mod template;
+mod terminal;
+mod tokens;
 pub mod visible;
 
 /// Installs the interrupt handling of the operator client: call once, from the main thread.

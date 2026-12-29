@@ -1,4 +1,6 @@
-//! The normaliser, version 1 (spec section 9.3): stored bytes in, lines of text out.
+//! The normaliser (spec section 9.3): stored bytes in, lines of text out. Version 2 reads the stream
+//! of a pseudo-terminal as the rows of a terminal ([`crate::terminal`]) and a pipe as version 1 did.
+//! Version 1, which stays for the records that have it, read both like this:
 //!
 //! 1. UTF-8, lossy; replacement characters counted.
 //! 2. ECMA-48 sequences stripped: CSI, OSC, other two-byte `ESC x`, and C1 equivalents.
@@ -6,10 +8,63 @@
 //! 4. Within a line, bare CR returns to column 0 and later characters overwrite; BS moves one
 //!    column left.
 //!
-//! Cursor addressing across lines is not resolved.
+//! There cursor addressing across lines is not resolved.
+
+use ordo_model::record::Io;
+
+use crate::terminal;
+pub use crate::terminal::Unresolved;
 
 /// The normaliser version recorded with every gate evaluation.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+/// The warning, and the reason of a gate, that a terminal's stream did what the reader does not
+/// follow (D191).
+pub const CURSOR_UNRESOLVED: &str = "cursor-unresolved";
+
+/// How a stream becomes lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// Line by line, without the escape sequences: a pipe, and everything in version 1.
+    Text,
+    /// As the rows of a terminal: a pseudo-terminal since version 2.
+    Terminal,
+}
+
+impl Reading {
+    /// The reading of a step that runs now.
+    pub fn of(io: Io) -> Reading {
+        match io {
+            Io::Pipe => Reading::Text,
+            Io::Conpty | Io::UnixPty => Reading::Terminal,
+        }
+    }
+
+    /// The reading of a stored stream: what its record says, and for one without a record whether
+    /// its index has the tag of a pseudo-terminal. A version that this ordo does not know is read
+    /// with the newest one.
+    pub fn stored(version: Option<u32>, io: Option<Io>, tagged_pty: bool) -> Reading {
+        match (version, io) {
+            (Some(1), _) => Reading::Text,
+            (Some(_), Some(io)) => Reading::of(io),
+            _ if tagged_pty => Reading::Terminal,
+            _ => Reading::Text,
+        }
+    }
+}
+
+/// Reads `bytes` as `reading` says.
+pub fn read(bytes: &[u8], reading: Reading) -> Normalised {
+    if reading == Reading::Text {
+        return normalise(bytes);
+    }
+    let read = terminal::read(bytes, terminal::SIZE);
+    Normalised {
+        lines: read.lines,
+        lossy: read.lossy,
+        unresolved: read.unresolved,
+    }
+}
 
 /// Normalised text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -18,9 +73,12 @@ pub struct Normalised {
     pub lines: Vec<String>,
     /// Replacement characters inserted by lossy decoding.
     pub lossy: u64,
+    /// What a pseudo-terminal's stream did that is not followed: the lines may differ from what it
+    /// showed.
+    pub unresolved: Option<Unresolved>,
 }
 
-/// Normalises `bytes`.
+/// Normalises `bytes` line by line, as version 1 did for every stream and as a pipe is still read.
 pub fn normalise(bytes: &[u8]) -> Normalised {
     let (text, lossy) = decode(bytes);
     let stripped = strip_escapes(&text);
@@ -29,7 +87,11 @@ pub fn normalise(bytes: &[u8]) -> Normalised {
     if unified.ends_with('\n') || unified.is_empty() {
         lines.pop();
     }
-    Normalised { lines, lossy }
+    Normalised {
+        lines,
+        lossy,
+        unresolved: None,
+    }
 }
 
 /// One line normalised the same way (used by redaction on a raw line).
@@ -173,7 +235,31 @@ mod tests {
     }
 
     #[test]
-    fn cursor_movement_across_lines_is_not_resolved() {
+    fn a_stored_stream_is_read_as_its_record_says() {
+        use Reading::{Terminal, Text};
+        for (version, io, tagged, want) in [
+            (Some(1), Some(Io::Conpty), true, Text),
+            (Some(1), Some(Io::Pipe), false, Text),
+            (Some(2), Some(Io::Conpty), true, Terminal),
+            (Some(2), Some(Io::UnixPty), true, Terminal),
+            (Some(2), Some(Io::Pipe), false, Text),
+            (Some(3), Some(Io::Conpty), true, Terminal),
+            (None, None, true, Terminal),
+            (None, None, false, Text),
+        ] {
+            assert_eq!(
+                Reading::stored(version, io, tagged),
+                want,
+                "{version:?} {io:?}"
+            );
+        }
+        let raw = b"a\x1b[3;1Hb\r\n";
+        assert_eq!(read(raw, Text).lines, ["ab"]);
+        assert_eq!(read(raw, Terminal).lines, ["a", "", "b"]);
+    }
+
+    #[test]
+    fn version_1_does_not_resolve_cursor_movement_across_lines() {
         let raw = b"::gate n x=1\n\x1b[1A::gate n x=2\n";
         assert_eq!(lines(raw), ["::gate n x=1", "::gate n x=2"]);
     }

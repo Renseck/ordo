@@ -13,7 +13,7 @@ use serde_json::Value;
 pub use ordo_store::view::visible as visible_record;
 
 use crate::exit::Exit;
-use crate::facts::{Stream, output};
+use crate::facts::{Stream, output, text};
 
 /// What to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub struct Watched {
     pub omitted: usize,
     /// What could not be read of it.
     pub errors: Vec<String>,
+    /// What the reader must know of the output, in a line each.
+    pub notes: Vec<String>,
     /// The mismatch warnings that `show` and `log` print.
     pub warnings: Vec<String>,
     /// The lengths of the stored files when the output was read.
@@ -96,6 +98,7 @@ pub fn watched(store: &ProjectStore, watch: &Watch, before: Option<&Arc<Watched>
         output: Arc::default(),
         omitted: 0,
         errors: Vec::new(),
+        notes: Vec::new(),
         warnings: Vec::new(),
         files: [None; 3],
         ended: None,
@@ -103,8 +106,9 @@ pub fn watched(store: &ProjectStore, watch: &Watch, before: Option<&Arc<Watched>
     let Some(run) = run else {
         return Arc::new(out);
     };
+    let record = store.read_record(&run).ok().flatten();
     match store.events(&run) {
-        Ok(events) => out.steps = steps(store.read_record(&run).ok().flatten().as_ref(), &events),
+        Ok(events) => out.steps = steps(record.as_ref(), &events),
         Err(e) => out.errors.push(format!("events.jsonl: {e}")),
     }
     out.step = watch.step.or(out.steps.last().map(|s| s.n));
@@ -122,17 +126,20 @@ pub fn watched(store: &ProjectStore, watch: &Watch, before: Option<&Arc<Watched>
     if let Some(b) = before.filter(|b| b.step == out.step && b.files == out.files) {
         out.output = Arc::clone(&b.output);
         out.omitted = b.omitted;
+        out.notes = b.notes.clone();
         out.errors.extend(b.errors.iter().cloned());
         return Arc::new(out);
     }
     let read = output(store, &run, step, watch.stream);
-    out.errors.extend(read.errors);
     let text = match watch.raw {
         true => visible::bytes(&read.bytes),
-        false => ordo_exec::normalise::normalise(&read.bytes)
-            .lines
-            .join("\n"),
+        false => {
+            let text = text(store, &run, record.as_ref(), step, watch.stream, &read);
+            out.notes = text.notes;
+            text.lines.join("\n")
+        }
     };
+    out.errors.extend(read.errors);
     let lines = text.lines().count();
     out.omitted = watch.tail.map_or(0, |n| lines.saturating_sub(n));
     let kept: Vec<&str> = text.lines().skip(out.omitted).collect();

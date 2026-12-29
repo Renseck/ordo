@@ -294,6 +294,9 @@ impl RunsTab {
         for e in &w.errors {
             text.push_str(&format!("CANNOT BE READ: {}\n", field(e)));
         }
+        for n in &w.notes {
+            text.push_str(&format!("-- {} --\n", field(n)));
+        }
         if w.omitted > 0 {
             text.push_str(&format!("-- {} earlier lines omitted --\n", w.omitted));
         }

@@ -21,7 +21,7 @@ Amended for P5 (2026-12-28): D172-D181, in sections 15.6, 15.7, 18, 19 and 22; D
 
 Amended for P6 (2026-12-29): D186-D189, in sections 13.1, 13.5, 13.6 (new), 14.4, 15.3, 15.4, 15.7, 17.3, 17.4, 19 and 21.
 
-Amended for P7 (2026-12-29): D190 in section 9.2.
+Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.1, 12.3, 12.4 and 18.
 
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
@@ -801,8 +801,8 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
   is open the PTY's output goes to the record as it comes and to the screen after the answer.
 - Cursor position queries (D22): ordo answers every `ESC[6n` in the PTY output itself with `ESC[1;1R` and never
   forwards one to the operator's terminal, which would type a second answer into the PTY. ConPTY sends one at start-up
-  and does not start the child until it is answered (V28). The raw record keeps the queries; the normaliser strips
-  them.
+  and does not start the child until it is answered (V28). The raw record keeps the queries; the normaliser gives them no
+  text.
 - Terminal input (V31): on Windows the operator client keeps the console's input in raw mode for its whole session and
   edits prompt lines itself (echo, backspace, Enter; Ctrl-C arrives as a byte and interrupts), because a cooked
   console read already waiting when passthrough starts keeps waiting for Enter. On Linux prompts stay cooked and
@@ -844,18 +844,52 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
   - Passthrough is the only exception: the step's program owns the terminal. Every hash is computed over the in-memory
     document, never over the escaped text.
 
-### 9.3 Normaliser (version 1)
+### 9.3 Normaliser (version 2)
 
-Input: the stored bytes of one stream (pipes: stdout; tty: the merged stream). Output: lines of text.
+Input: the stored bytes of one stream (pipes: stdout; tty: the merged stream). Output: lines of text. A pipe is read line by
+line, as in version 1. The stream of a pseudo-terminal, of ConPTY and of Unix alike, is read as a terminal (D191).
 
-1. Decode UTF-8, lossy; count replacement characters (recorded).
-2. Strip ECMA-48 sequences: CSI (`ESC [` ... final byte 0x40-0x7E), OSC (`ESC ]` ... BEL or `ESC \`), other two-byte
+Decoding is the same for both: UTF-8, lossy; the replacement characters are counted (recorded).
+
+A pipe, and everything in version 1:
+
+1. Strip ECMA-48 sequences: CSI (`ESC [` ... final byte 0x40-0x7E), OSC (`ESC ]` ... BEL or `ESC \`), other two-byte
    `ESC x` sequences, and C1 equivalents.
-3. CRLF becomes LF.
-4. Within a line, apply terminal overwrite semantics to the remaining bare CRs and BS: CR moves to column 0 and later
+2. CRLF becomes LF.
+3. Within a line, apply terminal overwrite semantics to the remaining bare CRs and BS: CR moves to column 0 and later
    characters overwrite; BS moves one column left.
 
-Cursor addressing across lines is not resolved. The normaliser version is recorded with every gate evaluation.
+A pseudo-terminal, since version 2: a window of 32767 columns and 50 rows that starts empty, with the cursor at 1;1.
+
+- LF goes one row down and keeps the column; at the bottom row the window scrolls. VT and FF do the same. CR, BS and the
+  absolute and relative cursor movements are applied, clamped to the window. A row that runs over the last column goes on in
+  the next row as the same line.
+- Cells that were jumped over are spaces. ECH, EL and ED clear cells.
+- The lines are the rows from first to last, up to the last one with cells or the cursor's, whichever is lower. The cursor's
+  own row counts only when the cursor is not in column 1.
+- Rows are written from top to bottom. While no lower row has text, a row may be drawn again, as a progress line is. Once a
+  lower row has text, a change of what a row shows is unresolved. Drawing the same characters again, or spaces over empty
+  cells, is no change.
+- Unresolved as well: clearing cells that have text above other text; insert and delete of lines or characters; scroll
+  regions, scroll up and down, reverse line feed; saving and restoring the cursor; the alternate screen; a full reset;
+  clearing the scrolled-out rows when there are any; a control string without its end; and every sequence that is not on the
+  list of those known to move and change nothing (colour, modes such as `?25`, `?1004`, `?2004` and `?9001`, queries, OSC,
+  the charset selections).
+- There is no table of character widths. A tab and other control characters stay in the text, as on a pipe. In a row with a
+  character that is not printable ASCII these are unresolved: an absolute column other than 1; a relative movement across
+  such a character; a movement to another row that keeps the column, with such a character left of the cursor; and a row that
+  may reach the last column, where such a character counts as two columns and a tab as eight.
+
+An unresolved movement gives lines all the same, as good as they can be; that they may differ from what the terminal showed
+is told with them.
+
+Which reading applies comes from the step's record: `normaliser` 1 is read as version 1, with its code, so that the text, the
+line numbers and the gates of an old record keep agreeing; 2 is read by the step's `io`. A run without a record yet, running
+or crashed, is read as a terminal when its index has the tag `pty`. A version that this ordo does not know is read with the
+newest one, and `show` and `log` say so in a line of their own.
+
+ConPTY draws a screen again from its cells, so three things of the child's output cannot come back: spaces at the end of a
+line may be missing, a tab is drawn as spaces, and control characters are gone (V54).
 
 ### 9.4 Redaction
 
@@ -1003,7 +1037,7 @@ git 2.52.0.windows.1 and git 2.43.0, also with `GIT_OPTIONAL_LOCKS=0`). The trac
 ::set  <nonce> <name>=<value>
 ```
 
-- At column 0 of a normalised line; `<nonce>` is the step's 32-hex-digit nonce from the OS RNG; `<name>` matches
+- At column 0 of a normalised line (section 9.3; of a tty step that is a row of the terminal); `<nonce>` is the step's 32-hex-digit nonce from the OS RNG; `<name>` matches
   `[a-z][a-z0-9_.]*`; `<value>` is the rest of the line (trailing CR already removed by normalisation).
 - Lines are read from the normalised stdout (pipes) or normalised merged stream (tty). stderr is never parsed.
 - A line with the right shape and a different nonce is a warning (`foreign-nonce`), shown and recorded.
@@ -1702,7 +1736,7 @@ main phase ended), written when the run arrives at a finally step, before that s
     "text": "<preamble + script, redacted>",
     "started": "...", "ended": "...", "rc_expected": 0, "rc": 0, "killed": false, "outcome": "passed",
     "reason": null,
-    "locks": [], "normaliser": 1,
+    "locks": [], "normaliser": 2,
     "gates": [ { "name": "tf.destroy", "source": "parser:terraform-plan", "declared": { "int": { "eq": 0 } },
                  "resolved": { "int": { "eq": 0 } }, "actual": "0", "result": "pass|fail|waived", "reason": null,
                  "line": null, "input_waived": false, "waiver": null } ],
@@ -1761,7 +1795,7 @@ main phase ended), written when the run arrives at a finally step, before that s
 
 - `ordo show <run>`: header (title, state, reason, commit, trees, approvals), per-step status lines, then per step a
   complete gate table (`name | expected | actual | result`), infos, warnings, waivers. `--output` appends the
-  normalised output. `--json` prints `record.json` (while running: a record built from the journal).
+  normalised output, read with the version in the record (section 9.3). `--json` prints `record.json` (while running: a record built from the journal).
 - Before release (when release is required): state, rc and gate pass/fail only; no output, actual values, parsed
   values, vars or infos (main and finally steps). For runs of pipelines and probes each step's `text` and each gate's
   `resolved` operand are withheld as well (D71): a text carries earlier steps' `::set` values (D28) and a resolved
@@ -2744,7 +2778,8 @@ No task relies on one of them before it is settled.
 
 - Engine: unit tests with fake clock, fake process and scripted human actions; snapshot tests of state sequences.
 - Quoting: property tests per dialect against real shells (section 8.2).
-- Normaliser and redaction: table tests, including the documented escapes as tests that show the escape.
+- Normaliser and redaction: table tests, including the documented escapes as tests that show the escape. The captures of
+  ConPTY in `tests/fixtures/conpty-26300` give the lines of the same text on a pipe.
 - Gates: comparator tables; rotation; references; waivers.
 - Parsers: sanitised fixtures at pinned versions (V7, V8, V9), one file per form.
 - Exec: real shells (bash, sh, pwsh) where present; `ORDO_REQUIRE_SHELLS=1` turns skips into failures; WSL and
