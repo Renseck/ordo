@@ -27,7 +27,7 @@ version; nothing installs "the newest". `0.1.0-rc.3` below is an example.
 
 A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.3`.
 
-**With mise** (tried with `0.1.0-rc.1` on Linux, with mise 2026.9.16; not tried on Windows):
+**With mise** (tried with `0.1.0-rc.1` and `0.1.0-rc.2` on Linux, with mise 2026.9.16; not tried on Windows):
 
     [tools]
     "github:Renseck/ordo" = "0.1.0-rc.3"
