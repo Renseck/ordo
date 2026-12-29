@@ -9,6 +9,7 @@ use ordo_model::pipeline::{InputValue, StartRequest};
 use ordo_operator::QueueState;
 use ordo_operator::ctx::Project;
 use ordo_operator::facts::{QueueEntry, Submitted, submitted};
+use ordo_operator::queued::unstarted;
 use ordo_operator::supervisor::{FlowKind, FlowView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -29,6 +30,8 @@ pub(crate) struct QueueTab {
     hide_withdrawn: bool,
     /// What the detail was written for.
     of: Option<(String, Mark)>,
+    /// The project of the last facts, for the Agent view.
+    project: Option<Arc<Project>>,
 }
 
 const COLUMNS: [Column; 4] = [
@@ -56,7 +59,7 @@ impl QueueTab {
         entries: &[Arc<QueueEntry>],
         error: Option<&str>,
         flows: &[FlowView],
-        project: &Project,
+        project: &Arc<Project>,
     ) {
         self.entries = entries.to_vec();
         self.error = error.map(field);
@@ -82,6 +85,7 @@ impl QueueTab {
         let rows = rows.collect();
         self.board.list.set(rows);
         self.describe(project);
+        self.project = Some(Arc::clone(project));
     }
 
     fn mark(&self, e: &QueueEntry) -> Mark {
@@ -100,6 +104,16 @@ impl QueueTab {
     fn selected(&self) -> Option<&Arc<QueueEntry>> {
         let id = self.board.list.selected()?;
         self.entries.iter().find(|e| e.id == id)
+    }
+
+    /// The selected entry as the agent sees it, or the Agent view of its run.
+    fn agent_view(&self) -> Option<Act> {
+        let e = self.selected()?;
+        if let Ok(Some(run)) = &e.run {
+            return Some(Act::Record(run.clone(), Some(true)));
+        }
+        let text = agent_sees(e, self.project.as_ref()?);
+        Some(Act::Read(format!("{} as the agent sees it", e.id), text))
     }
 
     fn describe(&mut self, project: &Project) {
@@ -137,6 +151,7 @@ impl Tabbed for QueueTab {
                 self.hide_withdrawn = !self.hide_withdrawn;
                 Some(None)
             }
+            'A' => Some(self.agent_view()),
             'J' => Some(self.selected().map(|e| {
                 let (size, text) = match &e.file {
                     Ok(bytes) => (bytes.len(), visible::bytes(bytes)),
@@ -218,6 +233,19 @@ pub(crate) fn heading(e: &QueueEntry) -> (&'static str, String) {
         ("start", text("pipeline"))
     } else {
         ("block", text("title"))
+    }
+}
+
+/// What `ordo show` and `ordo show --json` print of an entry without a run, from the same code (D187).
+fn agent_sees(e: &QueueEntry, project: &Project) -> String {
+    let file = e.file.as_deref().map_err(String::as_str);
+    match unstarted(project, &e.id, e.state, file) {
+        Ok(entry) => {
+            let json = serde_json::to_string_pretty(&entry.json()).unwrap_or_default();
+            let json = visible::json(&json);
+            format!("{}\n-- ordo show --json --\n{json}\n", entry.text())
+        }
+        Err(f) => format!("ordo show exits {}: {}\n", f.exit.code(), field(&f.message)),
     }
 }
 

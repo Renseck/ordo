@@ -200,7 +200,11 @@ pub const ENTRIES: &[Entry] = &[
     entry(
         "show <id>",
         Safe,
-        &[at(Area::Record, "", ""), tab(Runs, "", "Enter")],
+        &[
+            at(Area::Record, "", ""),
+            tab(Runs, "", "Enter"),
+            tab(Queue, "", "A"),
+        ],
     ),
     entry("show --json", Safe, &[at(Area::Record, "JSON", "J")]),
     entry("show --output", Safe, &[at(Area::Record, "Output", "")]),
