@@ -146,6 +146,31 @@ fn a_rule_for_the_start_of_a_line_sees_the_start_of_a_row() {
     );
 }
 
+/// The program pauses inside the secret. ConPTY then ends a frame there, with the sequences that the
+/// script itself writes for Linux. The script's text, which is redacted and counted as well, does not
+/// have the secret.
+#[test]
+fn a_secret_that_was_drawn_in_two_frames_is_redacted_whole() {
+    let f = Fixture::new("tty-frames");
+    f.edit_project(
+        "[policy.release]",
+        "[[policy.redact]]\nname = \"key\"\npattern = 'SECRET-[0-9]+'\n[policy.release]",
+    );
+    let script = concat!(
+        "printf 'SECRET-%s\\033[?25h\\033[?25l' 1\n",
+        "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done\n",
+        "printf '23456 x\\r\\nlast\\r\\n'\n",
+    );
+    let r = run(&f, script, json!({ "no_gates": "only its text" }));
+    let id = r["run"].as_str().unwrap_or_default();
+    let step = f.project_state().join("runs").join(id).join("steps/1");
+    let raw = std::fs::read(step.join("out.raw")).unwrap_or_else(|e| panic!("{e}"));
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    assert!(raw.contains("[REDACTED:key]"), "{raw:?}");
+    assert!(!raw.contains("23456"), "{raw:?}");
+    assert_eq!(r["steps"][0]["redactions"], json!({ "key": 1 }));
+}
+
 /// More rows than the window has, empty lines among them, contract lines and a recap.
 #[test]
 fn gates_and_a_recap_after_more_rows_than_the_window_has() {

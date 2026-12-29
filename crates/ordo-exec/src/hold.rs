@@ -412,7 +412,9 @@ impl Line<'_> {
             return Some(seen);
         }
         merge(&mut seen.parts);
-        self.look_at_text(&mut seen, rules);
+        if self.look_at_original(&mut seen, rules) && seen.whole.is_none() {
+            self.look_at_text(&mut seen, rules);
+        }
         // A line that is written anew has only the text that it shows.
         let anew = touched || seen.whole.is_some() || !seen.parts.is_empty();
         (anew || self.look_at_hidden(rules)).then_some(seen)
@@ -447,7 +449,41 @@ impl Line<'_> {
         any.then(|| cells.filter(|_| ink).unwrap_or(0..0))
     }
 
-    /// The rules on the line as a reader sees it. A match whose bytes stand together is replaced; one
+    /// The rules on the line's text without any marker, for a marker can hide the rest of a longer
+    /// match: the raw line ended inside it, or an earlier rule took a piece. Such a match goes with
+    /// all of its cells, and counts only when nothing of it was found before. One that has no piece
+    /// yet and whose bytes do not stand together takes the whole line. False when the text with the
+    /// markers needs no look, for it is the same and no rule matches.
+    fn look_at_original(&self, seen: &mut Seen, rules: &mut Rules) -> bool {
+        let text = self.text(&[]);
+        let mut again = !seen.parts.is_empty();
+        for rule in 0..rules.len() {
+            let mut found = Vec::new();
+            for bytes in rules.places(rule, &text.text) {
+                again = true;
+                let from = &text.from[bytes];
+                // An empty match has no cells.
+                let (Some(Some(first)), Some(Some(last))) = (from.first(), from.last()) else {
+                    continue;
+                };
+                let cells = *first..last + 1;
+                let i = seen.parts.partition_point(|(p, _)| p.end <= cells.start);
+                let known = seen.parts.get(i).is_some_and(|p| p.0.start < cells.end);
+                if !known {
+                    rules.count(rule);
+                }
+                if !known && self.together(from).is_none() {
+                    seen.whole.get_or_insert_with(|| rules.marker(rule));
+                }
+                found.push((cells, rules.marker(rule)));
+            }
+            seen.parts.extend(found);
+            merge(&mut seen.parts);
+        }
+        again
+    }
+
+    /// The rules on the line as a reader sees it, with the markers in it. A match whose bytes stand together is replaced; one
     /// that exists only after reading takes the whole line, as on a pipe.
     fn look_at_text(&self, seen: &mut Seen, rules: &mut Rules) {
         for rule in 0..rules.len() {
@@ -761,6 +797,10 @@ fn merge(parts: &mut Vec<(Range<usize>, String)>) {
 }
 
 #[cfg(test)]
+#[path = "hold_frames.rs"]
+mod frames;
+
+#[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
@@ -779,7 +819,11 @@ mod tests {
     }
 
     /// What is stored of `chunks`, and the redacted lines that it must read back as.
-    fn store(chunks: &[&[u8]], patterns: &[&str], size: Size) -> (Vec<u8>, Vec<String>, u64) {
+    pub(super) fn store(
+        chunks: &[&[u8]],
+        patterns: &[&str],
+        size: Size,
+    ) -> (Vec<u8>, Vec<String>, u64) {
         let mut rules = rules(patterns);
         let mut hold = Hold::new(size);
         let mut out = Vec::new();
@@ -820,6 +864,41 @@ mod tests {
             (want, n),
             (vec!["a [REDACTED:k] b".into(), "next".into()], 1)
         );
+    }
+
+    /// A raw line ends, or is interrupted, inside the secret: the rule matches a short piece there.
+    #[test]
+    fn the_rest_of_a_secret_goes_with_the_piece_that_a_raw_line_has() {
+        for raw in [
+            &b"KEY-1\x1b[?25h\x1b[?25l23456 x\r\n"[..],
+            b"KEY-1\r\n\x1b[1;6H23456 x\r\n",
+            b"KEY-1\x1b[31m23456 x\n",
+        ] {
+            let (out, want, n) = store(&[raw], &[KEY], SIZE);
+            assert_eq!(want[0], "[REDACTED:k] x", "{}", text(raw));
+            assert_eq!(read(&out, SIZE).lines, want, "{}", text(raw));
+            assert!(!text(&out).contains("23456"), "{}", text(&out));
+            assert_eq!(n, 1, "{}", text(raw));
+            for cut in 1..raw.len() {
+                let (head, tail) = raw.split_at(cut);
+                assert_eq!(store(&[head, tail], &[KEY], SIZE).0, out, "cut at {cut}");
+            }
+        }
+    }
+
+    /// The marker of one rule must not hide what another one matches.
+    #[test]
+    fn a_longer_match_of_a_later_rule_is_redacted_too() {
+        let (out, want, n) = store(&[b"a\x1b[3;1HKEY-12 b\r\n"], &["KEY-[0-9]", KEY], SIZE);
+        assert_eq!(want, ["a", "", "[REDACTED:k] b"]);
+        assert_eq!((read(&out, SIZE).lines, n), (want, 1));
+    }
+
+    /// As before: without a match in the raw lines the whole row goes.
+    #[test]
+    fn a_match_whose_bytes_do_not_stand_together_takes_the_row() {
+        let (_, want, n) = store(&[b"KE\r\n\x1b[1;3HY-1 x\r\n"], &[KEY], SIZE);
+        assert_eq!((want, n), (vec!["[REDACTED:k]".into()], 1));
     }
 
     #[test]

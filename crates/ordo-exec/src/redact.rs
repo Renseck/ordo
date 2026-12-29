@@ -171,13 +171,24 @@ impl Rules {
         self.rules.is_empty()
     }
 
+    /// The matches of one rule in a text, not counted.
+    pub(crate) fn places(&self, rule: usize, text: &str) -> Vec<Range<usize>> {
+        let rule = self.rules.get(rule);
+        rule.map(|r| r.text.find_iter(text).map(|m| m.range()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Counts one match of a rule.
+    pub(crate) fn count(&mut self, rule: usize) {
+        if let Some(rule) = self.rules.get(rule) {
+            *self.counts.entry(rule.name.clone()).or_default() += 1;
+        }
+    }
+
     /// The matches of one rule in a text, counted.
     pub(crate) fn find(&mut self, rule: usize, text: &str) -> Vec<Range<usize>> {
-        let Some(rule) = self.rules.get(rule) else {
-            return Vec::new();
-        };
-        let found: Vec<_> = rule.text.find_iter(text).map(|m| m.range()).collect();
-        *self.counts.entry(rule.name.clone()).or_default() += found.len() as u64;
+        let found = self.places(rule, text);
+        found.iter().for_each(|_| self.count(rule));
         found
     }
 

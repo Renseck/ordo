@@ -906,9 +906,12 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
   or the step ended (D192). Then two passes look for matches. The first is the one of a pipe, on the raw lines and with the
   same limits, so nothing that is redacted on a pipe stays. The second is on the rows as the normaliser reads them (section
   9.3), so `^`, `$`, `\b` and spaces mean what a reader sees. Text that was drawn over or cleared is looked at too.
+  - The rows are looked at as they are, without a marker, and then once more with the markers. What goes is every cell that
+    the raw line or the row has a match for: a raw line can end inside a secret, and the piece that matches there must not
+    hide the rest. A match that is found both ways counts once.
   - A row without a match is stored as it came. A row with a match is written anew: its text with the marker in it, and
     after it the column that the next movement starts from. Colours, titles and overwritten text of that row go. A match that
-    exists only after reading, for its bytes do not stand together, takes the whole row.
+    exists only after reading, for its bytes do not stand together and the raw line has no piece of it, takes the whole row.
   - The movements that place rows always stay. So the lines of the stored bytes are the redacted lines of the bytes in memory,
     row by row, with the same numbers.
   - In a line of several rows, which is longer than 32767 columns, the marker fills the cells of the match and is cut off
