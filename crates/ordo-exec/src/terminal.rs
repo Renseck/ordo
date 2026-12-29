@@ -412,6 +412,10 @@ impl Terminal {
         if changed && c != ' ' {
             self.lowest = self.lowest.max(Some(row));
         }
+        // Spaces over its last text: the row has none any more.
+        if changed && c == ' ' && old.shown() != ' ' {
+            self.settle();
+        }
         self.adrift |= vague(c);
         self.full = column == last;
         self.column = (column + 1).min(last);
@@ -451,6 +455,11 @@ impl Terminal {
             return false;
         };
         let changed = r.clear(from, to);
+        let full = r.cells.len() == self.size.columns;
+        // Its line goes on in the next row only while it reaches the last column.
+        if let Some(next) = self.row_mut(row + 1) {
+            next.continued &= full;
+        }
         if changed && above {
             self.note(row, CLEARED);
         }
@@ -577,6 +586,8 @@ mod tests {
             (b"ab\x08\x08XY\r\n", &["XY"]),
             (b"one\r\n\x1b[Atwo\r\n", &["two"]),
             (b"\x1b[H\x1b[2J\x1b[3Ja\r\n", &["a"]),
+            // A lower row whose text was drawn over with spaces has none.
+            (b"\r\nx\r \x1b[1;1Ha \r\n", &["a ", " "]),
             // The same text again, and spaces over empty cells, change nothing.
             (b"a\r\nb\x1b[1;1Ha  \r\nb\r\n", &["a", "b"]),
             (
@@ -611,6 +622,25 @@ mod tests {
         let wide = "w".repeat(SIZE.columns);
         let raw = format!("{long}\x1b[4;1H{wide}\r\nafter\r\n");
         assert_eq!(lines(raw.as_bytes()), [&*long, "", &*wide, "after"]);
+    }
+
+    #[test]
+    fn a_line_does_not_go_on_behind_a_row_whose_end_was_cleared() {
+        let size = Size {
+            columns: 4,
+            rows: 3,
+        };
+        for (raw, want) in [
+            (&b"abcd \x1b[1;1H\x1b[2Ke\r\n"[..], &["e", " "][..]),
+            (b"abcd \x1b[1;2H\x1b[Ke\r\n\n", &["ae", " "]),
+            (b"abcd \x1b[1;2H\x1b[Xe\r\n\n", &["aecd "]),
+        ] {
+            let read = read(raw, size);
+            assert_eq!(
+                (read.lines, read.unresolved),
+                (want.iter().map(|l| (*l).into()).collect(), None)
+            );
+        }
     }
 
     #[test]

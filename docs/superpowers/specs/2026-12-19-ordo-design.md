@@ -863,7 +863,7 @@ A pseudo-terminal, since version 2: a window of 32767 columns and 50 rows that s
 
 - LF goes one row down and keeps the column; at the bottom row the window scrolls. VT and FF do the same. CR, BS and the
   absolute and relative cursor movements are applied, clamped to the window. A row that runs over the last column goes on in
-  the next row as the same line.
+  the next row as the same line, until its end is cleared.
 - Cells that were jumped over are spaces. ECH, EL and ED clear cells.
 - The lines are the rows from first to last, up to the last one with cells or the cursor's, whichever is lower. The cursor's
   own row counts only when the cursor is not in column 1.
