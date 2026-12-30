@@ -313,14 +313,16 @@
           "type": "boolean"
         },
         "sha256": {
-          "description": "Its sha256.",
-          "type": "string"
+          "description": "Its sha256; absent when it was not hashed (D194).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
         "name",
-        "sha256",
         "role",
         "deleted"
       ]

@@ -385,8 +385,9 @@ pub struct Warning {
 pub struct ArtifactRecord {
     /// The artifact name.
     pub name: String,
-    /// Its sha256.
-    pub sha256: String,
+    /// Its sha256; absent when it was not hashed (D194).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// `produced` or `consumed`.
     pub role: String,
     /// Whether it was deleted.
