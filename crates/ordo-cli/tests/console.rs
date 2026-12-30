@@ -5,7 +5,7 @@ mod common;
 
 use common::console::{
     APPROVE, Growth, answer, approve, asks, blank, console, counts, enter, go, hash, pause, press,
-    quit, quit_by,
+    press_until, quit, quit_by, selected,
 };
 use common::{Fixture, Pty, TTY, box_on_bash, code, err, record, submit};
 
@@ -196,6 +196,52 @@ fn a_tty_step_gets_the_terminal_and_the_console_gets_it_back() {
     pty.shows(&["[3 Runs]", "succeeded", "): exit 0"]);
     quit(&mut pty);
     assert_eq!(record(&f)["state"], "succeeded");
+}
+
+/// ConPTY draws what comes after an empty line at an absolute row, so on a terminal that still
+/// shows something the step's text lands on top of that.
+#[test]
+fn a_tty_step_starts_on_an_empty_terminal_d196() {
+    let f = Fixture::new("console-tty-clear");
+    let step = |title: &str, script: &str| {
+        block(title, script).replace(r#""executor": "sh""#, r#""executor": "box", "tty": true"#)
+    };
+    let mut pty = console(&f);
+    let run = |pty: &mut Pty, title: &str, script: &str, prompt: &str| {
+        submit(&f, &step(title, script));
+        enter(pty, title);
+        approve(pty);
+        pty.shows(&["step block waits for the terminal"]);
+        go(pty, "1 Needs you");
+        // The run before it is not released, and its row can be the selected one.
+        let wants = |text: &str| selected(text, "wants the terminal");
+        press_until(pty, b"\x1b[A", "its row selected", wants, |text| {
+            !wants(text)
+        });
+        press(pty, b"f", prompt, wants);
+        pty.screen().text()
+    };
+    let old = "for i in 1 2 3 4 5 6 7 8 9; do echo old-$i-old-$i; done; printf 'one> '; read -r z";
+    let seen = run(&mut pty, "the first", old, "one>");
+    assert!(seen.contains("old-9-old-9"), "it was there: {seen}");
+    pty.type_bytes(b"\r");
+    pty.shows(&["old-9-old-9", "Enter returns to the console"]);
+    press(&mut pty, b"\r", "[1 Needs you]", |_| true);
+
+    let new = "echo new; echo; printf 'two> '; read -r z";
+    let seen = run(&mut pty, "the second", new, "two>");
+    assert!(!seen.contains("old-"), "{seen}");
+    let mut lines = seen.lines().filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default();
+    assert!(first.contains("(tty) has the terminal"), "{seen}");
+    assert!(seen.starts_with(first), "at the top: {seen}");
+    assert_eq!(lines.collect::<Vec<_>>(), ["new", "two>"], "{seen}");
+    pty.type_bytes(b"\r");
+    pty.shows(&["Enter returns to the console"]);
+    press(&mut pty, b"\r", "[1 Needs you]", |_| true);
+    go(&mut pty, "3 Runs");
+    pty.shows(&["[3 Runs]", "succeeded"]);
+    quit(&mut pty);
 }
 
 #[test]

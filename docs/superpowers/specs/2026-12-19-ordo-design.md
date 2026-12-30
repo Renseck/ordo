@@ -27,6 +27,8 @@ sections 19, 21 and 22.
 
 Amended for P8 (2026-12-30): D194 in sections 11.8 and 12.3; D195 in section 9.4; sections 9.5, 19, 21 and 22.
 
+Amended after P8 (2026-12-30): D196 in section 9.2; section 22.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -814,8 +816,8 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 - Echo caveat: typed input is echoed into the record unless the program turns echo off. Step authors read secrets
   with echo off; no record is called secret-free.
 - The console (P2): one step at a time owns the terminal, the foreground (D113). The console leaves the alternate
-  screen for it and returns after the step ends, then redraws in full; the keys of D24 apply unchanged. `f` in the
-  console gives the terminal to a run whose tty step waits for it. Keystrokes in passthrough reach that step's PTY
+  screen for it, scrolls what the main screen shows away so that the step starts on an empty one (D196), and
+  returns after the step ends, then redraws in full; the keys of D24 apply unchanged. `f` in the console gives the terminal to a run whose tty step waits for it. Keystrokes in passthrough reach that step's PTY
   only: never a prompt, another run, a log or a file (hard rule 7). A program may leave its own alternate screen, a
   style or a hidden cursor behind, so the console writes `ESC[?1049l ESC[0m ESC[?25h` after passthrough, before it
   enters its own screen again (V38).
@@ -3127,6 +3129,7 @@ a listed leftover (section 11.8).
 | V53 | the version of gh that verifies the attestation of an immutable release | 15.6 |
 | V54 | how ConPTY draws empty lines, long output and wide lines | 9.3 |
 | V55 | whether a step's Linux process dies when ordo kills its `wsl.exe` | 9.5, 11.8 |
+| V56 | whether a terminal keeps in its scrollback what line feeds scroll off its main screen | 9.2 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
