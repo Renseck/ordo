@@ -234,21 +234,65 @@ impl Rules {
         (0..self.rules.len()).any(|rule| !self.find(rule, text).is_empty())
     }
 
-    /// Redacts a value (a gate's actual value, an info): the same rules on the text.
+    /// Redacts a value (a gate's actual value, an info): the same rules on the text. Every rule looks
+    /// at the value as it came, so the marker of one cannot hide the rest of another's match (D195).
     pub fn value(&mut self, value: &str) -> String {
-        let mut out = value.to_owned();
-        for rule in &self.rules {
-            let n = rule.text.find_iter(&out).count() as u64;
-            if n == 0 {
-                continue;
-            }
-            out = rule
-                .text
-                .replace_all(&out, format!("[REDACTED:{}]", rule.name).as_str())
-                .into_owned();
-            *self.counts.entry(rule.name.clone()).or_default() += n;
+        let mut out = String::with_capacity(value.len());
+        let mut done = 0;
+        for place in self.joined(value) {
+            out.push_str(&value[done..place.at.start]);
+            out.push_str(&self.marker(place.rule));
+            done = place.at.end;
         }
+        out.push_str(&value[done..]);
         out
+    }
+
+    /// Where the rules match in a text, in its order, with overlapping matches joined. Every match
+    /// is counted for its rule; an empty one is none.
+    fn joined(&mut self, text: &str) -> Vec<Place> {
+        let mut found = Vec::new();
+        for rule in 0..self.rules.len() {
+            for at in self
+                .places(rule, text)
+                .into_iter()
+                .filter(|m| !m.is_empty())
+            {
+                self.count(rule);
+                found.push((at, rule));
+            }
+        }
+        found.sort_by_key(|(at, rule)| (at.start, *rule));
+        let mut joined: Vec<Place> = Vec::new();
+        for (at, rule) in found {
+            match joined.last_mut().filter(|last| at.start < last.at.end) {
+                Some(last) => last.join(at, rule),
+                None => joined.push(Place {
+                    longest: at.len(),
+                    at,
+                    rule,
+                }),
+            }
+        }
+        joined
+    }
+}
+
+/// A part of a value that goes: one match, or several that overlap.
+struct Place {
+    at: Range<usize>,
+    /// The rule of the longest match in it; of equally long ones the first rule.
+    rule: usize,
+    longest: usize,
+}
+
+impl Place {
+    fn join(&mut self, at: Range<usize>, rule: usize) {
+        let len = at.len();
+        self.at.end = self.at.end.max(at.end);
+        if len > self.longest || (len == self.longest && rule < self.rule) {
+            (self.longest, self.rule) = (len, rule);
+        }
     }
 }
 
@@ -348,6 +392,56 @@ mod tests {
         let mut r = rules();
         assert_eq!(r.value("x SECRET-1"), "x [REDACTED:key]");
         assert_eq!(r.value("clean"), "clean");
+    }
+
+    fn named(rules: &[(&str, &str)]) -> Rules {
+        let rule = |(n, p): &(&str, &str)| Rule::new(n, p).unwrap_or_else(|e| panic!("{e}"));
+        Rules::new(rules.iter().map(rule).collect())
+    }
+
+    /// The marker of a short match must not hide the rest of a longer one, in either order. `K`,
+    /// `Y`, `-`, `4` and `7` occur only in the secret.
+    #[test]
+    fn overlapping_rules_leave_nothing_of_a_value_d195() {
+        let (short, long) = (("a", "KEY-[0-9]"), ("b", "KEY-[0-9]+"));
+        for rules in [[short, long], [long, short]] {
+            let mut r = named(&rules);
+            let out = r.value("x KEY-47 y");
+            assert!(!out.contains(['K', 'Y', '-', '4', '7']), "{out}");
+            assert_eq!(out, "x [REDACTED:b] y");
+            assert_eq!((r.counts()["a"], r.counts()["b"]), (1, 1));
+        }
+    }
+
+    /// `B`, `4` and `7` occur only in the secret.
+    #[test]
+    fn matches_that_overlap_in_part_become_one_place_d195() {
+        let (left, right) = (("l", "AB[0-9]+"), ("r", "[0-9]+CD"));
+        for (rules, first) in [([left, right], "l"), ([right, left], "r")] {
+            let mut r = named(&rules);
+            let out = r.value("x AB47CD y");
+            assert!(!out.contains(['B', '4', '7']), "{out}");
+            assert_eq!(out, format!("x [REDACTED:{first}] y"), "equal length");
+            assert_eq!((r.counts()["l"], r.counts()["r"]), (1, 1));
+        }
+        let mut r = named(&[left, right]);
+        assert_eq!(r.value("AB47CDE 5CD"), "[REDACTED:l]E [REDACTED:r]");
+        assert_eq!((r.counts()["l"], r.counts()["r"]), (1, 2));
+        // Two that do not overlap each other, joined by a third: it is the longest.
+        let mut r = named(&[("a", "gh"), ("b", "jk"), ("c", "hij")]);
+        assert_eq!(r.value("ghijk"), "[REDACTED:c]");
+    }
+
+    #[test]
+    fn matches_that_touch_stay_apart_and_an_empty_one_replaces_nothing_d195() {
+        let mut r = named(&[("a", "gg"), ("b", "hh")]);
+        assert_eq!(r.value("hhgggg"), "[REDACTED:b][REDACTED:a][REDACTED:a]");
+        assert_eq!((r.counts()["a"], r.counts()["b"]), (2, 1));
+        let mut r = named(&[("z", "z*")]);
+        assert_eq!(r.value("h\u{e9}j"), "h\u{e9}j");
+        assert_eq!(r.counts()["z"], 0);
+        assert_eq!(r.value("hzz\u{e9}"), "h[REDACTED:z]\u{e9}");
+        assert_eq!(r.counts()["z"], 1);
     }
 
     #[test]
