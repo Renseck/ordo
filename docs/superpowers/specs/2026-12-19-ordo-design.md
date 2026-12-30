@@ -3003,6 +3003,7 @@ P8 is a repair, up to the pre-release `0.1.0-rc.4`, in one pull request (`P8-T<n
 | P8-T4 | the redaction of a value looks at the value as it came (D195) | two overlapping rules, in both orders; a partial overlap |
 | P8-T5 | `CLAUDE.md`: the two proposals of P7's retro | read |
 | P8-T6 | the version `0.1.0-rc.4` and the generated plugin | the gate and the audit |
+| P8-T7 | the closing documents: the handover, the roadmap, O31 | read |
 
 ## 20. First-consumer needs (acceptance map)
 
@@ -3063,6 +3064,9 @@ O29: a secret with an escape sequence inside it that is then partly drawn over i
 
 O30: a process in a WSL distro that ignores SIGHUP outlives the kill of its step, and can write a sensitive artifact again
 after ordo deleted it (sections 9.5 and 11.8, V55).
+
+O31: on Windows, without `argv_prefix`, a junction at an artifact's path is not removed by the deletion after the run and stays
+a listed leftover (section 11.8).
 
 ## 22. VERIFY list
 
