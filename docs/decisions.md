@@ -664,7 +664,7 @@ Rejected:
 
 - Skipping everything after an rc failure: loses gate values the output already holds.
 
-## D43 Artifact details (amended by D84, D85, D99)
+## D43 Artifact details (amended by D84, D85, D99, D194)
 
 Decision: ordo creates `<console_root>/<run-id>/` after approval. `hash_command` stdout must start with 64 hex digits
 followed by whitespace or end of line; anything else is an error. Paths follow D32's grammar. A produced path must be
@@ -1229,7 +1229,7 @@ Rejected:
 
 - Checking only below `<run-id>`: the directory itself can be the link.
 
-## D85 Deleted, already absent, and leftover sensitive artifacts (amended by D112)
+## D85 Deleted, already absent, and leftover sensitive artifacts (amended by D112, D194)
 
 Decision: a sensitive file already absent at deletion is `deleted: true` with detail `already-absent`. Every
 operator-client start retries every `deleted: false` file first, before anything else, and journals an
@@ -3301,3 +3301,39 @@ Rejected:
 - Only the gates whose lines are near the movement: which lines are touched is what is not known.
 - A warning only: a gate would pass or fail on text that nobody saw.
 - Failing every step with such a movement: an interactive step without gates claims nothing.
+
+## D194 What is deleted comes from what the spawned steps declare (amends D43, D85)
+
+Decision (Rens): after the finally steps, ordo tries to delete every sensitive artifact that a spawned step declares, whatever
+the step's rc, outcome or hashing. A step counts as spawned from the moment ordo is about to start its process. Every attempt is
+recorded; an absent file is `deleted: true` with `already-absent`. An attempt without a step record goes into the journal as
+`artifact-deleted`. An artifact that was not hashed has a record with role `produced` and no `sha256`. After `rm` through a
+prefix, ordo looks whether the link is gone. (S11.8, S12.3)
+
+Rationale: a record says what was hashed, not what was written. A step that fails can have written its file. Up to rc.3 such a
+file had no record, so it stayed on disk and `status` and `doctor` said that nothing was left (hard rule 8).
+
+- Files that runs of rc.1 to rc.3 left are removed by hand; ordo does not look for them (Rens, 2026-12-30).
+- rc.3 and older need a `sha256` in every artifact record, so they list a run without one as unreadable.
+
+Rejected:
+
+- Hashing after a failed rc too: D42 stays; a consumer must never get such a hash.
+- An empty string as `sha256`: it reads as a value.
+- Only journal events: the record of an ended run would not name the artifact.
+- Deleting for steps that never started: they wrote nothing. Crash recovery does it because it cannot know.
+
+## D195 Every rule looks at a value as it came (closes O28)
+
+Decision: the redaction of a value (a gate's actual value, an info, a `::set` value, a step's text) finds the matches of every
+rule on the original text and joins the ones that overlap. Each joined place becomes one marker, of the rule with the longest match
+in it; at equal length the first rule. Matches that only touch stay apart. Each rule counts its own matches. An empty match
+replaces nothing. Lines of output do not change. (S9.4)
+
+Rationale: the rules went over the value one after the other. The marker of a short match hid the rest of a longer match of a
+later rule, and that rest was recorded.
+
+Rejected:
+
+- The longest match first, still one after the other: a partial overlap keeps a rest in either order.
+- The whole value as one marker, as for a line of output: a value can be a long script text, and all of it would go.
