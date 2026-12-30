@@ -816,8 +816,8 @@ reaches ordo as UTF-8 in PowerShell 7 and Windows PowerShell 5.1; V30), then fun
 - Echo caveat: typed input is echoed into the record unless the program turns echo off. Step authors read secrets
   with echo off; no record is called secret-free.
 - The console (P2): one step at a time owns the terminal, the foreground (D113). The console leaves the alternate
-  screen for it, scrolls what the main screen shows away so that the step starts on an empty one (D196), and returns after the step ends, then redraws in full; the keys of D24 apply unchanged. `f` in the
-  console gives the terminal to a run whose tty step waits for it. Keystrokes in passthrough reach that step's PTY
+  screen for it, scrolls what the main screen shows away so that the step starts on an empty one (D196), and
+  returns after the step ends, then redraws in full; the keys of D24 apply unchanged. `f` in the console gives the terminal to a run whose tty step waits for it. Keystrokes in passthrough reach that step's PTY
   only: never a prompt, another run, a log or a file (hard rule 7). A program may leave its own alternate screen, a
   style or a hidden cursor behind, so the console writes `ESC[?1049l ESC[0m ESC[?25h` after passthrough, before it
   enters its own screen again (V38).
