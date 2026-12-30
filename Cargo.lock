@@ -811,7 +811,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "ordo-cli"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "clap",
  "crossterm",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-config"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "globset",
  "jiff",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-engine"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "ordo-model",
  "thiserror 2.0.21",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-exec"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "ordo-config",
  "ordo-model",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-gate"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "jiff",
  "ordo-model",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-model"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "schemars",
  "serde",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-operator"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "jiff",
  "ordo-config",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-store"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "getrandom 0.3.4",
  "jiff",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "ordo-tui"
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 dependencies = [
  "clap",
  "insta",
