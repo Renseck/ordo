@@ -14,7 +14,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    Clear, ClearType, EnterAlternateScreen, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, disable_raw_mode, enable_raw_mode, size,
 };
 
 use crate::console::{Console, Setup};
@@ -218,10 +218,12 @@ impl Screen {
         entered.map(Screen)
     }
 
-    /// Gives the terminal to a tty step and takes it back (D113).
+    /// Gives the terminal, empty, to a tty step and takes it back (D113, D196).
     fn lend(&mut self, foreground: &Arc<Foreground>, step: String) -> std::io::Result<()> {
         let mut out = stdout();
-        out.write_all(LEAVE.as_bytes()).and_then(|()| out.flush())?;
+        out.write_all(LEAVE.as_bytes())?;
+        out.write_all(scrolled_away(size()?.1).as_bytes())?;
+        out.flush()?;
         let mut keys = Keys::start(foreground)?;
         foreground.lend(step, &mut || keys.pump())?;
         execute!(out, EnterAlternateScreen)?;
@@ -240,6 +242,15 @@ impl Drop for Screen {
     fn drop(&mut self) {
         leave();
     }
+}
+
+/// Empties a screen of `rows` rows and puts the cursor at its top. The main screen still shows what
+/// was there before the console or came from the step before, and ConPTY draws at absolute rows, on
+/// top of that. Line feeds at the bottom move it into the scrollback, where an erase could lose it.
+/// They scroll all of the screen only without the margins that a program can leave behind.
+fn scrolled_away(rows: u16) -> String {
+    let feeds = "\n".repeat(rows.into());
+    format!("\x1b[r\x1b[{rows};1H{feeds}\x1b[H")
 }
 
 /// Windows has no such mode: a paste is single keys there (V37).

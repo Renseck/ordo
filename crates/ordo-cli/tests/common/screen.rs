@@ -10,6 +10,8 @@ pub struct Screen {
     pub alternate: bool,
     /// Whether the cursor is shown.
     pub cursor: bool,
+    /// The main screen and its cursor, while the alternate one is on.
+    main: Option<(Vec<Vec<char>>, usize, usize)>,
 }
 
 impl Screen {
@@ -21,6 +23,7 @@ impl Screen {
             col: 0,
             alternate: false,
             cursor: true,
+            main: None,
         };
         let text = String::from_utf8_lossy(bytes);
         let mut rest = text.chars();
@@ -114,15 +117,26 @@ impl Screen {
                 _ => self.blank(0, width * height),
             },
             'h' | 'l' => match args.as_str() {
-                "?1049" => {
-                    self.alternate = end == 'h';
-                    self.blank(0, width * height);
-                }
+                "?1049" => self.switch(end == 'h'),
                 "?25" => self.cursor = end == 'h',
                 _ => {}
             },
             _ => {}
         }
+    }
+
+    /// To the alternate screen, which is empty then, or back to the main one as it was left.
+    fn switch(&mut self, alternate: bool) {
+        if alternate == self.alternate {
+            return;
+        }
+        self.alternate = alternate;
+        if let Some((rows, row, col)) = self.main.take() {
+            (self.rows, self.row, self.col) = (rows, row, col);
+            return;
+        }
+        self.main = Some((self.rows.clone(), self.row, self.col));
+        self.blank(0, self.rows.len() * self.rows[0].len());
     }
 
     fn blank(&mut self, from: usize, to: usize) {

@@ -10,8 +10,8 @@ no phase planned.
 |---|---|
 | What ordo is, the hard rules, how to work, known failures | `CLAUDE.md` |
 | The design | `docs/superpowers/specs/2026-12-19-ordo-design.md`; its head names the sections that P8 changed |
-| Decisions with reasons | `docs/decisions.md`, D1-D195; the next free number is D196 |
-| Phases, open points (O), unverified behaviour (V) | `docs/roadmap.md`; the next free numbers are O32 and V56 |
+| Decisions with reasons | `docs/decisions.md`, D1-D196; the next free number is D197 |
+| Phases, open points (O), unverified behaviour (V) | `docs/roadmap.md`; the next free numbers are O32 and V57 |
 | Installing, the command line, the plugin | `docs/cli.md`; the places in the console: `docs/console.md` |
 | The deletion after a run | `crates/ordo-operator/src/artifacts.rs`, `delete_sensitive`; its targets come from `sensitive_targets` in `prun.rs`; one file is deleted by `crates/ordo-exec/src/artifacts.rs`, `delete` |
 | Its proof | `crates/ordo-cli/tests/sensitive.rs`: twelve cases through the real binary |

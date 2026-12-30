@@ -1748,7 +1748,7 @@ Rejected:
 
 Decision: `f` gives the terminal to a run whose tty step waits for it (D104). The console leaves the alternate screen,
 runs line mode's passthrough code with D24's keys, and returns after the step ends. One step at a time owns the
-terminal. (S9.2, S17)
+terminal. (S9.2, S17) The step starts on an empty screen (D196).
 
 From `f` until the step has the terminal the console takes no key but Ctrl-C, which cancels: what is typed then is meant
 for the program. After the end ordo writes `ESC[?1049l ESC[0m ESC[?25h` (V38), names the step and its rc, and waits for
@@ -3337,3 +3337,25 @@ Rejected:
 
 - The longest match first, still one after the other: a partial overlap keeps a rest in either order.
 - The whole value as one marker, as for a line of output: a value can be a long script text, and all of it would go.
+
+## D196 A tty step starts on an empty terminal (amends D113)
+
+Decision (Rens): when the console gives the terminal to a tty step, it first moves what the main screen shows into the
+scrollback and puts the cursor at the top. It writes `ESC[r`, goes to the bottom row, and writes as many line feeds as the
+screen has rows. (S9.2, S17)
+
+Rationale: leaving the alternate screen brings back what the main screen showed: the step before, or the shell. ConPTY draws
+what comes after an empty line at an absolute row (V54), counted from the top of a screen that it takes for empty, so the
+step's text landed on top of the old text. The terminal of the tests emptied its main screen on that switch, which a real one
+does not, so no test saw it.
+
+- ordo's own line about the keys takes the first row. The step's rows are not moved for it, so the first empty line of the
+  step is not seen, and more is drawn over when that line wraps.
+- The step's terminal has 50 rows and 32767 columns whatever the size of the real one. On a smaller one, long output and
+  long lines can still be drawn over each other.
+- Line mode does not do this: the text above the step is what the human just read.
+
+Rejected:
+
+- `ESC[2J`: a terminal may erase the text instead of keeping it, and that can be the human's own from before ordo.
+- To stay on the alternate screen: it has no scrollback, so the start of a long output is gone.

@@ -143,8 +143,8 @@ stays: several runs at once, each approved by the same short hash. Only one oper
   cannot be refused: the steps are killed and the next start offers the recovery.
 - What is typed or pasted before a question is on the screen, or before the console then found no input for 100 ms,
   answers nothing (D141).
-- A `tty` step waits, with nothing of it started, until `f` gives it the terminal. The console then leaves the screen
-  and every key goes to the program, except Ctrl-]. When the step ended its last output stays until Enter. Other runs
+- A `tty` step waits, with nothing of it started, until `f` gives it the terminal. The console then leaves the screen,
+  what the terminal showed before scrolls away, and every key goes to the program, except Ctrl-]. When the step ended its last output stays until Enter. Other runs
   go on meanwhile; a question of theirs waits.
 - `NO_COLOR` (set and not empty) turns colours off.
 - Exit codes: 0 when the human closes it; 10, 11 and 13 when the project, the policy or the state dir refuses it, before
