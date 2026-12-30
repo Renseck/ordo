@@ -91,6 +91,7 @@ Known failures:
 | 5 | A test waits for a text that was on the screen already, or that comes from another source (the record, while the next step needs the console's flow) | A console test fails now and then, under load or in CI, on a key that reached the wrong row or a program that did not close. Ten keys without effect had a cause in ordo: with drawings of more than 0.5 s its quiet moment never ended (D141) | Repaired in P3-T23; a key that comes during a drawing is still dropped. Not proven as a cause of a slow runner: steps that wait without a pause, a core each (P3-T25). Wait for the state itself: the selected row before Enter, the typed text before the answer (`enter_in`, `answer`, `approve`); `dev.ps1 stress` | CI runs 51523443308, 51528009771 and 51971152543; 51950684527 fits, not proven |
 | 6 | Not proven. A `pwsh -NoProfile -NonInteractive -File` stood still while it started: 0.2 s of CPU in 73 minutes, `amsi.dll` and the virus scanner's `eamsi.dll` loaded. Seen once; 20 repeats of the test were green. Fits, not proven: a `pwsh` with `threads.ps1` gave no answer within 20 s, once, on a runner of CI | `preamble::tests::pwsh_quoting_round_trips` "has been running for over 60 seconds", and the gate does not end; `NO ANSWER within 20 s` in `a_failed_wait_finds_the_console_host_of_its_own_console` | None. `dev.ps1 gate` ends itself after 20 minutes (exit 4) and names the test. Seen again: get the stack of the `pwsh` before it is stopped. `threads.ps1` tells on stderr since P4-T18 whether it began and whether it compiled | P2c, gate of 2026-12-24 12:12; CI run 52098309475, attempt 1 |
 | 7 | A path with `..` behind a folder that does not exist: Windows resolves it as text, Linux looks the folder up | Green on Windows, in the gate and in the stress. On Linux the path is an error: `assertion failed: o.see().contains("shows this project already")` for `nowhere/../repo` | The test goes through a folder that exists | P5-T14; CI run 52356665349 |
+| 8 | A test starts `pwsh` without `-NoProfile`: it loads the profile of the user, which writes into the output that the test reads | Green in CI, red on Rens' PC: the output has lines of the profile. The test of the installers had it since P5, and a stress of P7 found it | `-NoProfile` in every call of `pwsh` | P7-T6 repair, `10e228c` |
 
 ## Code conventions
 
@@ -102,6 +103,8 @@ Known failures:
   only on child processes or through injected env, never on the test runner's process.
 - When something lives on where it used to end (a switch for a close, a repair for a restart), search the decisions,
   the spec and the code for what relies on that end ("next start", "client ends") and answer each hit in the report.
+- A test of redaction gives the secret letters that occur nowhere else, also not in a marker, and asserts that none of them
+  is stored. That the rule no longer matches proves nothing: a piece of a secret is no match.
 - Beside other flows: reserve, then look, then act. A test stops between the steps.
 
 ## Working with Rens

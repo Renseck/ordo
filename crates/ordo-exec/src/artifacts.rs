@@ -298,7 +298,7 @@ pub struct RmCommand<'a> {
 /// Deletes one artifact (D59, D84, D85): the per-component check, `<run-id>` included; never
 /// through a symlinked parent, never `-r`, never through a shell. A regular file is removed
 /// with `remove_file`; a final symlink with `rm` through the prefix, or `remove_file` without
-/// one; an absent file is `already-absent`.
+/// one, and is looked at again after the `rm` (D194); an absent file is `already-absent`.
 pub fn delete(console_root: &str, run_id: &str, rel: &str, rm: Option<&RmCommand>) -> Deletion {
     let (path, last) = match walk(console_root, run_id, rel) {
         Ok(w) => w,
@@ -309,7 +309,9 @@ pub fn delete(console_root: &str, run_id: &str, rel: &str, rm: Option<&RmCommand
         (Last::File, _) | (Last::Symlink, None) => {
             fs::remove_file(&path).map_err(|e| format!("{rel}: {}", e.kind()))
         }
-        (Last::Symlink, Some(rm)) => run_rm(rm, &executor_path(&rm.root, run_id, rel)),
+        (Last::Symlink, Some(rm)) => {
+            run_rm(rm, &executor_path(&rm.root, run_id, rel)).and_then(|()| gone(&path))
+        }
     };
     match removed {
         Ok(()) => Deletion::Deleted,
@@ -588,6 +590,37 @@ mod tests {
         assert!(!dir.join("file").exists());
         assert!(dir.is_dir());
         assert!(remove_link_at(&dir.join("link")).is_ok());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The same for one artifact (D194): its deletion looks at the link again too.
+    #[test]
+    fn an_rm_that_removes_nothing_does_not_delete_the_symlink_d194() {
+        let Some(program) = crate::shells::for_test(crate::shells::Shell::Sh) else {
+            return;
+        };
+        let root = temp("delete-rm");
+        let r = root.to_string_lossy().to_string();
+        let dir = create_run_dir(&r, "run").unwrap_or_else(|e| panic!("{e}"));
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap_or_else(|e| panic!("{e}"));
+        link_dir(&outside, &dir.join("link"));
+        let lookup = |k: &str| std::env::var(k).ok();
+        let env = crate::env::child_env(None, &lookup);
+        let rm = RmCommand {
+            program,
+            prefix_args: vec!["-c".into(), "exit 0".into()],
+            env: &env,
+            root: r.clone(),
+            timeout: Duration::from_secs(20),
+        };
+        assert_eq!(walk(&r, "run", "link").map(|w| w.1), Ok(Last::Symlink));
+        assert_eq!(
+            delete(&r, "run", "link", Some(&rm)),
+            Deletion::Failed("still there after rm".into())
+        );
+        assert!(remove_link_at(&dir.join("link")).is_ok());
+        assert!(outside.is_dir());
         let _ = fs::remove_dir_all(&root);
     }
 

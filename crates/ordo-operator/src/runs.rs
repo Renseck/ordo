@@ -320,7 +320,7 @@ mod tests {
         ] {
             step.artifacts.push(ordo_model::record::ArtifactRecord {
                 name: name.into(),
-                sha256: String::new(),
+                sha256: None,
                 role: "produced".into(),
                 deleted,
                 sensitive,

@@ -748,6 +748,25 @@ mod tests {
     /// A record as ordo wrote it before probes had runs, with its release.
     const BEFORE_P3: &str = r#"{"record_schema": 1, "ordo_version": "0.1.0", "run": "r-20260101T000000Z-0001", "project": "example", "kind": "pipeline", "title": "t", "state": "succeeded", "reason": null, "release_required": true, "created": "2026-01-01T00:00:00.000Z", "started": "2026-01-01T00:00:01.000Z", "ended": "2026-01-01T00:00:02.000Z", "duration_ms": 2000, "definition": {"source": "worktree", "ref": null, "commit": null, "blobs": {}, "submission_sha256": null, "submitted_by": null, "context": null}, "trees": [], "approvals": [], "inputs": {}, "executors": {}, "steps": [], "finally": [], "obligations": {"opened": [], "closed": []}, "release": {"by": "t", "at": "2026-01-01T00:00:03.000Z", "sha256": "169ff90a57d964f8e552706285afdd6d8d387cea67314643395eb428696569e2"}}"#;
 
+    /// A record whose artifact has a sha256 is written and hashed as before D194; the hash is that of
+    /// `0.1.0-rc.3`.
+    #[test]
+    fn the_release_hash_of_a_record_with_a_hashed_artifact_is_that_of_before_d194() {
+        let mut value: Value = serde_json::from_str(BEFORE_P3).unwrap_or_else(|e| panic!("{e}"));
+        value["steps"] = serde_json::json!([{
+            "n": 1, "stage": null, "id": "s", "type": "run", "text": "", "started": null,
+            "ended": null, "rc_expected": 0, "rc": 0, "outcome": "passed", "reason": null,
+            "locks": [], "no_gates": null, "gates": [], "parsed": {}, "infos": [], "vars": [],
+            "warnings": [], "redactions": {}, "artifacts": [{ "name": "plan", "sha256": "ab",
+            "role": "produced", "deleted": true, "sensitive": true }]
+        }]);
+        let record: RunRecord = serde_json::from_value(value).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            release_hash(&record).unwrap_or_default(),
+            "0beb53ab04f093d9836a6c68d17976e003a6effd11c901f1e668189b781123e5"
+        );
+    }
+
     #[test]
     fn the_release_of_a_record_from_before_probes_still_verifies() {
         let record: RunRecord = serde_json::from_str(BEFORE_P3).unwrap_or_else(|e| panic!("{e}"));

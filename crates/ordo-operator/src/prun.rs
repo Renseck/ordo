@@ -25,7 +25,7 @@ use ordo_store::locks::{LockError, own_locks};
 use ordo_store::obligations::Opened;
 use serde_json::{Value, json};
 
-use crate::artifacts::StepArtifacts;
+use crate::artifacts::{StepArtifacts, Tried};
 use crate::ctx::{Project, Source};
 use crate::driver::{
     Job, Ran, ask_waivers, engine_fail, internal, lock_failed, print_gates, redact_rules, run_job,
@@ -37,6 +37,7 @@ use crate::pipeline::{
     Kind, OUTPUT_CHANGED, Origin, PPrepared, PStep, output_changed, show_step_document,
     step_document, stored_output,
 };
+use crate::recovery::Sensitive;
 use crate::runs::{self, event, exit_for, now};
 
 /// The `created` event's fields of a pipeline run.
@@ -131,14 +132,14 @@ impl Done {
         out
     }
 
-    /// The sha256 each produced artifact was recorded with, by name (spec 11.8).
+    /// The sha256 of each produced artifact that was hashed, by name (spec 11.8).
     fn produced(&self) -> BTreeMap<String, String> {
         self.ran
             .iter()
             .flatten()
             .flat_map(|r| &r.record.artifacts)
             .filter(|a| a.role == "produced")
-            .map(|a| (a.name.clone(), a.sha256.clone()))
+            .filter_map(|a| Some((a.name.clone(), a.sha256.clone()?)))
             .collect()
     }
 
@@ -265,6 +266,9 @@ struct Driver<'a> {
     blocked: Option<Blocked>,
     started_at: Option<String>,
     start: Instant,
+    /// Per step: whether ordo was about to start its process. Its sensitive artifacts are deleted
+    /// from then on, also when it left no record (D194).
+    spawned: Vec<bool>,
     /// Per step: whether its `step-ended` event was written or tried (D91).
     journaled: Vec<bool>,
     /// Per step: why its `step-ended` write failed; the step then counts as in flight (D91).
@@ -626,6 +630,7 @@ impl<'a> Driver<'a> {
             unspawned(&job, config, Cause::Journal, &e.to_string(), human)?
         } else {
             say!(human, "--- step {} {}", s.n, s.id);
+            self.spawned[index] = true;
             run_job(&job, config, self.store, human)?
         };
         if let Ok(c) = consumed
@@ -1106,6 +1111,7 @@ fn driver<'a>(
         blocked: None,
         started_at: None,
         start: approved.start,
+        spawned: vec![false; p.steps.len()],
         journaled: vec![false; p.steps.len()],
         journal_failed: vec![None; p.steps.len()],
         blackout: None,
@@ -1148,11 +1154,8 @@ fn run_in(
         // Hard rule 8: sensitive artifacts are deleted on every exit path; without a record,
         // the attempts go into the journal.
         let (mut steps, mut finally) = step_records(&d);
-        for (n, name, del) in delete_sensitive(&d, &mut steps, &mut finally) {
-            let _ = d.journal(
-                "artifact-deleted",
-                json!({ "n": n, "name": name, "deleted": del.deleted(), "detail": del.detail() }),
-            );
+        for a in delete_sensitive(&d, &mut steps, &mut finally) {
+            journal_deletion(&d, &a);
         }
         return Err(f);
     }
@@ -1181,26 +1184,46 @@ fn drive(
     d.journal_ended_steps()
 }
 
-/// Deletes the run's sensitive artifacts (spec 11.8) in the step records.
+/// The sensitive artifacts that the spawned steps declare in the approved plan (D194).
+fn sensitive_targets(d: &Driver) -> Vec<Sensitive> {
+    let spawned = d.p.steps.iter().zip(&d.spawned).filter(|(_, s)| **s);
+    let mut targets = Vec::new();
+    for (s, _) in spawned {
+        let Some(r) = s.run() else { continue };
+        for p in r.step.produces.iter().filter(|p| p.sensitive) {
+            targets.push(Sensitive {
+                n: s.n,
+                name: p.name.clone(),
+                executor: r.step.executor.clone(),
+                path: p.path.clone(),
+            });
+        }
+    }
+    targets
+}
+
+/// Deletes the run's sensitive artifacts (spec 11.8) and says so in the step records.
 fn delete_sensitive(
     d: &Driver,
     steps: &mut [StepRecord],
     finally: &mut [StepRecord],
-) -> Vec<(u32, String, ordo_exec::artifacts::Deletion)> {
+) -> Vec<Tried> {
     let executors: BTreeMap<String, ordo_model::project::Executor> =
         d.p.executors
             .iter()
             .map(|(n, e)| (n.clone(), e.executor.clone()))
             .collect();
-    let mut attempts =
-        crate::artifacts::delete_sensitive(steps, &d.p.produced, &executors, &d.p.run_id);
-    attempts.extend(crate::artifacts::delete_sensitive(
-        finally,
-        &d.p.produced,
-        &executors,
-        &d.p.run_id,
-    ));
-    attempts
+    let targets = sensitive_targets(d);
+    crate::artifacts::delete_sensitive(&targets, steps, finally, &executors, &d.p.run_id)
+}
+
+/// Journals a deletion that no record tells of.
+fn journal_deletion(d: &Driver, a: &Tried) {
+    let _ = d.journal(
+        "artifact-deleted",
+        json!({ "n": a.n, "name": a.name, "deleted": a.deletion.deleted(),
+                "detail": a.deletion.detail() }),
+    );
 }
 
 fn step_records(d: &Driver) -> (Vec<StepRecord>, Vec<StepRecord>) {
@@ -1238,8 +1261,12 @@ fn finish(
 ) -> CmdResult {
     let p = d.p;
     let (mut steps, mut finally) = step_records(d);
-    // Spec 11.8: after the finally steps, sensitive artifacts are deleted; the record says how.
-    delete_sensitive(d, &mut steps, &mut finally);
+    // Spec 11.8: after the finally steps, sensitive artifacts are deleted; the record says how, or
+    // the journal for a step without a record.
+    let attempts = delete_sensitive(d, &mut steps, &mut finally);
+    for a in attempts.iter().filter(|a| !a.recorded) {
+        journal_deletion(d, a);
+    }
     let worst = steps
         .iter()
         .chain(&finally)

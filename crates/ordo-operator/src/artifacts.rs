@@ -1,5 +1,6 @@
-//! A run step's artifacts (spec 11.8, D42, D43, D83, D84): the run directory, the preamble
-//! paths, hashing what a step produced, and re-hashing what a step consumes before it runs.
+//! A run step's artifacts (spec 11.8, D42, D43, D83, D84, D194): the run directory, the preamble
+//! paths, hashing what a step produced, re-hashing what a step consumes before it runs, and
+//! deleting the sensitive ones.
 
 use std::collections::BTreeMap;
 
@@ -8,9 +9,10 @@ use ordo_exec::artifacts::{self, Deletion, DirError, HashCommand, HashError};
 use ordo_exec::env::{child_env, resolve_program};
 use ordo_model::pipeline::Produce;
 use ordo_model::project::Executor;
-use ordo_model::record::{ArtifactRecord, Warning};
+use ordo_model::record::{ArtifactRecord, StepRecord, Warning};
 
 use crate::ctx::var;
+use crate::recovery::Sensitive;
 
 /// The reason of a run that fails before its first step because `<run-id>` exists (D84).
 pub const DIR_EXISTS: &str = "artifact-dir-exists";
@@ -128,7 +130,7 @@ impl StepArtifacts {
             }
             out.push(ArtifactRecord {
                 name: a.name.clone(),
-                sha256: actual,
+                sha256: Some(actual),
                 role: "consumed".into(),
                 deleted: false,
                 sensitive: a.sensitive,
@@ -147,7 +149,7 @@ impl StepArtifacts {
             match self.hash(&a.path) {
                 Ok(sha256) => records.push(ArtifactRecord {
                     name: a.name.clone(),
-                    sha256,
+                    sha256: Some(sha256),
                     role: "produced".into(),
                     deleted: false,
                     sensitive: a.sensitive,
@@ -253,48 +255,80 @@ pub fn create_dirs<'a>(
 /// The warning code of a sensitive artifact that could not be deleted.
 pub const NOT_DELETED: &str = "artifact-not-deleted";
 
-/// Deletes a run's sensitive artifacts after its finally steps (spec 11.8, D43, D59, D85): every
-/// produced record with `sensitive` set is deleted through its step's executor and updated in
-/// place; a failure keeps `deleted: false` and adds a warning `artifact-not-deleted`. Returns
-/// the attempts as `(step n, name, deletion)`, for the journal.
+/// One try to delete a sensitive artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tried {
+    /// The producing step's number.
+    pub n: u32,
+    /// The artifact's name.
+    pub name: String,
+    /// How it went.
+    pub deletion: Deletion,
+    /// Whether a step record has it; otherwise only the journal can.
+    pub recorded: bool,
+}
+
+/// Deletes `targets`, the sensitive artifacts that the spawned steps declare, after the finally
+/// steps (spec 11.8, D43, D59, D85, D194), whatever became of the steps. Each attempt is written
+/// into the record of its step, in `steps` or `finally`; one whose step has no record is returned
+/// as not recorded, for the journal.
 pub fn delete_sensitive(
-    steps: &mut [ordo_model::record::StepRecord],
-    produced: &BTreeMap<String, Produce>,
+    targets: &[Sensitive],
+    steps: &mut [StepRecord],
+    finally: &mut [StepRecord],
     executors: &BTreeMap<String, Executor>,
     run_id: &str,
-) -> Vec<(u32, String, Deletion)> {
-    let mut attempts = Vec::new();
-    for step in steps.iter_mut() {
-        let name = step.executor.clone();
-        let e = name.as_ref().and_then(|n| executors.get(n));
-        let mut warnings = Vec::new();
-        for a in &mut step.artifacts {
-            if a.role != "produced" || !a.sensitive {
-                continue;
-            }
-            // A missing executor or producer entry is never skipped: the file is not known to
-            // be gone, so it stays `deleted: false` with a warning.
-            let d = match (e, produced.get(&a.name)) {
-                (None, _) => Deletion::Failed(format!(
-                    "the step's executor {} is not in the run",
-                    name.as_deref().unwrap_or("(none)")
-                )),
-                (_, None) => Deletion::Failed("the run declares no producer for it".into()),
-                (Some(e), Some(p)) => delete_one(e, run_id, &p.path),
-            };
-            a.deleted = d.deleted();
-            a.detail = d.detail();
-            if let Deletion::Failed(why) = &d {
-                warnings.push(Warning {
-                    code: NOT_DELETED.into(),
-                    detail: format!("{}: {why}", a.name),
-                });
-            }
-            attempts.push((step.n, a.name.clone(), d));
+) -> Vec<Tried> {
+    let mut attempts = Vec::with_capacity(targets.len());
+    for t in targets {
+        // A missing executor is never skipped: the file is not known to be gone.
+        let deletion = match executors.get(&t.executor) {
+            Some(e) => delete_one(e, run_id, &t.path),
+            None => Deletion::Failed(format!(
+                "the step's executor {} is not in the run",
+                t.executor
+            )),
+        };
+        let mut all = steps.iter_mut().chain(finally.iter_mut());
+        let step = all.find(|s| s.n == t.n);
+        let recorded = step.is_some();
+        if let Some(step) = step {
+            note_deletion(step, &t.name, &deletion);
         }
-        step.warnings.extend(warnings);
+        attempts.push(Tried {
+            n: t.n,
+            name: t.name.clone(),
+            deletion,
+            recorded,
+        });
     }
     attempts
+}
+
+/// Writes a deletion into the produced record of `name`, or into a new one without a sha256 when
+/// the file was never hashed (D194). A failure is a warning too.
+fn note_deletion(step: &mut StepRecord, name: &str, deletion: &Deletion) {
+    if let Deletion::Failed(why) = deletion {
+        step.warnings.push(Warning {
+            code: NOT_DELETED.into(),
+            detail: format!("{name}: {why}"),
+        });
+    }
+    let (deleted, detail) = (deletion.deleted(), deletion.detail());
+    let mut produced = step.artifacts.iter_mut().filter(|a| a.role == "produced");
+    if let Some(a) = produced.find(|a| a.name == name) {
+        a.deleted = deleted;
+        a.detail = detail;
+        return;
+    }
+    step.artifacts.push(ArtifactRecord {
+        name: name.to_owned(),
+        sha256: None,
+        role: "produced".into(),
+        deleted,
+        sensitive: true,
+        detail,
+    });
 }
 
 /// Deletes one artifact under `executor`'s root (D59): `rm` through `argv_prefix` for a
@@ -362,40 +396,57 @@ fn through(
 mod tests {
     use super::*;
 
-    fn step(executor: &str) -> ordo_model::record::StepRecord {
-        let text = format!(
-            r#"{{"n":1,"stage":null,"id":"s","type":"run","executor":"{executor}","handoff":"stdin","handoff_sha256":null,"handoff_encoding":null,"io":"pipe","text":"","started":null,"ended":null,"rc_expected":0,"rc":0,"killed":false,"outcome":"passed","reason":null,"locks":[],"normaliser":1,"no_gates":null,"gates":[],"parsed":{{}},"infos":[],"vars":[],"warnings":[],"redactions":{{}},"lossy_chars":0,"artifacts":[{{"name":"plan","sha256":"","role":"produced","deleted":false,"sensitive":true}}]}}"#
-        );
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}"))
+    fn step(artifacts: serde_json::Value) -> StepRecord {
+        serde_json::from_value(serde_json::json!({
+            "n": 1, "stage": null, "id": "s", "type": "run", "text": "", "started": null,
+            "ended": null, "rc_expected": 0, "rc": 1, "outcome": "failed", "reason": "rc",
+            "locks": [], "no_gates": null, "gates": [], "parsed": {}, "infos": [], "vars": [],
+            "warnings": [], "redactions": {}, "artifacts": artifacts
+        }))
+        .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn target(n: u32) -> Sensitive {
+        Sensitive {
+            n,
+            name: "plan".into(),
+            executor: "gone".into(),
+            path: "plan.bin".into(),
+        }
     }
 
     #[test]
-    fn a_missing_executor_or_producer_is_not_deleted_and_warned() {
-        let mut steps = vec![step("gone")];
-        let attempts = delete_sensitive(&mut steps, &BTreeMap::new(), &BTreeMap::new(), "r-1");
-        assert_eq!(attempts.len(), 1);
-        let a = &steps[0].artifacts[0];
-        assert!(!a.deleted);
-        assert!(
-            a.detail.as_deref().is_some_and(|d| d.contains("gone")),
-            "{a:?}"
-        );
-        assert_eq!(steps[0].warnings[0].code, NOT_DELETED);
-        let executor: Executor = serde_json::from_value(serde_json::json!({
-            "program": "sh", "args": ["-s"], "handoff": "stdin", "dialect": "sh",
-            "os": "linux", "target": "local", "routed": false
-        }))
-        .unwrap_or_else(|e| panic!("{e}"));
-        let executors = BTreeMap::from([("x".to_owned(), executor)]);
-        let mut steps = vec![step("x")];
-        let attempts = delete_sensitive(&mut steps, &BTreeMap::new(), &executors, "r-1");
-        assert_eq!(attempts.len(), 1);
-        let a = &steps[0].artifacts[0];
-        assert!(!a.deleted);
-        assert!(
-            a.detail.as_deref().is_some_and(|d| d.contains("producer")),
-            "{a:?}"
-        );
-        assert_eq!(steps[0].warnings[0].code, NOT_DELETED);
+    fn a_missing_executor_is_not_deleted_and_warned_hashed_or_not() {
+        let hashed = serde_json::json!([{ "name": "plan", "sha256": "ab", "role": "produced",
+            "deleted": false, "sensitive": true }]);
+        for (before, sha256) in [(hashed, Some("ab")), (serde_json::json!([]), None)] {
+            let mut steps = vec![step(before)];
+            let none = BTreeMap::new();
+            let attempts = delete_sensitive(&[target(1)], &mut steps, &mut [], &none, "r-1");
+            assert_eq!(attempts.len(), 1);
+            assert!(attempts[0].recorded);
+            assert_eq!(steps[0].artifacts.len(), 1);
+            let a = &steps[0].artifacts[0];
+            assert_eq!((a.sha256.as_deref(), a.deleted), (sha256, false));
+            assert!(a.sensitive && a.role == "produced", "{a:?}");
+            assert!(
+                a.detail.as_deref().is_some_and(|d| d.contains("gone")),
+                "{a:?}"
+            );
+            assert_eq!(steps[0].warnings.len(), 1);
+            assert_eq!(steps[0].warnings[0].code, NOT_DELETED);
+        }
+    }
+
+    #[test]
+    fn a_target_without_a_step_record_is_returned_for_the_journal_d194() {
+        let mut main = vec![step(serde_json::json!([]))];
+        let none = BTreeMap::new();
+        let targets = [target(2), target(1)];
+        let attempts = delete_sensitive(&targets, &mut main, &mut [], &none, "r-1");
+        let told: Vec<_> = attempts.iter().map(|a| (a.n, a.recorded)).collect();
+        assert_eq!(told, [(2, false), (1, true)]);
+        assert!(attempts.iter().all(|a| !a.deletion.deleted()));
+        assert_eq!(main[0].artifacts.len(), 1);
     }
 }

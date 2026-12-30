@@ -25,6 +25,8 @@ Amended for P7 (2026-12-29): D190 in section 9.2; D191 in sections 9.2, 9.3, 10.
 D192 in sections 9.4, 11.6 and 12.2; D193 in sections 9.3, 10.2, 10.6, 10.7, 12.3 and 12.4;
 sections 19, 21 and 22.
 
+Amended for P8 (2026-12-30): D194 in sections 11.8 and 12.3; D195 in section 9.4; sections 9.5, 19, 21 and 22.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -921,9 +923,10 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
   - In a line of several rows, which is longer than 32767 columns, the marker fills the cells of the match and is cut off
     when it is longer, for the rows after it must stay where they are.
   - At most 50 x 64 KiB are held. At that limit the rules are applied to what is there, and it is stored.
-- Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value. The rules
-  go over a value one after the other. When two rules match text that overlaps, the marker of the first can hide the rest of
-  a longer match of the second, and that rest is recorded (O28).
+- Gate actual values written to the record are redacted with the same rules; gates evaluate the in-memory value. Every rule
+  looks at the value as it came, never at the marker of another rule. Matches that overlap become one place with one marker:
+  that of the rule with the longest match in it, and at equal length of the first rule. Matches that only touch stay apart.
+  Each rule counts its own matches, and an empty match replaces nothing (D195).
 - Why a step or a check did not run is redacted before it is recorded or shown; a PTY spawn error names the program,
   never the command line (D139).
 - The operator's screen in passthrough is not redacted.
@@ -941,7 +944,8 @@ line may be missing, a tab is drawn as spaces, and control characters are gone (
   the process group and is not killed; on Windows the job allows no breakaway. Processes a step starts on a remote
   host through its executor are unaffected. A process that escaped and holds a stream keeps the step waiting for 5
   seconds at most (D147, section 9.2). When the kill failed and the step's own process lives on, ordo waits for it
-  without a limit, for what it uses is released after that.
+  without a limit, for what it uses is released after that. A process in a WSL distro gets SIGHUP when ordo kills its
+  `wsl.exe`; one that ignores that signal lives on, and can still write after its step ended (V55, O30).
 - Timeout and cancel hold until the step's process has ended, also when it closed its streams (D147).
 - Timeout (`timeout`, no default): on expiry kill, outcome `failed` (local) or `unknown_on_target` (remote). A
   polling script bounds its own loop; the timeout is the backstop above it. A timeout that does not parse at run time
@@ -1673,7 +1677,8 @@ after a crash none exists. Therefore:
   `\\wsl.localhost\...` hold; deleting a symlink there fails with os error 3, handled by D59). A missing file fails
   the step.
 - Before a consuming step, ordo hashes again; a mismatch fails the step without spawning it.
-- `sensitive = true`: deleted after the run ends on every exit path and first in crash recovery; never readable
+- `sensitive = true`: every sensitive artifact that a spawned step declares is deleted after the run ends on every exit
+  path, whatever the step's rc, outcome or hashing, and first in crash recovery; never readable
   through the agent CLI. The files themselves are protected only by Claude Code deny rules, not by ordo.
 
 In detail (D43, D42):
@@ -1695,8 +1700,13 @@ In detail (D43, D42):
   `symlink_metadata` per component and never descends into a symlink; it removes files and symlinks (a symlink through
   `argv_prefix` where D59 requires it), then the directories, bottom-up. Files no step declared go too, or the run
   could never be pruned. Nothing outside `<run-id>` is touched (D120).
-- Sensitive artifacts are deleted after the finally steps. A deletion that fails is recorded (`deleted: false`, a
-  warning), and `ordo status` and `ordo doctor` list the leftover files. A file already absent is `deleted: true`
+- Sensitive artifacts are deleted after the finally steps. The targets are what the spawned steps declare in the approved
+  plan, not what was hashed: a step that failed can have written its file (D194). A step counts as spawned from the moment
+  ordo is about to start its process. Every attempt is recorded, also for a file that was never hashed: its record has the role
+  `produced` and no `sha256`. An attempt for a step without a record goes into the journal as `artifact-deleted`. A deletion
+  that fails is recorded (`deleted: false`, a
+  warning), and `ordo status` and `ordo doctor` list the leftover files. A directory at the path is not deleted: it stays a
+  leftover until it is removed by hand or by `ordo prune`. A file already absent is `deleted: true`
   with detail `already-absent`, also when a directory on its path is gone. A run whose journal, record or directory
 cannot be read is listed as unreadable, never as clean. Leftovers are retried at every operator-client start (section 11.6, D85); the
   outcome goes into the run's journal as `artifact-deleted`, and `record.json` is never rewritten.
@@ -1705,7 +1715,9 @@ cannot be read is listed as unreadable, never as clean. Leftovers are retried at
   hashing (`artifact-missing`) and is never deleted through, because `rm` and `remove_file` follow parent links out
   of the root. A final-component symlink is removed with the fixed argv `rm -f -- <root>/<run-id>/<path>` through `argv_prefix`, or with
   `remove_file` when there is no prefix (a UNC `remove_file` on a WSL symlink fails with os error 3, V4); the `rm`
-  runs within `artifacts.timeout` (D99), a timeout leaving the file `deleted: false`. Any failure
+  runs within `artifacts.timeout` (D99), a timeout leaving the file `deleted: false`. After the `rm` ordo looks at the link
+  again, for `rm -f` also exits 0 when it removed nothing: a link that is still there is `deleted: false` (D194). Only the link
+  is removed, never what it points to. Any failure
   is recorded as `deleted: false` plus a warning, and `ordo status` and `ordo doctor` list it.
 
 ## 12. Records
@@ -1783,7 +1795,8 @@ main phase ended), written when the run arrives at a finally step, before that s
     "vars": [ { "name": "...", "value": "..." } ],
     "warnings": [ { "code": "foreign-nonce", "detail": "..." } ],
     "redactions": { "age-key": 0 }, "lossy_chars": 0,
-    "artifacts": [ { "name": "plan", "sha256": "...", "role": "produced|consumed", "deleted": true } ],
+    "artifacts": [ { "name": "plan", "sha256": "...", "role": "produced|consumed", "deleted": true, "sensitive": true },
+                   { "name": "key", "role": "produced", "deleted": true, "sensitive": true, "detail": "already-absent" } ],
     "output": { "out": { "bytes": 0, "lines": 0, "sha256": "..." }, "err": { ... } }
   } ],
   "finally": [ ... same shape ... ],
@@ -1815,6 +1828,9 @@ main phase ended), written when the run arrives at a finally step, before that s
   holds): kind `probe`; `refresh: { "id", "sha256" }`; `probe: { "id", "value", "definition_sha256" }`, with `value`
   null without `for_each`; `choices_run`, the run that holds the record of the command that gave the value (D149). The
   run reasons `lock-busy`, `lock-order`, `blackout` and `refresh-cancelled`.
+- P8 change (D194): `artifacts[].sha256` is absent when the artifact was not hashed; record_schema stays 1. A record with
+  every `sha256` keeps its release hash. ordo 0.1.0-rc.3 and older cannot read a record without one, and list its run as
+  unreadable.
 - Steps without a process (D72): the fields that only a process has (`executor`, `handoff`, `io`, `killed`,
   `normaliser`, `lossy_chars`, `output`) are optional in record_schema 1 and absent for approve steps and for run
   steps that were never spawned. Steps that ran carry them as before.
@@ -2977,6 +2993,17 @@ P7 is a repair, up to the pre-release `0.1.0-rc.3`, in one pull request (`P7-T<n
 | P7-T6 | the version `0.1.0-rc.3` and the generated plugin | the gate and the audit |
 | P7-T7 | the closing documents: the handover, the roadmap, O28 and O29 | read |
 
+P8 is a repair, up to the pre-release `0.1.0-rc.4`, in one pull request (`P8-T<n>`):
+
+| Task | Contents | Proof |
+|---|---|---|
+| P8-T1 | this amendment, the decisions D194 and D195, and the probe of V55 | read; the numbers of the probe |
+| P8-T2 | the sensitive artifacts of every spawned step are deleted, whatever its end (D194) | twelve cases through the real binary: the file, the record, `status` and `doctor` |
+| P8-T3 | a symlink counts as deleted only when it is gone (D194) | an `rm` that exits 0 and removes nothing |
+| P8-T4 | the redaction of a value looks at the value as it came (D195) | two overlapping rules, in both orders; a partial overlap |
+| P8-T5 | `CLAUDE.md`: the two proposals of P7's retro | read |
+| P8-T6 | the version `0.1.0-rc.4` and the generated plugin | the gate and the audit |
+
 ## 20. First-consumer needs (acceptance map)
 
 Needs are described without the consumer's files. Real acceptance is the consumer's adoption, later, in that project.
@@ -3030,9 +3057,12 @@ O26: a blackout window has no hourly form; "every hour from :15 to :25" needs 24
 O27: an executor whose program does routed and unrouted work cannot be marked `routed`, because the deny rule covers the
 program's name (sections 6.3 and 14.4).
 
-O28: a gate value or info that two overlapping rules match keeps the rest of the longer match (section 9.4).
+O28: a gate value or info that two overlapping rules match keeps the rest of the longer match. Closed by D195 (section 9.4).
 
 O29: a secret with an escape sequence inside it that is then partly drawn over is not recognised (section 9.4).
+
+O30: a process in a WSL distro that ignores SIGHUP outlives the kill of its step, and can write a sensitive artifact again
+after ordo deleted it (sections 9.5 and 11.8, V55).
 
 ## 22. VERIFY list
 
@@ -3092,6 +3122,7 @@ O29: a secret with an escape sequence inside it that is then partly drawn over i
 | V52 | a session takes its plugins from the folder of `CLAUDE_CONFIG_DIR` too | 15.7 |
 | V53 | the version of gh that verifies the attestation of an immutable release | 15.6 |
 | V54 | how ConPTY draws empty lines, long output and wide lines | 9.3 |
+| V55 | whether a step's Linux process dies when ordo kills its `wsl.exe` | 9.5, 11.8 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31
@@ -3103,6 +3134,7 @@ and V51 are open, and nothing relies on them. V52 is settled (2026-12-27): yes.
 For P5 (2026-12-28): V16 is settled, for a probe repository and then for ordo's own pre-release, on mise 2026.9.16. V53 is
 open, and nothing relies on it.
 For P7 (2026-12-29): V54 is settled on Windows 11 build 26300. V18 is settled at the first consumer.
+For P8 (2026-12-30): V55 is settled in WSL Debian: yes, unless the process ignores SIGHUP (O30).
 
 P1 needs these settled: V4, V7, V8, V9, V17, V21, V25 and V35 (V21 and V25 settled 2026-12-19, V35 2026-12-20; V33
 probed 2026-12-19 without a trigger, so the D27 note stays open). Fixtures for V7, V8 and V9 come from Rens running generic
