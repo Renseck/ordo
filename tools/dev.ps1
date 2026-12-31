@@ -10,13 +10,16 @@ The one way an agent runs cargo, repeats, WSL and CI pushes (D144). Own options 
   repeat -Test <name> -Count <n> -Question <text> [-Expect fail] [-Minutes 10] [cargo test options, such as -p <crate>]
                             -Expect fail: a planned red run; it is no failure of the test, and red when nothing fails.
                             The time is for all runs together; one that still runs then is killed
-  stress [-Copies 6] [-Runs <n>] [-Minutes 30] [cargo test options, such as -p ordo-cli --test console]
-                            the test programs of ordo-cli 12 times each and ordo-tui's 60 times, six at once. Only
-                            one with six copies or more, without -Runs and cargo options, counts for a pull request.
+  stress [-Full] [-Copies 6] [-Runs <n>] [-Minutes 10] [cargo test options, such as -p ordo-cli --test console]
+                            the short one, for a pull request: the test programs of ordo-cli and ordo-tui 3 times each,
+                            six at once. -Full: 12 times each, installers 3 times, 30 minutes; a green one counts as a
+                            short one too, never the other way round (D199). Only one with six copies or more, without
+                            -Runs and cargo options, counts.
                             It does not catch: races that only Linux has, defects that need a stall, and races that
                             are rarer than its runs. Green says "not seen", not "not there". A red run is told at once,
                             and no run starts after it. It runs beside CI, right after the push; when CI is red, stop it
-                            (D186). A green one of a tree that differs only in .github/workflows counts (D178)
+                            (D186). A green one counts for a tree that differs only in .github/workflows, docs, *.md in
+                            the root and ordo's own version (D199)
   debian <sh command>       in WSL Debian, in a folder of its own under /tmp
   kit audit|verify|conformance ...
                             the vendored integration-kit on this clone; it calls cargo itself (D166). No eval: that
@@ -97,14 +100,58 @@ function Get-Green([string]$Command) {
         Where-Object { $_.tree -eq $tree -and $_.toolchain -eq $toolchain } | Select-Object -Last 1
 }
 
-# A green stress of this tree, or of one that differs from it only in the workflows, which no test program has (D178).
-function Get-Stressed {
-    foreach ($run in Read-Runs | Where-Object { $_.command -eq 'stress' -and $_.exit -eq 0 -and $_.toolchain -eq $toolchain }) {
-        if ($run.tree -eq $tree) { return $run }
-        # Without renames: a file that moves into the workflows would show its new name only.
-        $files = git diff --name-only --no-renames $run.tree $tree 2>$null
-        if (-not $LASTEXITCODE -and -not ($files -notlike '.github/workflows/*')) { return $run }
+# A file of a tree, byte for byte: PowerShell would split it into lines, and lose how they end.
+function Get-Blob([string]$Of, [string]$Path) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git', [string[]]('-C', $root, 'cat-file', 'blob', "${Of}:$Path"))
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::Latin1
+    $process = [Diagnostics.Process]::Start($start)
+    $text = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode) { throw "git has no $Path in $Of" }
+    $text
+}
+
+# The three files that hold ordo's own version, and where it is in each: between the two groups.
+$versioned = @{
+    'Cargo.toml'                             = '(?m)(^version = ")([^"\r\n]+)("\r?$)'
+    'Cargo.lock'                             = '(?m)(^name = "ordo-[a-z]+"\r?\nversion = ")([^"\r\n]+)("\r?\n(?!source = ))'
+    'claude-plugin/.claude-plugin/plugin.json' = '(?m)(^  "version": ")([^"\r\n]+)(",?\r?$)'
+}
+
+# Such a file without ordo's version, or nothing when it does not hold that one version and no other in these places.
+function Get-Unversioned([string]$Of, [string]$Path) {
+    $toml = [regex]::Matches((Get-Blob $Of 'Cargo.toml'), $versioned['Cargo.toml'])
+    if ($toml.Count -ne 1) { return }
+    $text = Get-Blob $Of $Path
+    $found = [regex]::Matches($text, $versioned[$Path])
+    if (-not $found.Count -or ($found | Where-Object { $_.Groups[2].Value -cne $toml[0].Groups[2].Value })) { return }
+    if ($Path -ne 'Cargo.lock' -and $found.Count -ne 1) { return }
+    [regex]::Replace($text, $versioned[$Path], '$1$3')
+}
+
+# Whether nothing between two trees can add a race: only workflows, documents and ordo's own version differ (D199). In doubt
+# it can.
+function Test-SameRaces([string]$Old, [string]$New) {
+    # Without renames: a file that moves would show its new name only.
+    $changes = @(git -C $root diff --raw --no-renames $Old $New 2>$null)
+    if ($LASTEXITCODE) { return $false }
+    foreach ($change in $changes) {
+        if ($change -cnotmatch '^:(\d+) (\d+) \S+ \S+ ([A-Z])\t(.+)$') { return $false }
+        $before, $after, $kind, $path = $Matches[1..4]
+        if ($path -clike '.github/workflows/*' -or $path -clike 'docs/*' -or $path -cmatch '^[^/]+\.md$') { continue }
+        if ($path -cnotin $versioned.Keys -or $kind -cne 'M' -or $before -ne $after) { return $false }
+        $was, $is = (Get-Unversioned $Old $path), (Get-Unversioned $New $path)
+        if (-not $was -or $was -cne $is) { return $false }
     }
+    $true
+}
+
+# A green stress that counts for this tree. A full one counts as a short one, never the other way round.
+function Get-Stressed([switch]$Full) {
+    $enough = $Full ? @('stress -Full') : @('stress', 'stress -Full')
+    Read-Runs | Where-Object { $_.command -cin $enough -and $_.exit -eq 0 -and $_.toolchain -eq $toolchain } |
+        Where-Object { $_.tree -eq $tree -or (Test-SameRaces $_.tree $tree) } | Select-Object -Last 1
 }
 
 function Add-Ledger([hashtable]$Entry) {
@@ -423,7 +470,9 @@ function Get-Program([string[]]$Words) {
 }
 
 function Invoke-Stress {
-    $given = @{ '-Copies' = 6; '-Runs' = 0; '-Minutes' = 30 }; $more = [Collections.Generic.List[string]]$rest
+    $more = [Collections.Generic.List[string]]$rest
+    $full = $more.Remove('-Full')
+    $given = @{ '-Copies' = 6; '-Runs' = 0; '-Minutes' = $full ? 30 : 10 }
     foreach ($name in @($given.Keys)) {
         $at = $more.IndexOf($name)
         if ($at -lt 0) { continue }
@@ -432,9 +481,13 @@ function Invoke-Stress {
         $given[$name] = $n; $more.RemoveRange($at, 2)
     }
     $runs = $given['-Runs']
-    $command = $runs -or $more -or $given['-Copies'] -lt 6 ? "stress $rest" : 'stress'
-    $done = $command -eq 'stress' ? (Get-Stressed) : (Get-Green $command)
-    if ($done) { Write-Host "dev: $command passed for the test programs of this tree at $($done.at); log $($done.log)"; exit 0 }
+    $counts = -not ($runs -or $more.Count -or $given['-Copies'] -lt 6)
+    $command = $counts ? "stress$($full ? ' -Full' : '')" : "stress $rest"
+    $done = $counts ? (Get-Stressed -Full:$full) : (Get-Green $command)
+    if ($done) {
+        Write-Host "dev: '$($done.command)' of tree $($done.tree) was green at $($done.at), and counts here; log $($done.log)"
+        exit 0
+    }
     Assert-Fresh $command @()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $programs = @(Get-Program ($more ? $more : @('-p', 'ordo-cli', '-p', 'ordo-tui')))
@@ -444,10 +497,13 @@ function Invoke-Stress {
     $env:INSTA_UPDATE = 'no'
     # A red run is told at once, and no run starts after it: this stress cannot be green any more.
     $seen = [hashtable]::Synchronized(@{ red = $false })
-    # The copies of one program run next to each other.
-    $all = foreach ($p in $programs) { foreach ($n in 1..($runs ? $runs : $p.Crate -eq 'ordo-tui' ? 60 : 12)) { $p } }
+    # The copies of one program run next to each other. installers takes minutes, most of them to start programs.
+    $all = foreach ($p in $programs) {
+        $times = $runs ? $runs : $full -and $p.Name -ne 'ordo-cli/installers' ? 12 : 3
+        foreach ($n in 1..$times) { $p }
+    }
     $job = $all | ForEach-Object -ThrottleLimit $given['-Copies'] -AsJob -Parallel {
-        $result = [pscustomobject]@{ Name = $_.Name; State = 'unfinished'; Passed = 0; Failed = @(); Text = '' }
+        $result = [pscustomobject]@{ Name = $_.Name; State = 'unfinished'; Passed = 0; Failed = @(); Text = ''; Seconds = 0 }
         $left = ($using:end - (Get-Date)).TotalMilliseconds
         $seen = $using:seen
         if ($left -le 0 -or $seen.red) { return $result }
@@ -455,6 +511,7 @@ function Invoke-Stress {
         $start.WorkingDirectory = $_.Dir
         $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
         $start.StandardOutputEncoding = $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         $process = [Diagnostics.Process]::Start($start)
         $process.StandardInput.Close()
         $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
@@ -462,6 +519,7 @@ function Invoke-Stress {
         if (-not $ended) { $process.Kill($true) }
         $result.Text = "$($out.Result)$($err.Result)"
         if (-not $ended) { return $result }
+        $result.Seconds = $clock.Elapsed.TotalSeconds
         $result.State = $process.ExitCode ? 'red' : 'green'
         if ($result.Text -match '(?m)^test result: \w+\. (\d+) passed') { $result.Passed = [int]$Matches[1] }
         if ($process.ExitCode) {
@@ -477,9 +535,10 @@ function Invoke-Stress {
     $results | ForEach-Object { "== $($_.Name): $($_.State)"; $_.Text } | Set-Content $log
     $unfinished = @($results | Where-Object State -eq 'unfinished').Count
     $failed = @($results.Failed)
-    foreach ($group in $results | Group-Object Name) {
+    # The most expensive last.
+    foreach ($group in $results | Group-Object Name | Sort-Object { ($_.Group.Seconds | Measure-Object -Sum).Sum }) {
         $ran = @($group.Group | Where-Object State -ne 'unfinished')
-        Write-Host "dev: $($group.Name): $($ran.Count) of $($group.Count) runs, $(@($ran | Where-Object State -eq 'red').Count) red"
+        Write-Host "dev: $($group.Name): $($ran.Count) of $($group.Count) runs, $(@($ran | Where-Object State -eq 'red').Count) red, $([Math]::Round(($ran.Seconds | Measure-Object -Sum).Sum)) s"
         if ($ran -and -not ($ran | Where-Object { $_.Passed -or $_.Failed })) { $failed += "$($group.Name): no test ran" }
     }
     $failed | Group-Object | Sort-Object Count -Descending | ForEach-Object { Write-Host "dev: failed $($_.Count) times: $($_.Name)" }

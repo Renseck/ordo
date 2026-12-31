@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186)
+## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186, D199)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -3004,7 +3004,7 @@ still count. (S15.7)
 
 Rationale: the number says nothing about what the agent may do, and every release would cost six sessions.
 
-## D178 A change in the workflows needs no second stress (amends D145; amended by D186)
+## D178 A change in the workflows needs no second stress (amends D145; amended by D186, D199)
 
 Decision: `push-review` also takes a green stress of a tree that differs from the pushed one only below
 `.github/workflows`.
@@ -3128,7 +3128,7 @@ after a failure of GitHub.
 - `gh ruleset` can only read today. It is stopped by what may pass and not by what may not, like the other two, so that a
   verb which `gh` gets later is stopped too.
 
-## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183)
+## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183; amended by D199)
 
 Decision (Rens, 2026-12-29, from the retro of P5):
 
@@ -3399,3 +3399,26 @@ Rejected:
 
 - The digits next to the prompt: they could be typed without going to the end of the document.
 - A space after the 8th digit: the hash would no longer be copied or found as one word.
+
+## D199 A short stress and a full one, and which trees one counts for (amends D145, D178, D186)
+
+Decision:
+
+- `dev.ps1 stress` is the short one: every test program of ordo-cli and ordo-tui 3 times, six at once, 10 minutes at most.
+- `stress -Full` runs them 12 times each, `installers` 3 times, 30 minutes at most. A green full one counts as a short one,
+  never the other way round.
+- A green stress also counts for a tree that differs from its own only in `.github/workflows/`, `docs/`, `*.md` in the root,
+  and ordo's own version in `Cargo.toml`, `Cargo.lock` and `claude-plugin/.claude-plugin/plugin.json`. Those three are compared
+  byte for byte with only that version taken out. In doubt it does not count: another mode, another line ending, a file that
+  git cannot read.
+
+Rationale: PR 34 and rc.6 cost three stress runs of 30 minutes. The second ran for one line in `docs/roadmap.md`
+(`c3c70b5..f974671`), the third for the version number (`f974671..a03dd90`). Neither can add a race. ordo-tui's 60 runs were 46%
+of the time and the 12 of `installers` 17%, by the log of 2026-12-31 17:12.
+
+D178 rejected files outside the workflows, because some tests read documents. Such a read gives the same result every time, so
+the gate and CI cover it; the stress is for races.
+
+Rejected:
+
+- Taking out the version wherever it stands in those files: a crate of somebody else can have the same one.
