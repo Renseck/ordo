@@ -9,7 +9,10 @@
 //! shared crate (D2).
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
+
+/// How much of a shell's stderr a message has, in characters.
+const STDERR: usize = 300;
 
 /// A shell ordo can quote for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +116,7 @@ fn locate_pwsh() -> Result<PathBuf, String> {
     match major {
         Ok(major) if out.status.success() && major >= 7 => Ok(PathBuf::from("pwsh")),
         Ok(major) => Err(format!("PowerShell {major} is older than 7")),
-        Err(_) => Err("`pwsh` did not report its version".to_owned()),
+        Err(_) => Err(no_version("pwsh", &out)),
     }
 }
 
@@ -135,8 +138,19 @@ fn locate_windows_powershell() -> Result<PathBuf, String> {
     match major {
         Ok(5) if out.status.success() => Ok(PathBuf::from("powershell.exe")),
         Ok(major) => Err(format!("powershell.exe reported version {major}, not 5")),
-        Err(_) => Err("`powershell.exe` did not report its version".to_owned()),
+        Err(_) => Err(no_version("powershell.exe", &out)),
     }
+}
+
+/// Why `program` gave no version: how it ended and the start of its stderr, with control characters
+/// escaped. Only [`for_test`] prints it; `ordo doctor` drops the reason (D204).
+fn no_version(program: &str, out: &Output) -> String {
+    let stderr = crate::visible::field(String::from_utf8_lossy(&out.stderr).trim());
+    let start: String = stderr.chars().take(STDERR).collect();
+    format!(
+        "`{program}` did not report its version ({}); stderr: \"{start}\"",
+        out.status
+    )
 }
 
 /// For tests: the shell's path, or `None` after printing why it is skipped. With
@@ -151,5 +165,45 @@ pub fn for_test(shell: Shell) -> Option<PathBuf> {
             eprintln!("skipped: {shell:?} unavailable: {why}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{ExitStatus, Output};
+
+    #[cfg(unix)]
+    fn ended_with_3() -> (ExitStatus, &'static str) {
+        use std::os::unix::process::ExitStatusExt;
+        (ExitStatus::from_raw(3 << 8), "exit status: 3")
+    }
+
+    #[cfg(windows)]
+    fn ended_with_3() -> (ExitStatus, &'static str) {
+        use std::os::windows::process::ExitStatusExt;
+        (ExitStatus::from_raw(3), "exit code: 3")
+    }
+
+    #[test]
+    fn a_shell_without_a_version_tells_how_it_ended_and_the_start_of_its_stderr_d204() {
+        let (status, ended) = ended_with_3();
+        let told = |stderr: &[u8]| {
+            let out = Output {
+                status,
+                stdout: Vec::new(),
+                stderr: stderr.to_vec(),
+            };
+            super::no_version("pwsh", &out)
+        };
+        let head = format!("`pwsh` did not report its version ({ended}); stderr: ");
+        assert_eq!(told(b""), format!("{head}\"\""));
+        assert_eq!(
+            told(b"\x1b[31mno\r\nmemory\n"),
+            format!("{head}\"\\x1b[31mno\\r\\nmemory\"")
+        );
+        assert_eq!(
+            told("\u{e9}".repeat(301).as_bytes()),
+            format!("{head}\"{}\"", "\u{e9}".repeat(300))
+        );
     }
 }

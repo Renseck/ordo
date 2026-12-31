@@ -3486,3 +3486,28 @@ Decision (Rens, 2026-12-31):
   commit of the same pull request.
 
 Rationale: each of the three cost a round of gate, CI and stress for PR 34 and rc.6 without a line of code in it.
+
+## D203 A test waits for ConPTY's question on Windows only (amends D22)
+
+Decision: `pty_of` of the tests waits for `ESC[6n` and answers it on Windows only. On Linux a test goes on as soon as the program
+has started.
+
+A test on Linux that turns out to need time gets a wait for the state that it needs, never a sleep and never a longer limit.
+
+Rationale: only ConPTY asks for the cursor. On Linux every start of a terminal waited the whole 5 s for a question that never
+comes. The job on Ubuntu took 667 and 660 s before (CI runs 53010953994 and 53032793676) and 294 s after (53032861318); the one of
+musl 699 and 662 s before and 304 s after (53032874919).
+
+The wait hid no race that a trial could find: the 25 test programs that start a terminal ran 20 times each on glibc and on musl, half
+of them three at once, 1000 runs in all. None was red and no key was sent again (run 53032875123).
+
+## D204 A PowerShell without a version tells how it ended (O32)
+
+Decision: when `pwsh` or `powershell.exe` gives no version, the message has how the process ended and the start of its stderr, 300
+characters at most, with control characters escaped as in D110.
+
+Rationale: 13 tests on one runner of CI were red with "did not report its version" and nothing else, so nobody knows why (O32).
+
+The text reaches the tests only. `locate` has two callers: `for_test`, which prints it, and `ordo doctor`, which drops the reason
+and gives no path (`crates/ordo-operator/src/facts.rs`). So it is in no answer to an agent and in no record. A caller that shows
+the reason must leave stderr out.

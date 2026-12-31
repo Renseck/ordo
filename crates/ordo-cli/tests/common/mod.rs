@@ -401,9 +401,11 @@ impl Fixture {
             let _ = drained_tx.send(());
         });
         let reader = reader.unwrap_or_else(|e| panic!("{e}"));
-        if dsr_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .is_ok()
+        // Only ConPTY asks for the cursor, and the child does not run until it has the answer (D22, D203).
+        if cfg!(windows)
+            && dsr_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok()
         {
             let _ = writer.write_all(b"\x1b[1;1R");
         }
