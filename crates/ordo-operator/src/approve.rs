@@ -915,7 +915,8 @@ fn show(p: &Prepared, sub: &str, project: &Project, human: &mut dyn Sink) {
     );
     say!(human, "{rule}\nstep text:\n{rule}");
     put!(human, "{}", p.text);
-    say!(human, "{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!(human, "{rule}");
+    human.document_hash("document sha256", &p.doc_sha256);
 }
 
 /// `ordo release <run>`: the human releases a record to the agent (spec 12.4).

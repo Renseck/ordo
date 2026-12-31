@@ -108,8 +108,9 @@ enforcement (spec 14.3).
 `interrupted`; nothing runs), lists the queue, takes the chosen block and shows the approval view: the step text in
 full (preamble and script), the executor, the tree with HEAD and dirty status, locks, timeout, expected rc, gates,
 `no_gates`, outcomes, lints and the release requirement, then the document's sha256. The human types its first 8 hex
-digits to approve, or `n` to decline. The run then executes in that terminal; pipe output is shown as it arrives, a
-`tty` block gets the terminal (raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
+digits to approve, or `n` to decline; they are bold and underlined in the hash, in line mode and in the console
+(D198). The run then executes in that terminal; pipe output is shown as it arrives, a `tty` block gets the terminal
+(raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
 `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program and Ctrl-] asks (D24). A failed waivable gate
 asks for a note; an empty note does not waive. The command exits with the run's code, as `wait` would.
 

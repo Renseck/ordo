@@ -339,6 +339,10 @@ impl<H: Human> Sink for Attended<H> {
     fn err(&mut self, text: &str) {
         self.human.err(text);
     }
+
+    fn document_hash(&mut self, label: &str, sha256: &str) {
+        self.human.document_hash(label, sha256);
+    }
 }
 
 impl<H: Human> Human for Attended<H> {

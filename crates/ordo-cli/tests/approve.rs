@@ -65,6 +65,29 @@ fn the_human_approves_by_hash_and_the_block_runs() {
 }
 
 #[test]
+fn the_digits_to_type_are_marked_and_the_text_stays_the_same_d198() {
+    let shown = |tag: &str, env: &[(&str, &str)]| {
+        let f = Fixture::new(tag);
+        let id = submit(&f, PASSING);
+        let mut pty = f.pty_of(&["approve", &id], 140, 40, env);
+        let text = pty.expect("approve: type the first 8 hex digits");
+        let hash = document_hash(&text);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{text}");
+        pty.type_line("n");
+        assert_eq!(pty.wait(), 5, "{}", pty.text());
+        let bytes = String::from_utf8_lossy(&pty.bytes()).into_owned();
+        (bytes, hash)
+    };
+    // The escape sequence between the digits and the rest is what marks them.
+    let (bytes, hash) = shown("marked", &[("TERM", "xterm-256color")]);
+    let (digits, rest) = hash.split_at(8);
+    assert!(bytes.contains(digits) && bytes.contains(rest), "{bytes}");
+    assert!(!bytes.contains(&hash), "{bytes}");
+    let (bytes, hash) = shown("marked-dumb", &[("TERM", "dumb")]);
+    assert!(bytes.contains(&hash), "{bytes}");
+}
+
+#[test]
 fn declining_rejects_the_run() {
     let f = Fixture::new("decline");
     let id = submit(&f, PASSING);

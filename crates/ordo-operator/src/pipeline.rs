@@ -936,7 +936,8 @@ pub fn show(p: &PPrepared, project: &Project, human: &mut dyn Sink) {
             "none"
         }
     );
-    say!(human, "{rule}\ndocument sha256: {}", p.doc_sha256);
+    say!(human, "{rule}");
+    human.document_hash("document sha256", &p.doc_sha256);
 }
 
 /// What a recovery document adds to the view (spec 11.6, D47, D91, D92).
@@ -1145,7 +1146,14 @@ pub fn show_step_document(doc: &Value, human: &mut dyn Sink) -> String {
         say!(human, "{name}: {value}");
     }
     let sha = sha256_hex(doc.to_string().as_bytes());
-    say!(human, "{rule}\nstep document sha256: {sha}");
+    say!(human, "{rule}");
+    let label = "step document sha256";
+    if output_changed(doc) {
+        // Nothing approves it, so there are no digits to mark.
+        say!(human, "{label}: {sha}");
+    } else {
+        human.document_hash(label, &sha);
+    }
     sha
 }
 

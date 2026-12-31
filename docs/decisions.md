@@ -315,7 +315,7 @@ Rejected:
 
 - Deriving them at render time: the project config may have changed since the run.
 
-## D20 Modules with unsafe code (hard rule 11) (amended by D131, D190)
+## D20 Modules with unsafe code (hard rule 11) (amended by D131, D190, D197)
 
 Decision: `unsafe` is allowed only in these modules, each with its reason:
 
@@ -1641,7 +1641,7 @@ Rejected:
 - One request that cancels whatever the run is at: one meant for a main step would kill the clean-up it arrives at.
 - The step in each `blocked` event: it leaves the time between waits, a tree check for one, without a step.
 
-## D108 console.toml for the console's view defaults
+## D108 console.toml for the console's view defaults (amended by D197)
 
 Decision: the console's view defaults live in `console.toml` next to `config.toml`, with its own type
 (`deny_unknown_fields`, `schema = 1`). It holds view keys only (`log_stream`, `log_mode`, `log_follow`, `log_tail`,
@@ -3359,3 +3359,43 @@ Rejected:
 
 - `ESC[2J`: a terminal may erase the text instead of keeping it, and that can be the human's own from before ordo.
 - To stay on the alternate screen: it has no scrollback, so the start of a long output is gone.
+
+## D197 A sound when an entry comes into the queue (amends D20, D108)
+
+Decision (Rens): the console plays a short sound for a new entry of the queue. `queue_sound` in `console.toml` is `every` (the
+default), `first` (only when the queue was empty) or `off`. (S17.6, S17.8)
+
+- On Windows it is `PlaySoundW` of `winmm.dll`, declared by hand, in the module `ordo-tui::sound`: the fourth module that may use
+  `unsafe`, for that one call. Elsewhere it is the terminal's bell.
+- The sound is ordo's own, made by calculation, so it has no license of another: 0.45 s, 22050 Hz, 16 bit, mono, peak at 35%.
+  Two notes, 523.25 Hz at 0 s and 783.99 Hz at 0.07 s, that decay with e^-11t and e^-10t, each with its second harmonic at
+  12% that decays twice as fast; a rise of 6 ms, and a fade over the last 50 ms.
+- `queue_sound` is the first key of `console.toml` that is not about the drawing. As D108 asks, it changes no gate, prompt,
+  execution, policy or record.
+
+Rationale: a submission waits until the human looks, and nothing told them to. `every` is the default because with `first` one
+entry that is left in the queue silences all that come after it.
+
+Rejected:
+
+- The terminal's bell on Windows too: the terminal chooses that sound, and it cannot be written while a tty step has the
+  terminal.
+- An audio crate: many dependencies, and ALSA for the static musl build.
+- A sound file of the user's choice: one more path that can be wrong, and nobody asked for it.
+
+## D198 The digits to type are marked in the document's hash
+
+Decision (Rens): of the sha256 that a hash question asks for, the first 8 digits are bold, underlined and in the colour of
+`needs you`; the rest is dim. In the console and in line mode. (S13.1, S17.5)
+
+Rationale: the human had to count 8 of 64 digits.
+
+- The console marks the hash that the question holds, not a place in the text, so a script that prints `document sha256: ` with
+  a hash of its own gets no mark. A script cannot hold the hash of the document that it is part of.
+- In line mode the code that prints the hash marks it; the text of the document goes through the escapes of D110 as before.
+- The gate is the same: the digits are at the end of the document only.
+
+Rejected:
+
+- The digits next to the prompt: they could be typed without going to the end of the document.
+- A space after the 8th digit: the hash would no longer be copied or found as one word.

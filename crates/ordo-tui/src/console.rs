@@ -1254,7 +1254,9 @@ impl Console {
             Some(View::Flow(pane)) => {
                 let mut flows = self.flows.iter();
                 if let Some(flow) = flows.find(|f| f.id == pane.flow) {
-                    pane.draw(f, body, &self.supervisor, flow, theme);
+                    let mut theirs = self.asked.iter().filter(|a| a.flow == flow.id);
+                    let hash = theirs.find_map(|a| a.question.subject.sha256.as_deref());
+                    pane.draw(f, body, &self.supervisor, flow, hash, theme);
                 }
                 return;
             }
