@@ -3495,7 +3495,11 @@ has started.
 A test on Linux that turns out to need time gets a wait for the state that it needs, never a sleep and never a longer limit.
 
 Rationale: only ConPTY asks for the cursor. On Linux every start of a terminal waited the whole 5 s for a question that never
-comes. The starts in the log of CI run 53010953994 make that about 5 minutes of the 11 of each Linux job, by calculation.
+comes. The job on Ubuntu took 667 and 660 s before (CI runs 53010953994 and 53032793676) and 294 s after (53032861318); the one of
+musl 699 and 662 s before and 304 s after (53032874919).
+
+The wait hid no race that a trial could find: the 25 test programs that start a terminal ran 20 times each on glibc and on musl, half
+of them three at once, 1000 runs in all. None was red and no key was sent again (run 53032875123).
 
 ## D204 A PowerShell without a version tells how it ended (O32)
 
