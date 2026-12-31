@@ -3002,7 +3002,7 @@ P5 is one phase, task numbers continuous (`P5-T<n>`):
 What a release is (D172, D173):
 
 - A tag `v<version>` starts `release.yml`. It refuses a tag that is not the version of the workspace, a commit that is not
-  on main, and a commit without a green run of `ci.yml` on main.
+  on main, and a commit without a green run of `ci.yml`, on main or on the pull request that has the same tree (D201).
 - `build.yml` builds each target on its own system, with the release profile, `--locked`, the pinned toolchain and no
   cache. The job that builds also packs, hashes, unpacks and starts the archive. A last job checks the hashes again and
   makes `SHA256SUMS` over every other file.

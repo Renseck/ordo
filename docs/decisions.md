@@ -2912,7 +2912,7 @@ Rejected:
 
 - A time in the past for every copy: git would compare the content of every file at each check.
 
-## D172 A release: the tag makes a draft, the human publishes it (amends D166)
+## D172 A release: the tag makes a draft, the human publishes it (amends D166; amended by D201)
 
 Decision: a tag `v<version>` starts `release.yml`, which refuses it unless the version is that of the workspace, the
 commit is on main, and `ci.yml` was green for that commit on main. It then builds, checks and gathers the files, and makes
@@ -3445,3 +3445,24 @@ Rejected:
 
 - `cargo nextest`: a new tool, for what `dev.ps1` had already.
 - The programs that start the most processes two at a time: `fixtures` took 74 s and 12 keys were sent again.
+
+## D201 The green CI of a pull request stands for its merge commit (amends D172)
+
+Decision (Rens): `release.ps1 check` takes a tag's commit M with a green push run of `ci.yml` on main, as before. When GitHub
+says that there is none, it also takes M when all of these hold:
+
+- M has exactly two parents, P1 and P2;
+- the tree of M is the tree of P2;
+- P1 is an ancestor of P2 (`compare/P1...P2` says `ahead`);
+- `ci.yml` has a green run with `event=pull_request` and `head_sha=P2`.
+
+A question that fails, or an answer that is empty, refuses the tag. A red run on main for such a tree does not block the tag, but
+it is still diagnosed.
+
+Rationale: run 53002092783 on `fb46c06` was red because `pwsh` did not start on one runner, and the same tree had been green in run
+52997291698. The third condition is there because a run of a pull request tests GitHub's merge of head and base, not the head.
+When P1 is in P2, that merge has P2's tree. Tried on the real answers for `fb46c06`: accepted.
+
+Rejected:
+
+- Running the red run again until it is green: it hides what was wrong.

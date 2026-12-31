@@ -219,17 +219,50 @@ fn stub(f: &Fixture, file: &str, text: &str) -> PathBuf {
     stubs
 }
 
-/// Answers the two questions of `check`.
-const GH_PS1: &str = r#"Add-Content $env:STUB_LOG "gh $args"
-if ($env:STUB_FAIL) { exit 1 }
-if ("$args" -match '/compare/') { $env:STUB_STANDS } else { $env:STUB_RUNS }
+/// Answers the questions of `check`; a question that has `STUB_FAIL` in it fails.
+const GH_PS1: &str = r#"$asked = "$args"
+Add-Content $env:STUB_LOG "gh $asked"
+if ($env:STUB_FAIL -and $asked.Contains($env:STUB_FAIL)) { exit 1 }
+if ($asked.Contains('/compare/main...')) { $env:STUB_STANDS }
+elseif ($asked.Contains('event=push')) { $env:STUB_RUNS }
+elseif ($asked.Contains('.parents')) { $env:STUB_MERGE -split ' ' }
+elseif ($asked.Contains('/commits/')) { $env:STUB_TREE }
+elseif ($asked.Contains('/compare/')) { $env:STUB_BETWEEN }
+elseif ($asked.Contains('event=pull_request')) { $env:STUB_PULL }
 exit 0
 "#;
 const GH_SH: &str = r#"#!/bin/sh
 echo "gh $*" >>"$STUB_LOG"
-[ -z "${STUB_FAIL:-}" ] || exit 1
-case "$*" in */compare/*) echo "$STUB_STANDS" ;; *) echo "$STUB_RUNS" ;; esac
+if [ -n "${STUB_FAIL:-}" ]; then
+  case "$*" in *"$STUB_FAIL"*) exit 1 ;; esac
+fi
+case "$*" in
+  */compare/main...*) echo "$STUB_STANDS" ;;
+  *event=push*) echo "$STUB_RUNS" ;;
+  *.parents*) printf '%s\n' $STUB_MERGE ;;
+  */commits/*) echo "$STUB_TREE" ;;
+  */compare/*) echo "$STUB_BETWEEN" ;;
+  *event=pull_request*) echo "$STUB_PULL" ;;
+esac
 "#;
+
+/// What GitHub says, and the question that it does not answer.
+#[derive(Clone, Copy)]
+struct Says<'a> {
+    /// How the commit stands to main.
+    stands: &'a str,
+    /// The green runs on main.
+    runs: &'a str,
+    /// The commit's tree and its parents.
+    merge: &'a str,
+    /// The tree of its second parent.
+    tree: &'a str,
+    /// How the second parent stands to the first.
+    between: &'a str,
+    /// The green runs of a pull request for the second parent.
+    pull: &'a str,
+    fail: &'a str,
+}
 
 #[test]
 fn a_tag_is_refused_unless_version_main_and_ci_are_right() {
@@ -246,7 +279,9 @@ fn a_tag_is_refused_unless_version_main_and_ci_are_right() {
     let path = std::env::join_paths(path).unwrap_or_else(|e| panic!("{e}"));
     let right = format!("v{}", env!("CARGO_PKG_VERSION"));
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    let check = |tag: &str, commit: &str, stands: &str, runs: &str, fail: &str| {
+    let [tree, first, second] = ["a", "b", "c"].map(|c| c.repeat(40));
+    let merge = format!("{tree} {first} {second}");
+    let check = |tag: &str, commit: &str, says: Says| {
         let words = [
             "check",
             "-Tag",
@@ -259,36 +294,106 @@ fn a_tag_is_refused_unless_version_main_and_ci_are_right() {
         step(&f, &words, &|c| {
             c.env("PATH", &path)
                 .env("STUB_LOG", f.root.join("calls"))
-                .env("STUB_STANDS", stands)
-                .env("STUB_RUNS", runs)
-                .env("STUB_FAIL", fail);
+                .env("STUB_STANDS", says.stands)
+                .env("STUB_RUNS", says.runs)
+                .env("STUB_MERGE", says.merge)
+                .env("STUB_TREE", says.tree)
+                .env("STUB_BETWEEN", says.between)
+                .env("STUB_PULL", says.pull)
+                .env("STUB_FAIL", says.fail);
         })
     };
-    for (tag, commit, stands, runs, fail, why) in [
-        ("v9.9.9", sha, "identical", "1", "", "the tag is v9.9.9"),
-        (&right[1..], sha, "identical", "1", "", "the tag is "),
-        (&right, "main", "identical", "1", "", "is no commit"),
-        (&right, sha, "ahead", "1", "", "is not on main"),
-        (&right, sha, "diverged", "1", "", "is not on main"),
-        (&right, sha, "", "1", "", "is not on main"),
-        (&right, sha, "behind", "0", "", "has no green run"),
-        (&right, sha, "behind", "", "", "has no green run"),
-        (&right, sha, "behind", "1", "1", "ended with 1"),
+    // Green on main; nothing of a pull request.
+    let main = Says {
+        stands: "behind",
+        runs: "1",
+        merge: "",
+        tree: "",
+        between: "",
+        pull: "",
+        fail: "",
+    };
+    // No green run on main, and a pull request with the same tree.
+    let pull = Says {
+        runs: "0",
+        merge: &merge,
+        tree: &tree,
+        between: "ahead",
+        pull: "1",
+        ..main
+    };
+    let stands = |stands| Says { stands, ..pull };
+    let runs = |runs| Says { runs, ..pull };
+    let merged = |merge| Says { merge, ..pull };
+    let of = |tree| Says { tree, ..pull };
+    let between = |between| Says { between, ..pull };
+    let pulled = |n| Says { pull: n, ..pull };
+    let fail = |fail| Says { fail, ..pull };
+    let one = format!("{tree} {first}");
+    let three = format!("{merge} {first}");
+    let no_tree = format!("x {first} {second}");
+    let empty = format!(" {first} {second}");
+    let nothing_twice = Says {
+        merge: &empty,
+        tree: "",
+        ..pull
+    };
+    let (of_merge, of_head) = (format!("/commits/{sha}"), format!("/commits/{second}"));
+    let ended = "ended with 1";
+    for (tag, commit, says, why) in [
+        ("v9.9.9", sha, main, "the tag is v9.9.9"),
+        (&right[1..], sha, main, "the tag is "),
+        (&right, "main", main, "is no commit"),
+        (&right, sha, stands("ahead"), "is not on main"),
+        (&right, sha, stands("diverged"), "is not on main"),
+        (&right, sha, stands(""), "is not on main"),
+        (&right, sha, runs(""), "has no green run"),
+        (&right, sha, merged(""), "it has 0 parents"),
+        (&right, sha, merged(&one), "it has 1 parents"),
+        (&right, sha, merged(&three), "it has 3 parents"),
+        (&right, sha, merged(&no_tree), "what it is made of"),
+        (&right, sha, nothing_twice, "none of a pull request stands"),
+        (&right, sha, of(&first), "its tree is not that of"),
+        (&right, sha, of(""), "its tree is not that of"),
+        (&right, sha, between("diverged"), "GitHub says 'diverged'"),
+        (&right, sha, between(""), "GitHub says ''"),
+        (&right, sha, pulled("0"), "no pull request has a green run"),
+        (&right, sha, pulled(""), "no pull request has a green run"),
+        (&right, sha, fail("/compare/main"), ended),
+        (&right, sha, fail("event=push"), ended),
+        (&right, sha, fail(&of_merge), ended),
+        (&right, sha, fail(&of_head), ended),
+        (&right, sha, fail("/compare/b"), ended),
+        (&right, sha, fail("event=pull_request"), ended),
     ] {
-        let Some(r) = check(tag, commit, stands, runs, fail) else {
+        let Some(r) = check(tag, commit, says) else {
             return;
         };
-        assert_eq!(r.code, 1, "{tag} {commit} {stands} {runs}: {}", r.said);
+        assert_eq!(r.code, 1, "{tag} {commit}, {why}: {}", r.said);
         assert!(r.said.contains(why), "{why}: {}", r.said);
     }
-    for stands in ["identical", "behind"] {
-        let r = check(&right, sha, stands, "2", "").unwrap_or_else(|| panic!("pwsh is gone"));
+    let identical = Says {
+        stands: "identical",
+        runs: "2",
+        ..main
+    };
+    for (says, how) in [
+        (main, "green there"),
+        (identical, "green there"),
+        (pull, "same tree in its pull request"),
+    ] {
+        let r = check(&right, sha, says).unwrap_or_else(|| panic!("pwsh is gone"));
         assert_eq!(r.code, 0, "{}", r.said);
+        assert!(r.said.contains(how), "{how}: {}", r.said);
     }
     let calls = std::fs::read_to_string(f.root.join("calls")).unwrap_or_default();
     for asked in [
         format!("repos/one/two/compare/main...{sha}"),
         format!("ci.yml/runs?head_sha={sha}&branch=main&event=push&status=success"),
+        format!("repos/one/two/commits/{sha} "),
+        format!("repos/one/two/commits/{second} "),
+        format!("repos/one/two/compare/{first}...{second}"),
+        format!("ci.yml/runs?head_sha={second}&event=pull_request&status=success"),
     ] {
         assert!(calls.contains(&asked), "{asked}: {calls}");
     }
