@@ -34,6 +34,20 @@ pub struct ViewConfig {
     pub glyphs: Option<Glyphs>,
     /// Whether a record opens as the agent sees it.
     pub agent_view: Option<bool>,
+    /// When a new entry of the queue plays a sound.
+    pub queue_sound: Option<QueueSound>,
+}
+
+/// `queue_sound` (spec 17.8, D197).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueSound {
+    /// For every new entry.
+    Every,
+    /// Only when the queue was empty.
+    First,
+    /// Never.
+    Off,
 }
 
 /// `log_stream`.

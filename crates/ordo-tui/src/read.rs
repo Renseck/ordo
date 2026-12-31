@@ -21,8 +21,11 @@ use ordo_operator::human::Phase;
 use ordo_operator::refresh::page::{self, Pages};
 use ordo_operator::refresh::results;
 use ordo_operator::supervisor::{self, About, Checked, FlowKind, HeldLock, Supervisor};
+use ordo_operator::view::QueueSound;
 use ordo_operator::watched::{RecordRead, Watch, Watched, record, watched};
 use ordo_operator::{Exit, Fail};
+
+use crate::sound::Listener;
 
 /// How long a reading may be old before the next one starts.
 const EVERY: Duration = Duration::from_millis(500);
@@ -443,19 +446,19 @@ impl Snapshot {
     }
 }
 
-#[derive(Default)]
 struct Shared {
     at: Mutex<At>,
     changed: Condvar,
 }
 
-#[derive(Default)]
 struct At {
     seen: Arc<Snapshot>,
     watching: Watching,
     /// The human watches something else: it is read at once.
     now: bool,
     stop: bool,
+    /// When a new entry of the queue plays the sound.
+    sound: QueueSound,
 }
 
 impl Shared {
@@ -472,11 +475,26 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Starts reading.
-    pub fn start(supervisor: Arc<Supervisor>) -> std::io::Result<Reader> {
-        let shared = Arc::<Shared>::default();
+    /// Starts reading. `play` is called for a new entry of the queue, as `sound` says (spec 17.8).
+    pub fn start(
+        supervisor: Arc<Supervisor>,
+        sound: QueueSound,
+        play: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Reader> {
+        let at = At {
+            seen: Arc::default(),
+            watching: Watching::default(),
+            now: false,
+            stop: false,
+            sound,
+        };
+        let shared = Arc::new(Shared {
+            at: Mutex::new(at),
+            changed: Condvar::new(),
+        });
         let theirs = Arc::clone(&shared);
         let run = move || {
+            let mut listener = Listener::default();
             loop {
                 let began = Instant::now();
                 supervisor.sweep();
@@ -486,6 +504,10 @@ impl Reader {
                     (at.watching.clone(), Arc::clone(&at.seen))
                 };
                 let seen = Snapshot::read(&supervisor, &watching, &before);
+                let sound = theirs.at().sound;
+                if listener.hears(&seen.queue, sound) {
+                    play();
+                }
                 // A state dir that takes long to read is read less often.
                 let pause = EVERY.max(began.elapsed() * 3);
                 let mut at = theirs.at();
@@ -509,6 +531,11 @@ impl Reader {
         Arc::clone(&self.shared.at().seen)
     }
 
+    /// When a new entry of the queue plays the sound from now on.
+    pub fn sound(&self, sound: QueueSound) {
+        self.shared.at().sound = sound;
+    }
+
     /// What the human looks at from now on.
     pub fn watch(&self, watching: Watching) {
         let mut at = self.shared.at();
@@ -528,5 +555,52 @@ impl Drop for Reader {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::testing::Operated;
+
+    /// Waits until a reading has `n` entries of the queue.
+    fn until(reader: &Reader, n: usize) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let seen = reader.seen();
+            // Before the first reading there is no status.
+            if seen.status.is_some() && seen.queue.as_ref().is_ok_and(|q| q.len() == n) {
+                return;
+            }
+            assert!(Instant::now() < end, "no {n} entries");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_new_entry_plays_the_sound_and_one_from_before_does_not_d197() {
+        let Some(o) = Operated::new("sound") else {
+            return;
+        };
+        o.f.queue(1, "true");
+        let played = Arc::<AtomicUsize>::default();
+        let theirs = Arc::clone(&played);
+        let play = move || {
+            theirs.fetch_add(1, Ordering::SeqCst);
+        };
+        let reader = Reader::start(Arc::clone(&o.s), QueueSound::Every, play);
+        let reader = reader.unwrap_or_else(|e| panic!("{e}"));
+        // A reading is there to see only after it was heard.
+        until(&reader, 1);
+        assert_eq!(played.load(Ordering::SeqCst), 0);
+        o.f.queue(2, "true");
+        until(&reader, 2);
+        assert_eq!(played.load(Ordering::SeqCst), 1);
+        reader.sound(QueueSound::First);
+        o.f.queue(3, "true");
+        until(&reader, 3);
+        assert_eq!(played.load(Ordering::SeqCst), 1, "the queue was not empty");
     }
 }

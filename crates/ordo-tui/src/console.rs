@@ -13,7 +13,7 @@ use ordo_operator::ctx::{Source, same_folder};
 use ordo_operator::human::{Kind, Line};
 use ordo_operator::prompt::Prompt;
 use ordo_operator::supervisor::{About, Asked, Cause, FlowKind, FlowView, Refused, Supervisor};
-use ordo_operator::view::{Clock, Colour, View as Defaults, ViewFile};
+use ordo_operator::view::{Clock, Colour, QueueSound, View as Defaults, ViewFile};
 use ordo_operator::{CmdResult, Exit, Fail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -192,6 +192,8 @@ pub struct Console {
     fresh: bool,
     /// The flow that was given the terminal, until its step took it and gave it back.
     gives: Option<u64>,
+    /// The human chose when the queue's sound plays, and is to hear it.
+    plays: bool,
     end: Option<CmdResult>,
     /// The project to go on with.
     next: Option<Supervisor>,
@@ -241,6 +243,7 @@ impl Console {
             small: false,
             fresh: false,
             gives: None,
+            plays: false,
             end: None,
             next: None,
         }
@@ -322,6 +325,16 @@ impl Console {
             probes: open(Tab::Status) || open(Tab::Health),
             obligations: open(Tab::Status),
         }
+    }
+
+    /// When a new entry of the queue plays the sound (spec 17.8).
+    pub fn sound(&self) -> QueueSound {
+        self.view.queue_sound
+    }
+
+    /// Whether to play it now: the human just changed when it plays. True once per change.
+    pub fn plays(&mut self) -> bool {
+        std::mem::take(&mut self.plays)
     }
 
     /// Whether the start sequence is over: only then may the state dir be read again and again.
@@ -432,6 +445,7 @@ impl Console {
         }
         let was = std::mem::replace(&mut self.view, now);
         self.runs.changed(&was, &now);
+        self.plays |= now.queue_sound != was.queue_sound && now.queue_sound != QueueSound::Off;
         self.theme = self.setup.theme(&now);
         self.clock = Clock::new(now.utc);
     }

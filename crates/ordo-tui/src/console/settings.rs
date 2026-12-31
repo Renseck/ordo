@@ -2,6 +2,7 @@
 //! their file.
 
 use ordo_operator::testing::Fixture;
+use ordo_operator::view::QueueSound;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::testing::Operated;
@@ -227,4 +228,25 @@ fn every_default_is_listed_and_changes_what_it_names() {
         seen.contains("state all") && seen.contains("merged · raw"),
         "{seen}"
     );
+}
+
+#[test]
+fn the_queue_sound_is_played_once_when_it_is_chosen_and_not_when_it_is_off_d197() {
+    let Some(mut o) = on_settings("settings-sound", |_| {}) else {
+        return;
+    };
+    assert_eq!(o.c.sound(), QueueSound::Every);
+    assert!(!o.c.plays(), "a start is no change");
+    on(&mut o, "queue_sound");
+    for (now, plays) in [
+        (QueueSound::First, true),
+        (QueueSound::Off, false),
+        (QueueSound::Every, true),
+    ] {
+        o.key(KeyCode::Enter);
+        o.see();
+        assert_eq!((o.c.sound(), o.c.plays()), (now, plays));
+        o.see();
+        assert!(!o.c.plays(), "once");
+    }
 }

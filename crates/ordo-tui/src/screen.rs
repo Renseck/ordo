@@ -21,6 +21,7 @@ use crate::console::{Console, Setup};
 use crate::foreground::{Foreground, Keys};
 use crate::input::{Input, input};
 use crate::read::{Reader, Snapshot};
+use crate::sound::Sound;
 
 /// How long the loop waits for a key before it looks at what else changed.
 const LOOK: Duration = Duration::from_millis(50);
@@ -84,15 +85,20 @@ fn show(
     let mut reader = None;
     let mut seen = Arc::<Snapshot>::default();
     let mut told = 0;
+    let mut sound = Arc::<Sound>::default();
     loop {
         // Nothing reads the state dir while the start sequence repairs it.
         if reader.is_none() && console.started() {
-            reader = Some(Reader::start(Arc::clone(&supervisor)).map_err(lost)?);
+            let (theirs, notes) = (Arc::clone(&sound), Arc::clone(&supervisor));
+            let play = move || theirs.play(&notes);
+            let started = Reader::start(Arc::clone(&supervisor), console.sound(), play);
+            reader = Some(started.map_err(lost)?);
         }
         if let Some(step) = foreground.wanted() {
             screen.lend(foreground, step).map_err(lost)?;
             console.returned();
         }
+        sound.ring().map_err(lost)?;
         for text in panics.after(&mut told) {
             supervisor.note(&format!("ordo has a defect: {text}"));
         }
@@ -105,7 +111,11 @@ fn show(
         if let Some(end) = console.ended() {
             return Ok(end.clone());
         }
+        if console.plays() {
+            sound.play(&supervisor);
+        }
         if let Some(reader) = &reader {
+            reader.sound(console.sound());
             reader.watch(console.watching());
         }
         let draw = screen.0.draw(|f| console.draw(f));
@@ -132,6 +142,7 @@ fn show(
         if let Some(next) = console.successor() {
             // The old project's lock goes with the last of its console and its supervisor.
             console = next;
+            sound = Arc::default();
             supervisor = Arc::clone(console.supervisor());
             supervisor.lend(Arc::clone(foreground) as Arc<dyn Tty>);
         }

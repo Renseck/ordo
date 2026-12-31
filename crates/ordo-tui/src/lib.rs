@@ -30,6 +30,7 @@ mod refreshing;
 mod runs;
 pub mod screen;
 mod settings;
+mod sound;
 mod status;
 pub mod text;
 pub mod theme;

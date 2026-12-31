@@ -137,6 +137,9 @@ stays: several runs at once, each approved by the same short hash. Only one oper
   and the new project begins with a start of its own.
 - Its view defaults are in `console.toml` next to the user config; 9 Settings writes it, after a diff and a `y` (D108).
   One that cannot be read refuses the console with exit 13, one that is not valid with exit 10.
+- A new entry of the queue plays a short sound; `queue_sound` in 9 Settings is `every` (the default), `first` (only when
+  the queue was empty) or `off` (D197). On Linux it is the terminal's bell. Once the key is saved, the console of
+  0.1.0-rc.5 and older refuses the file with exit 10.
 - The keys of the pane that has the focus are in the footer; `?` lists every key; `:` takes the commands of this page
   (`:show <run>`, `:log <run> --step 2`). `docs/console.md` has the place of every command, field and state.
 - It needs a terminal of at least 100x30. Below that it shows only the counts and takes no key; runs go on.
