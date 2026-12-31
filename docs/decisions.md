@@ -3486,3 +3486,13 @@ Decision (Rens, 2026-12-31):
   commit of the same pull request.
 
 Rationale: each of the three cost a round of gate, CI and stress for PR 34 and rc.6 without a line of code in it.
+
+## D203 A test waits for ConPTY's question on Windows only (amends D22)
+
+Decision: `pty_of` of the tests waits for `ESC[6n` and answers it on Windows only. On Linux a test goes on as soon as the program
+has started.
+
+A test on Linux that turns out to need time gets a wait for the state that it needs, never a sleep and never a longer limit.
+
+Rationale: only ConPTY asks for the cursor. On Linux every start of a terminal waited the whole 5 s for a question that never
+comes. The starts in the log of CI run 53010953994 make that about 5 minutes of the 11 of each Linux job, by calculation.
