@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186, D199)
+## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186, D199, D200)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -3422,3 +3422,26 @@ the gate and CI cover it; the stress is for races.
 Rejected:
 
 - Taking out the version wherever it stands in those files: a crate of somebody else can have the same one.
+
+## D200 The gate runs all test programs six at once (amends D145)
+
+Decision: after the build the gate runs every test program of the workspace six at once, with the code of the stress. Beside them
+run the two that need cargo: the doc tests, and the tests of the hooks with the feature `conformance`.
+
+- None drops out in silence. The programs that run are compared with those that the build named; one that did not run, or that
+  ended without a test result, makes the gate red. The gate prints how many ran and how many tests passed.
+- A program that fails stops no other. The time limit, the ledger, SET ASIDE and the exit codes are as they were.
+- Each program has half a test thread per core, so six programs run as many tests at once as three did under `cargo test`.
+- As under `cargo test`, `RUSTUP_TOOLCHAIN` is set for a test that starts cargo in a folder of its own. `INSTA_UPDATE` is `no`, as in
+  the stress: a snapshot that differs leaves no `.snap.new` in the tree.
+
+Rationale: `cargo test` runs the programs of ordo-cli one after another. On the same tree with a warm build, 2026-12-31: 205 s
+before and 103 s after, 882 tests passed in both.
+
+With a thread per core in all six, `fixtures` was red once: five tests ran out of their 30 s, while their consoles waited for a
+child. In such a gate `git --version` took up to 1.5 s, with half the threads up to 0.6 s, and 0.03 s on a quiet PC.
+
+Rejected:
+
+- `cargo nextest`: a new tool, for what `dev.ps1` had already.
+- The programs that start the most processes two at a time: `fixtures` took 74 s and 12 keys were sent again.
