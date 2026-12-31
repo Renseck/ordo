@@ -526,7 +526,7 @@ function Invoke-AllTests([object[]]$More, [object[]]$Before, [datetime]$End, [in
     $lost = @(@($built | Where-Object { $_ -notin $found }) + @($found | Where-Object { $_ -notin $built }))
     $items = $More + @($programs | Sort-Object -Stable { $at = $long.IndexOf($_.Name); $at -lt 0 ? $long.Count : $at })
     # With a thread per core in all six, starting `git --version` took 1.5 s instead of 0.03, and tests ran out of their 30 s.
-    # With a third of that the gate is as fast, and a start takes 0.3 s at most (D200).
+    # With a third of that the gate is as fast, and a start takes 0.8 s at most (D200).
     $env:RUST_TEST_THREADS = [Math]::Max(2, [Math]::Floor([Environment]::ProcessorCount / 3))
     $results = @(Invoke-Programs $items 6 $End)
 

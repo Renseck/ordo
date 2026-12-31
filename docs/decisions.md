@@ -3444,9 +3444,9 @@ child. The tests of ordo-exec, ordo-tui and ordo-operator keep 20 to 36 `git` pr
 
 | Test threads per program | Gates | Slowest start | Keys sent again | Seconds |
 |---|---|---|---|---|
-| 12 | 2, one red | 1.5 s | 6 and 0 | 120 and 105 |
+| 12 | 2, one red | 1.5 s (the green one; not measured in the red one) | 6 and 2 | 120 and 105 |
 | 6 | 4 | 3.0 s | 1 to 4 | 96 to 141 |
-| 4 | 1 | 0.3 s | 0 | 101 |
+| 4 | 3 | 0.8 s | 0 | 98 to 108 |
 
 Rejected:
 
