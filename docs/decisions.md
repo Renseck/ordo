@@ -2299,7 +2299,7 @@ Rejected:
 - Permission rules (`deny` for `Bash(cargo *)`): they name no alternative.
 - A full shell parser in the hook: more code than the mistake is worth.
 
-## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186)
+## D145 A stress step before a push, and fewer guards (amended by D159, D178, D186, D199, D200)
 
 Decision, from the retro of P2b (P2-T45):
 
@@ -2912,7 +2912,7 @@ Rejected:
 
 - A time in the past for every copy: git would compare the content of every file at each check.
 
-## D172 A release: the tag makes a draft, the human publishes it (amends D166)
+## D172 A release: the tag makes a draft, the human publishes it (amends D166; amended by D201)
 
 Decision: a tag `v<version>` starts `release.yml`, which refuses it unless the version is that of the workspace, the
 commit is on main, and `ci.yml` was green for that commit on main. It then builds, checks and gathers the files, and makes
@@ -3004,7 +3004,7 @@ still count. (S15.7)
 
 Rationale: the number says nothing about what the agent may do, and every release would cost six sessions.
 
-## D178 A change in the workflows needs no second stress (amends D145; amended by D186)
+## D178 A change in the workflows needs no second stress (amends D145; amended by D186, D199)
 
 Decision: `push-review` also takes a green stress of a tree that differs from the pushed one only below
 `.github/workflows`.
@@ -3083,7 +3083,7 @@ Rejected:
 - Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
 - The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.
 
-## D183 main changes by pull request (amends D144, D160, D180; amended by D185, D186)
+## D183 main changes by pull request (amends D144, D160, D180; amended by D185, D186, D202)
 
 Decision (Rens, 2026-12-28, with the repository public): main takes only a pull request with green CI on
 `check (windows-latest)`, `check (ubuntu-latest)` and `musl`, and only as a merge commit. The agent's own commits are in it, as
@@ -3128,7 +3128,7 @@ after a failure of GitHub.
 - `gh ruleset` can only read today. It is stopped by what may pass and not by what may not, like the other two, so that a
   verb which `gh` gets later is stopped too.
 
-## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183)
+## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183; amended by D199, D202)
 
 Decision (Rens, 2026-12-29, from the retro of P5):
 
@@ -3399,3 +3399,90 @@ Rejected:
 
 - The digits next to the prompt: they could be typed without going to the end of the document.
 - A space after the 8th digit: the hash would no longer be copied or found as one word.
+
+## D199 A short stress and a full one, and which trees one counts for (amends D145, D178, D186)
+
+Decision:
+
+- `dev.ps1 stress` is the short one: every test program of ordo-cli and ordo-tui 3 times, six at once, 10 minutes at most.
+- `stress -Full` runs them 12 times each, `installers` 3 times, 30 minutes at most. A green full one counts as a short one,
+  never the other way round.
+- A green stress also counts for a tree that differs from its own only in `.github/workflows/`, `docs/`, `*.md` in the root,
+  and ordo's own version in `Cargo.toml`, `Cargo.lock` and `claude-plugin/.claude-plugin/plugin.json`. Those three are compared
+  byte for byte with only that version taken out. In doubt it does not count: another mode, another line ending, a file that
+  git cannot read.
+
+Rationale: PR 34 and rc.6 cost three stress runs of 30 minutes. The second ran for one line in `docs/roadmap.md`
+(`c3c70b5..f974671`), the third for the version number (`f974671..a03dd90`). Neither can add a race. ordo-tui's 60 runs were 46%
+of the time and the 12 of `installers` 17%, by the log of 2026-12-31 17:12.
+
+D178 rejected files outside the workflows, because some tests read documents. Such a read gives the same result every time, so
+the gate and CI cover it; the stress is for races.
+
+Rejected:
+
+- Taking out the version wherever it stands in those files: a crate of somebody else can have the same one.
+
+## D200 The gate runs all test programs six at once (amends D145)
+
+Decision: after the build the gate runs every test program of the workspace six at once, with the code of the stress. Beside them
+run the two that need cargo: the doc tests, and the tests of the hooks with the feature `conformance`.
+
+- None drops out in silence. The programs that run are compared with those that the build named; one that did not run, or that
+  ended without a test result, makes the gate red. The gate prints how many ran and how many tests passed.
+- A program that fails stops no other. The time limit, the ledger, SET ASIDE and the exit codes are as they were.
+- Each program has a third as many test threads as there are cores: 24 tests at once on a PC with 12 cores.
+- As under `cargo test`, `RUSTUP_TOOLCHAIN` is set for a test that starts cargo in a folder of its own. `INSTA_UPDATE` is `no`, as in
+  the stress: a snapshot that differs leaves no `.snap.new` in the tree.
+
+Rationale: `cargo test` runs the programs of ordo-cli one after another. On the same tree with a warm build, 2026-12-31: 205 s
+before and 103 s after, 882 tests passed in both.
+
+With a thread per core in all six, `fixtures` was red once: five tests ran out of their 30 s, while their consoles waited for a
+child. The tests of ordo-exec, ordo-tui and ordo-operator keep 20 to 36 `git` processes alive in the first minute. The start of
+`git --version`, measured beside the gate, at most (0.03 s on a quiet PC):
+
+| Test threads per program | Gates | Slowest start | Keys sent again | Seconds |
+|---|---|---|---|---|
+| 12 | 2, one red | 1.5 s (the green one; not measured in the red one) | 6 and 2 | 120 and 105 |
+| 6 | 4 | 3.0 s | 1 to 4 | 96 to 141 |
+| 4 | 3 | 0.8 s | 0 | 98 to 108 |
+
+Rejected:
+
+- `cargo nextest`: a new tool, for what `dev.ps1` had already.
+- The programs that start the most processes two at a time: `fixtures` took 74 s and 12 keys were sent again.
+
+## D201 The green CI of a pull request stands for its merge commit (amends D172)
+
+Decision (Rens): `release.ps1 check` takes a tag's commit M with a green push run of `ci.yml` on main, as before. When GitHub
+says that there is none, it also takes M when all of these hold:
+
+- M has exactly two parents, P1 and P2;
+- the tree of M is the tree of P2;
+- P1 is an ancestor of P2 (`compare/P1...P2` says `ahead`);
+- `ci.yml` has a green run with `event=pull_request` and `head_sha=P2`.
+
+A question that fails, or an answer that is empty, refuses the tag. A red run on main for such a tree does not block the tag, but
+it is still diagnosed.
+
+Rationale: run 53002092783 on `fb46c06` was red because `pwsh` did not start on one runner, and the same tree had been green in run
+52997291698. The third condition is there because a run of a pull request tests GitHub's merge of head and base, not the head.
+When P1 is in P2, that merge has P2's tree. Tried on the real answers for `fb46c06`: accepted.
+
+Rejected:
+
+- Running the red run again until it is green: it hides what was wrong.
+
+## D202 What a change waits for (amends D183, D186)
+
+Decision (Rens, 2026-12-31):
+
+- A pull request that changes code needs a green short stress, beside CI. The full one runs once per release, on the commit to be
+  tagged, when code changed since the last green full one. The agent gives no tag block without it.
+- A hand trial by Rens comes before the push. Its result goes into the text of the pull request, and into the roadmap with the
+  next change of code or the closing documents, never as a new commit on a green pull request.
+- When a spec is approved, the agent asks in the same question whether a release follows. If so, the version bump is the last
+  commit of the same pull request.
+
+Rationale: each of the three cost a round of gate, CI and stress for PR 34 and rc.6 without a line of code in it.

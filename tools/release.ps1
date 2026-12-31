@@ -5,7 +5,7 @@ The steps of a release (D172, D173). The workflows call it; a review push can to
 .DESCRIPTION
   check  -Tag <tag> -Commit <sha> -Repository <owner/name>
          refuses a tag that is not the workspace's version, a commit that is not on main, and one without a green run of
-         ci.yml on main. It asks GitHub with gh
+         ci.yml, on main or on the pull request whose tree it has (D201). It asks GitHub with gh
   pack   -Target <triple> -Binary <file> -Out <folder>
          the archive of a binary that was built already, and its hash: the binary, LICENSE and licenses/. A linked crate
          without a license text is an error
@@ -56,6 +56,24 @@ function Assert-Target {
     if ($IsWindows -ne ($targets[$Target] -eq 'zip')) { throw "$Target needs its own system" }
 }
 
+# Why the green CI of a pull request does not stand for its merge commit, or nothing when it does (D201). A run of a pull
+# request tests GitHub's merge of its head and main. That merge has the tree of the head only when main's commit is in it.
+function Get-Difference([string]$Merge) {
+    $api = "repos/$Repository"
+    $tree, $parents = @(Invoke-Tool gh @('api', "$api/commits/$Merge", '--jq', '.commit.tree.sha, .parents[].sha'))
+    $parents = @($parents | Where-Object { $_ })
+    if ($parents.Count -ne 2) { return "it has $($parents.Count) parents" }
+    $first, $second = $parents
+    if (@(@($tree, $first, $second) -cnotmatch '^[0-9a-f]{40}$').Count) { return "GitHub does not say what it is made of" }
+    $head = Invoke-Tool gh @('api', "$api/commits/$second", '--jq', '.commit.tree.sha')
+    if ("$head" -cne $tree) { return "its tree is not that of $second" }
+    $stands = Invoke-Tool gh @('api', "$api/compare/$first...$second", '--jq', '.status')
+    if ("$stands" -cne 'ahead') { return "$first is not in $second (GitHub says '$stands')" }
+    $runs = "$api/actions/workflows/ci.yml/runs?head_sha=$second&event=pull_request&status=success"
+    $green = Invoke-Tool gh @('api', $runs, '--jq', '.total_count')
+    if ("$green" -notmatch '^[1-9]\d*$') { return "no pull request has a green run for $second" }
+}
+
 function Test-Release {
     $version = Get-Version
     if ($Tag -cne "v$version") { throw "the tag is $Tag and the workspace has version $version" }
@@ -65,8 +83,12 @@ function Test-Release {
     if ($stands -cnotin 'identical', 'behind') { throw "$Commit is not on main (GitHub says '$stands')" }
     $runs = "repos/$Repository/actions/workflows/ci.yml/runs?head_sha=$Commit&branch=main&event=push&status=success"
     $green = Invoke-Tool gh @('api', $runs, '--jq', '.total_count')
-    if ("$green" -notmatch '^[1-9]\d*$') { throw "ci.yml has no green run for $Commit on main" }
-    "release: $Tag is version $version, on main, and ci.yml was green"
+    if ("$green" -match '^[1-9]\d*$') { return "release: $Tag is version $version, on main, and ci.yml was green there" }
+    $none = "ci.yml has no green run for $Commit on main"
+    if ("$green" -cne '0') { throw "$none (GitHub says '$green')" }
+    $why = Get-Difference $Commit
+    if ($why) { throw "$none, and none of a pull request stands for it: $why" }
+    "release: $Tag is version $version, on main, and ci.yml was green for the same tree in its pull request"
 }
 
 # Every crate that a normal dependency leads to, those of macros too, but the workspace's own.
