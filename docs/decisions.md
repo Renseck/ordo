@@ -3496,3 +3496,14 @@ A test on Linux that turns out to need time gets a wait for the state that it ne
 
 Rationale: only ConPTY asks for the cursor. On Linux every start of a terminal waited the whole 5 s for a question that never
 comes. The starts in the log of CI run 53010953994 make that about 5 minutes of the 11 of each Linux job, by calculation.
+
+## D204 A PowerShell without a version tells how it ended (O32)
+
+Decision: when `pwsh` or `powershell.exe` gives no version, the message has how the process ended and the start of its stderr, 300
+characters at most, with control characters escaped as in D110.
+
+Rationale: 13 tests on one runner of CI were red with "did not report its version" and nothing else, so nobody knows why (O32).
+
+The text reaches the tests only. `locate` has two callers: `for_test`, which prints it, and `ordo doctor`, which drops the reason
+and gives no path (`crates/ordo-operator/src/facts.rs`). So it is in no answer to an agent and in no record. A caller that shows
+the reason must leave stderr out.
