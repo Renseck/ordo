@@ -1,0 +1,96 @@
+# A trial, closed unmerged: how the test programs behave side by side on CI's runners.
+name: trial
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: glibc, os: ubuntu-latest, target: "", forms: "1,3", rounds: "10", threads: cores, which: terminal }
+          - { name: musl, os: ubuntu-latest, target: x86_64-unknown-linux-musl, forms: "1,3", rounds: "10", threads: cores, which: terminal }
+          - { name: windows, os: windows-latest, target: "", forms: "1,2,3", rounds: "5", threads: twice, which: all }
+    name: trial (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    env:
+      ORDO_REQUIRE_SHELLS: "1"
+      INSTA_UPDATE: "no"
+      TARGET: ${{ matrix.target }}
+      FORMS: ${{ matrix.forms }}
+      ROUNDS: ${{ matrix.rounds }}
+      THREADS: ${{ matrix.threads }}
+      WHICH: ${{ matrix.which }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $terminal = 'approve artifacts blackout cancel choices console defs echeck fixtures fixtures_p1b obligations operate own_project parser_scripts pipeline queued read recovery refresh sensitive tabs transcripts tty_reader visible ordo_exec' -split ' '
+          $target = $env:TARGET ? @('--target', $env:TARGET) : @()
+          $lines = cargo test --locked --workspace --no-run --message-format=json-render-diagnostics @target
+          if ($LASTEXITCODE) { throw 'the test programs do not build' }
+          $all = @($lines | ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } | ForEach-Object {
+                  $dir = Split-Path $_.manifest_path
+                  [pscustomobject]@{ Name = "$(Split-Path $dir -Leaf)/$($_.target.name)"; Target = $_.target.name; Exe = $_.executable; Dir = $dir }
+              })
+          $programs = @($all | Where-Object { $env:WHICH -eq 'all' -or $_.Target -in $terminal })
+          $lost = @($terminal | Where-Object { $_ -notin $all.Target })
+          if ($lost) { throw "not built: $lost" }
+          $env:RUSTUP_TOOLCHAIN = Split-Path (rustc --print sysroot) -Leaf
+          $cores = [Environment]::ProcessorCount
+          "trial: $cores cores, $($programs.Count) of $($all.Count) programs, forms $env:FORMS, $env:ROUNDS rounds"
+
+          $runs = foreach ($round in 1..[int]$env:ROUNDS) {
+              foreach ($form in [int[]]($env:FORMS -split ',')) {
+                  $threads = $env:THREADS -eq 'twice' ? [Math]::Max(1, [Math]::Round(2 * $cores / $form)) : $cores
+                  $env:RUST_TEST_THREADS = $threads
+                  $clock = [Diagnostics.Stopwatch]::StartNew()
+                  $results = @($programs | ForEach-Object -ThrottleLimit $form -Parallel {
+                          $start = [Diagnostics.ProcessStartInfo]::new($_.Exe)
+                          $start.WorkingDirectory = $_.Dir
+                          $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+                          $start.StandardOutputEncoding = $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+                          $own = [Diagnostics.Stopwatch]::StartNew()
+                          $process = [Diagnostics.Process]::Start($start)
+                          $process.StandardInput.Close()
+                          $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+                          $ended = $process.WaitForExit(600000)
+                          if (-not $ended) { $process.Kill($true) }
+                          $read = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out, $err), 10000)
+                          $text = $read ? "$($out.Result)$($err.Result)" : 'trial: a process that was left behind holds the output open'
+                          $passed = $text -match '(?m)^test result: \w+\. (\d+) passed' ? [int]$Matches[1] : -1
+                          $red = -not $ended -or -not $read -or $process.ExitCode -ne 0 -or $passed -lt 0
+                          [pscustomobject]@{ Name = $_.Name; Red = $red; Passed = $passed; Seconds = $own.Elapsed.TotalSeconds; Text = $text
+                              Keys = [regex]::Matches($text, 'key repeated: ').Count; Ended = $ended }
+                      })
+                  $took = $clock.Elapsed.TotalSeconds
+                  $red = @($results | Where-Object Red)
+                  $row = 'ROUND form={0} round={1} threads={2} seconds={3:n1} programs={4} red={5} keys={6} passed={7}' -f $form, $round, $threads, $took,
+                      $results.Count, $red.Count, ($results | Measure-Object Keys -Sum).Sum, ($results | Measure-Object Passed -Sum).Sum
+                  Write-Host $row
+                  foreach ($r in $red) {
+                      Write-Host "RED form=$form round=$round $($r.Name) ended=$($r.Ended) seconds=$([Math]::Round($r.Seconds, 1))"
+                      Write-Host $r.Text
+                      Write-Host "END OF RED $($r.Name)"
+                  }
+                  $results | Select-Object @{ n = 'Form'; e = { $form } }, Name, Red, Seconds, Keys, Passed
+              }
+          }
+          foreach ($group in $runs | Group-Object Form, Name) {
+              $s = $group.Group | Measure-Object Seconds -Average -Maximum
+              'PROGRAM form={0} {1} runs={2} red={3} mean={4:n1} max={5:n1} keys={6} passed={7}' -f $group.Group[0].Form, $group.Group[0].Name, $group.Count,
+                  @($group.Group | Where-Object Red).Count, $s.Average, $s.Maximum, ($group.Group | Measure-Object Keys -Sum).Sum, (($group.Group.Passed | Sort-Object -Unique) -join '/')
+          }
+          if (@($runs | Where-Object Red).Count) { exit 1 }
+          exit 0
