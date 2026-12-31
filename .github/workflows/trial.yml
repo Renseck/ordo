@@ -1,0 +1,67 @@
+# A trial, closed unmerged: does pwsh work when it cannot write the folder of its start-up profile (O32)?
+name: trial
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        form: [open, protected]
+    name: trial (${{ matrix.form }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # bash, so that no pwsh runs before the probe.
+      - shell: bash
+        env:
+          FORM: ${{ matrix.form }}
+        run: |
+          set -uo pipefail
+          cache=~/.cache/powershell
+          echo "HOST user=$(id -un) uid=$(id -u) cores=$(nproc) XDG_CACHE_HOME=${XDG_CACHE_HOME:-unset} version=$(readlink -f "$(command -v pwsh)")"
+          echo "BEFORE"; ls -la "$cache" 2>&1
+          rm -rf "$cache"
+          if [ "$FORM" = protected ]; then mkdir -p "$cache"; chmod a-w "$cache"; fi
+          out=$(mktemp -d)
+
+          one() {
+            local at="$out/$1" rc=0
+            timeout 120 pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.Major' >"$at.out" 2>"$at.err" </dev/null || rc=$?
+            echo "$rc" >"$at.rc"
+          }
+          report() {
+            local name=$1 seconds=$2 runs=0 bad=0 stderr=0 f base rc
+            for f in "$out/$name"-*.rc; do
+              base=${f%.rc}; rc=$(<"$f"); runs=$((runs + 1))
+              if [ -s "$base.err" ]; then stderr=$((stderr + 1)); fi
+              if [ "$rc" = 0 ] && [ "$(<"$base.out")" = 7 ] && [ ! -s "$base.err" ]; then continue; fi
+              if [ "$rc" != 0 ] || [ "$(<"$base.out")" != 7 ]; then bad=$((bad + 1)); fi
+              echo "ODD form=$FORM ${base##*/} rc=$rc"; echo "stdout:"; head -c 2000 "$base.out"; echo "stderr:"; head -c 2000 "$base.err"
+            done
+            echo "RESULT form=$FORM part=$name runs=$runs not_0_and_7=$bad with_stderr=$stderr seconds=$seconds codes=$(cat "$out/$name"-*.rc | sort -n | uniq -c | awk '{printf "%sx%s ", $2, $1}')"
+          }
+          written() {
+            echo "CACHE form=$FORM after=$1 files=$(find "$cache" -mindepth 1 2>/dev/null | wc -l)"; ls -laR "$cache" 2>&1
+          }
+
+          start=$(date +%s.%N)
+          for round in $(seq 30); do
+            for n in $(seq 8); do one "beside-$round-$n" & done
+            wait
+          done
+          report beside "$(echo "$(date +%s.%N) - $start" | bc)"; written beside
+
+          start=$(date +%s.%N)
+          for n in $(seq 20); do one "after-$n"; done
+          report after "$(echo "$(date +%s.%N) - $start" | bc)"; written after
+
+          # Beyond the probe that was asked for: what loads a module, and lives long enough to write the module cache too.
+          pwsh -NoProfile -NonInteractive -Command '(Get-FileHash /etc/os-release).Algorithm; @{ a = 1 } | ConvertTo-Json -Compress; Start-Sleep 15' >"$out/m.out" 2>"$out/m.err" </dev/null
+          echo "MODULES form=$FORM rc=$? stdout=$(tr '\n' ' ' <"$out/m.out") stderr_bytes=$(wc -c <"$out/m.err")"; cat "$out/m.err"
+          written modules
