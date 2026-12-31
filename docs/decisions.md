@@ -3083,7 +3083,7 @@ Rejected:
 - Comparing one normal form of the text: it knows no junction and no symlink, and case matters in some folders of Windows.
 - The file's identity (volume and file index): it says no more than the resolved path, and std has it for Linux only.
 
-## D183 main changes by pull request (amends D144, D160, D180; amended by D185, D186)
+## D183 main changes by pull request (amends D144, D160, D180; amended by D185, D186, D202)
 
 Decision (Rens, 2026-12-28, with the repository public): main takes only a pull request with green CI on
 `check (windows-latest)`, `check (ubuntu-latest)` and `musl`, and only as a merge commit. The agent's own commits are in it, as
@@ -3128,7 +3128,7 @@ after a failure of GitHub.
 - `gh ruleset` can only read today. It is stopped by what may pass and not by what may not, like the other two, so that a
   verb which `gh` gets later is stopped too.
 
-## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183; amended by D199)
+## D186 CI and the stress run side by side, and nothing is squashed (amends D145, D178, D183; amended by D199, D202)
 
 Decision (Rens, 2026-12-29, from the retro of P5):
 
@@ -3473,3 +3473,16 @@ When P1 is in P2, that merge has P2's tree. Tried on the real answers for `fb46c
 Rejected:
 
 - Running the red run again until it is green: it hides what was wrong.
+
+## D202 What a change waits for (amends D183, D186)
+
+Decision (Rens, 2026-12-31):
+
+- A pull request that changes code needs a green short stress, beside CI. The full one runs once per release, on the commit to be
+  tagged, when code changed since the last green full one. The agent gives no tag block without it.
+- A hand trial by Rens comes before the push. Its result goes into the text of the pull request, and into the roadmap with the
+  next change of code or the closing documents, never as a new commit on a green pull request.
+- When a spec is approved, the agent asks in the same question whether a release follows. If so, the version bump is the last
+  commit of the same pull request.
+
+Rationale: each of the three cost a round of gate, CI and stress for PR 34 and rc.6 without a line of code in it.

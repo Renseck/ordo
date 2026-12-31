@@ -79,6 +79,7 @@ Carried from the P0 review; P1's own contents are in the phase table.
 | O29 | A secret with an escape sequence inside it that is then partly drawn over is not recognised, on a pipe and on a terminal. Input: `SEC`, `ESC[m`, `RET-12345`, CR, `done`, CR LF, with the rule `SECRET-[0-9]+`. On a pipe the bytes are stored as they came; on a terminal `doneET-12345` is stored. | open |
 | O30 | A process in a WSL distro that ignores SIGHUP outlives the kill of its step (V55): ordo kills `wsl.exe`, not the Linux process. It can write a sensitive artifact again after ordo deleted it, and nothing lists that file (spec 9.5, 11.8). | open |
 | O31 | On Windows, for an executor without `argv_prefix`, a junction at an artifact's path is not removed after the run: `delete` (`crates/ordo-exec/src/artifacts.rs`) uses `remove_file`, and Windows removes a link to a directory as a directory. It stays a listed leftover. `delete_tree`, which `ordo prune` uses, can remove it. By reading (I), not tried; older than P8. | open |
+| O32 | Set aside, cause not proven: `pwsh` did not report its version in any of 13 tests on one runner (CI run 53002092783, job musl, `fb46c06`), while the same tree was green in run 52997291698. `locate_pwsh` (`crates/ordo-exec/src/shells.rs`) drops the exit code and stderr of that `pwsh`, so the log does not say why. The next step is to put both into the message. | open |
 
 ## VERIFY
 

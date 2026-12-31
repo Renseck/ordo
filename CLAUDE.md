@@ -109,19 +109,26 @@ Known failures:
 
 ## Working with Rens
 
-- Workflow: brainstorm, then design spec (Rens reviews), then a pull request (D183).
+- Workflow: brainstorm, then design spec (Rens reviews), then a pull request (D183). When the spec is approved, ask in the
+  same question whether a release follows. If so, the version bump is the last commit of the same pull request (D202).
 - Propose before editing; nothing is written without Rens' go. Exception: specs under docs/superpowers/** are written
   without a prior go; Rens reviews them as a whole.
 - main changes by pull request only, with green CI on its three jobs and a merge commit. There is no plan file and no
   `planrun generate` for this repository any more; planrun makes the scratch clones. The way of work:
   1. A scratch clone from origin/main, a branch `review/<name>`, one commit per task, each with its gate.
-  2. `dev.ps1 push-review`, which wants a green gate of the tree, and a draft pull request. The stress starts right after the
-     push, beside CI (D186). A red CI stops the stress. A branch that changes no test program needs no stress.
-  3. The draft becomes ready for review when CI and the stress are both green on its head commit.
+     A hand trial by Rens comes before the push. Its result goes into the text of the pull request, and into the roadmap with
+     the next change of code or the closing documents, never as a new commit on a green pull request (D202).
+  2. `dev.ps1 push-review`, which wants a green gate of the tree, and a draft pull request. When code changed, the short
+     stress (`dev.ps1 stress`) starts right after the push, beside CI (D186, D199). A red CI stops it. Without a change of code
+     none is needed; `dev.ps1 stress` tells whether an earlier green one counts.
+  3. The draft becomes ready for review when CI and that stress are both green on its head commit.
   4. The reviewer reads. Rens merges, from a block with the number and the reviewed commit:
      `gh pr merge <n> --merge --match-head-commit <sha>`, never `--admin`, never `--auto`; then, in the same block,
      `git pull --ff-only` in Rens' clone.
   5. A trial that must not reach main, such as a temporary job, has a branch and a pull request of its own, closed unmerged.
+- A release: the full stress, `dev.ps1 stress -Full`, runs once, on the commit to be tagged, when code changed since the last
+  green full one. You give no tag block without it (D202). Its CI is green on main, or on the pull request with the same tree
+  (D201); a red run on main is diagnosed all the same.
 - You use Rens' login, and as the owner Rens can get around the rules on main. You never do. You never merge, tag, publish or
   change a setting on GitHub; the hook stops the usual forms.
 - One commit per task, message `P<N>-T<n>: <title>`. Never commit, push or rewrite history unless asked.
