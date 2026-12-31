@@ -1,5 +1,6 @@
 * text=auto eol=lf
 tests/fixtures/** -text
+*.wav binary
 # The integration-kit, byte for byte as it was vendored (D166).
 claude-kit/** -text
 # Canned runs: their output is hashed as it is.

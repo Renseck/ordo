@@ -29,6 +29,8 @@ Amended for P8 (2026-12-30): D194 in sections 11.8 and 12.3; D195 in section 9.4
 
 Amended after P8 (2026-12-30): D196 in section 9.2; section 22.
 
+Amended after P8 (2026-12-31): D197 in sections 17.6, 17.8 (new) and 18; D198 in sections 13.1 and 17.5; section 22.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -1975,6 +1977,11 @@ prompts (waive with note, cancel, finally offers), and exits with the run's code
 "cancel the run? [y/N]", except in passthrough, where Ctrl-C belongs to the program and Ctrl-] asks instead (D24,
 section 9.2).
 
+The sha256 at the end of a document that is approved by its short hash (section 11.2, approve steps, recovery offers,
+the refresh document) is shown with its first 8 digits bold, underlined and in the colour of `needs you`, and the other
+56 dim (D198). The characters are the same as without it. With `NO_COLOR` (set and not empty) bold and underline stay
+and the colours go; with `TERM=dumb` no escape sequence is written.
+
 ### 13.2 Output
 
 - `--json` outputs are versioned with the record schema or carry `"schema": 1`.
@@ -2791,6 +2798,12 @@ offers it again.
 Passthrough (section 9.2): `ordo: <run> step <n> <id> (tty) has the terminal; keys go to the program only; Ctrl-]
 asks to cancel` when it starts, `ordo: step <n> ended rc <rc>; Enter returns to the console` when it ends.
 
+The hash in the document (D198): while a question of the flow on the screen asks for a short hash, the sha256 of that
+question's document is shown as in line mode (section 13.1): its first 8 digits bold, underlined and in the colour of
+`needs you`, the other 56 dim. What is marked is the full hash that the question holds, all 64 digits, and never what
+follows a text such as `document sha256: `: a script can print that text with another hash, and gets no mark. The mark
+goes when the question does. The prompt line does not repeat the digits.
+
 ### 17.6 console.toml (D108)
 
 View defaults live in `console.toml` next to the user config (`%APPDATA%\ordo\console.toml`,
@@ -2811,11 +2824,14 @@ time = "local"          # local | utc
 colour = "auto"         # auto | always | never; NO_COLOR set means never
 glyphs = "unicode"      # unicode | ascii
 agent_view = false      # whether a record opens in the Agent view
+queue_sound = "every"   # every | first | off (section 17.8)
 ```
 
 - `time = "local"` shows the system time zone with its numeric UTC offset (`+01:00`), not the zone's name. The zone is
   read with jiff's `TimeZone::try_system`; when that fails the console shows UTC, labelled `UTC`. Records and journals
   stay UTC (V43).
+- An ordo that does not know a key refuses its console (exit 10) for as long as the file has that key. For `queue_sound`
+  that is 0.1.0-rc.5 and older, once it was saved. The agent commands and line mode do not read the file.
 - The type has `deny_unknown_fields` and `schema = 1`. Every key is a view key: none changes a gate, a prompt, an
   execution, a policy or what is recorded. A key that is absent takes the documented default shown in 9 Settings with
   the source `default`.
@@ -2833,6 +2849,30 @@ both the per-run cancel and the close of its PTY (V42); a signal between a PTY c
 `docs/roadmap.md` has each result.
 No task relies on one of them before it is settled.
 
+### 17.8 The queue sound (D197)
+
+The console plays a short sound when an entry comes into the queue. `queue_sound` says when:
+
+| Value | It plays when a reading of the queue has |
+|---|---|
+| `every` (the default) | a `queued` entry whose id this console has not seen before |
+| `first` | at least one `queued` entry, while the last reading that succeeded had none |
+| `off` | never |
+
+- Only entries in the state `queued` count. A question, a step that waits for the terminal and a release make no sound.
+- One reading gives one sound at most, however many entries are new in it. The queue is read about every 0.5 s, so with
+  `first` a queue that was emptied and filled again between two readings makes none.
+- The first reading that succeeds, after the console's start and after a project switch, only takes in what is there. A
+  reading that fails changes nothing: the entries from before it are not new after it.
+- The reading thread decides and plays, so on Windows it also sounds while a tty step has the terminal.
+- A change of the value in 9 Settings to `every` or `first` plays it once, so that the human hears it.
+- Windows: `PlaySoundW` with the sound from ordo's own memory (`SND_MEMORY`, `SND_ASYNC`, `SND_NODEFAULT`). Nothing waits
+  for its end and nothing is written to the terminal. When the call fails, the messages of 1 Needs you say so, once per
+  console; nothing else depends on it (V57).
+- Elsewhere: the terminal's bell (BEL), written by the thread that draws. While a tty step has the terminal it is held
+  back, and rings once when the console has the terminal again.
+- Line mode makes no sound: it never waits for the queue.
+
 ## 18. Testing
 
 - Engine: unit tests with fake clock, fake process and scripted human actions; snapshot tests of state sequences.
@@ -2846,6 +2886,8 @@ No task relies on one of them before it is settled.
 - CLI end-to-end: a temporary state dir through `ORDO_STATE_DIR`, a temporary git repo with `.ordo/`, stub executors
   (`sh`, a fake remote marked `target = "remote"`); `ordo approve` driven through a real PTY (portable-pty spawning
   the binary and typing the hash). There is no test-only bypass of the TTY check.
+- No test plays a sound: the fixtures that start a console write `queue_sound = "off"`, and the rules of section 17.8 are
+  tested with a player that counts.
 - Environment for children is injected per test; the test runner's own environment is never changed.
 - No plan step runs tests only to see them fail.
 - CI runs the whole suite on `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl`, the
@@ -3130,6 +3172,7 @@ a listed leftover (section 11.8).
 | V54 | how ConPTY draws empty lines, long output and wide lines | 9.3 |
 | V55 | whether a step's Linux process dies when ordo kills its `wsl.exe` | 9.5, 11.8 |
 | V56 | whether a terminal keeps in its scrollback what line feeds scroll off its main screen | 9.2 |
+| V57 | whether `PlaySoundW` plays a sound from memory in Windows Terminal, conhost and VS Code, also after D190's call, and what it returns without an audio device | 17.8 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31

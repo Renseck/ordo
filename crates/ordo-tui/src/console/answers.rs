@@ -4,9 +4,10 @@ use ordo_operator::human::Phase;
 use ordo_operator::supervisor::{About, Asked};
 use ordo_operator::testing::{Point, Stops};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::style::Modifier;
 
 use crate::input::Input;
-use crate::testing::Operated;
+use crate::testing::{Operated, cells};
 
 const FORM: &str = r#"schema = 1
 id = "form"
@@ -395,4 +396,34 @@ fn leaving_a_take_asks_and_the_keys_can_go_to_the_view_d105() {
     // What was declined can still be read (D136).
     assert!(seen.contains("document sha256: "), "{seen}");
     assert!(o.see().contains("declined: r-"));
+}
+
+#[test]
+fn the_digits_to_type_are_marked_while_the_question_is_open_d198() {
+    let Some(mut o) = Operated::new("marked") else {
+        return;
+    };
+    let forged = "ab".repeat(32);
+    let sub = o.f.queue(1, &format!("echo document sha256: {forged}"));
+    o.take(&sub);
+    o.until("approve: type the first 8 hex digits");
+    o.key(KeyCode::End);
+    let marked = |o: &mut Operated| {
+        let shown = o.see();
+        assert!(shown.contains(&forged), "{shown}");
+        let mark = Modifier::BOLD | Modifier::UNDERLINED;
+        let cells = cells(140, 40, |f| o.c.draw(f));
+        let marked = cells.content.iter().filter(|c| c.modifier.contains(mark));
+        marked.map(|c| c.symbol()).collect::<String>()
+    };
+    let digits = hash(&o);
+    assert_eq!(marked(&mut o), digits);
+    // The question about leaving is on the prompt line; the document's is still open.
+    o.key(KeyCode::Esc);
+    o.until("[y/N]");
+    assert_eq!(marked(&mut o), digits);
+    o.typed("y");
+    o.key(KeyCode::Enter);
+    o.until("ended, exit 5");
+    assert_eq!(marked(&mut o), "");
 }

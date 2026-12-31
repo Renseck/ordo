@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ordo_model::record::RunState;
-pub use ordo_model::view::{Colour, LogStream};
+pub use ordo_model::view::{Colour, LogStream, QueueSound};
 use ordo_model::view::{Glyphs, LogMode, RunsState, TimeZoneOf, ViewConfig};
 
 use crate::ctx;
@@ -28,7 +28,7 @@ pub struct Key {
 const BOTH: &[&str] = &["true", "false"];
 
 /// Every key, in the order of the spec.
-pub const KEYS: [Key; 10] = [
+pub const KEYS: [Key; 11] = [
     Key {
         name: "log_stream",
         about: "the stream a step's output opens with",
@@ -103,6 +103,12 @@ pub const KEYS: [Key; 10] = [
         default: "false",
         values: BOTH,
     },
+    Key {
+        name: "queue_sound",
+        about: "a sound for every new entry, for the first in an empty queue, or never",
+        default: "\"every\"",
+        values: &["\"every\"", "\"first\"", "\"off\""],
+    },
 ];
 
 /// The view defaults as they are used.
@@ -128,6 +134,8 @@ pub struct View {
     pub ascii: bool,
     /// Whether a record opens as the agent sees it.
     pub agent_view: bool,
+    /// When a new entry of the queue plays a sound.
+    pub queue_sound: QueueSound,
 }
 
 impl From<&ViewConfig> for View {
@@ -150,6 +158,7 @@ impl From<&ViewConfig> for View {
             colour: c.colour.unwrap_or(Colour::Auto),
             ascii: c.glyphs == Some(Glyphs::Ascii),
             agent_view: c.agent_view.unwrap_or(false),
+            queue_sound: c.queue_sound.unwrap_or(QueueSound::Every),
         }
     }
 }

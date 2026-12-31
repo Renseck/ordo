@@ -108,8 +108,9 @@ enforcement (spec 14.3).
 `interrupted`; nothing runs), lists the queue, takes the chosen block and shows the approval view: the step text in
 full (preamble and script), the executor, the tree with HEAD and dirty status, locks, timeout, expected rc, gates,
 `no_gates`, outcomes, lints and the release requirement, then the document's sha256. The human types its first 8 hex
-digits to approve, or `n` to decline. The run then executes in that terminal; pipe output is shown as it arrives, a
-`tty` block gets the terminal (raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
+digits to approve, or `n` to decline; they are bold and underlined in the hash, in line mode and in the console
+(D198). The run then executes in that terminal; pipe output is shown as it arrives, a `tty` block gets the terminal
+(raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
 `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program and Ctrl-] asks (D24). A failed waivable gate
 asks for a note; an empty note does not waive. The command exits with the run's code, as `wait` would.
 
@@ -136,6 +137,9 @@ stays: several runs at once, each approved by the same short hash. Only one oper
   and the new project begins with a start of its own.
 - Its view defaults are in `console.toml` next to the user config; 9 Settings writes it, after a diff and a `y` (D108).
   One that cannot be read refuses the console with exit 13, one that is not valid with exit 10.
+- A new entry of the queue plays a short sound; `queue_sound` in 9 Settings is `every` (the default), `first` (only when
+  the queue was empty) or `off` (D197). On Linux it is the terminal's bell. Once the key is saved, the console of
+  0.1.0-rc.5 and older refuses the file with exit 10.
 - The keys of the pane that has the focus are in the footer; `?` lists every key; `:` takes the commands of this page
   (`:show <run>`, `:log <run> --step 2`). `docs/console.md` has the place of every command, field and state.
 - It needs a terminal of at least 100x30. Below that it shows only the counts and takes no key; runs go on.

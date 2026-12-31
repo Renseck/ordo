@@ -332,6 +332,18 @@ impl Fixture {
         self.pty_of(args, 2000, 50, &[])
     }
 
+    /// No test plays the sound of the queue (spec 18): a `console.toml` without it, unless there is one.
+    fn silent(&self) {
+        let dir = self.root.join("config").join("ordo");
+        let file = dir.join("console.toml");
+        if file.exists() {
+            return;
+        }
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let text = "schema = 1\nqueue_sound = \"off\"\n";
+        std::fs::write(&file, text).unwrap_or_else(|e| panic!("{e}"));
+    }
+
     /// The same of this size, with these environment variables set too.
     pub fn pty_of(&self, args: &[&str], cols: u16, rows: u16, env: &[(&str, &str)]) -> Pty {
         use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -343,6 +355,9 @@ impl Fixture {
                 pixel_height: 0,
             })
             .unwrap_or_else(|e| panic!("{e}"));
+        if args.contains(&"console") {
+            self.silent();
+        }
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_ordo"));
         cmd.args(args);
         cmd.cwd(self.repo());

@@ -85,6 +85,7 @@ impl FlowPane {
         area: Rect,
         supervisor: &Supervisor,
         flow: &FlowView,
+        hash: Option<&str>,
         theme: Theme,
     ) {
         if let Some((title, text)) = supervisor.in_full(self.flow) {
@@ -103,6 +104,7 @@ impl FlowPane {
             runs.draw(f, area, &head, !self.typing, theme);
             return;
         }
+        self.text.asks_for(hash);
         self.text
             .set(&view.unwrap_or_else(|| supervisor.text(self.flow)));
         let area = pane(f, area, &head, !self.typing, theme);

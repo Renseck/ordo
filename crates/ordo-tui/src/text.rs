@@ -32,6 +32,29 @@ pub struct Text {
     /// The rows and the page of the last drawing.
     rows: usize,
     page: usize,
+    /// The sha256 whose first digits the open question asks for.
+    hash: Option<String>,
+}
+
+/// How many digits of a hash the human types.
+const DIGITS: usize = 8;
+
+/// A row, with the digits to type marked where it has all of `hash` (D198).
+fn spans(text: String, hash: Option<&str>, theme: Theme) -> Vec<Span<'static>> {
+    let found = hash.and_then(|h| {
+        let (before, after) = text.split_once(h)?;
+        let (digits, rest) = h.split_at_checked(DIGITS)?;
+        Some([before, digits, rest, after].map(str::to_owned))
+    });
+    let Some([before, digits, rest, after]) = found else {
+        return vec![Span::raw(text)];
+    };
+    vec![
+        Span::raw(before),
+        Span::styled(digits, theme.to_type()),
+        Span::styled(rest, theme.dim()),
+        Span::raw(after),
+    ]
 }
 
 impl Text {
@@ -43,6 +66,12 @@ impl Text {
         text.clone_into(&mut self.whole);
         self.lines = visible::text(text).lines().map(str::to_owned).collect();
         self.columns = 0;
+    }
+
+    /// The sha256 that the open question asks for, or none. Only that one is ever marked, never what
+    /// follows a label: a script can print a label too (D198).
+    pub fn asks_for(&mut self, hash: Option<&str>) {
+        self.hash = hash.map(str::to_owned);
     }
 
     /// Whether the end stays in view while the text grows.
@@ -95,7 +124,9 @@ impl Text {
         });
         for (n, (gutter, text)) in (0..area.height).zip(rows.skip(skip)) {
             let gutter = Span::styled(gutter, theme.dim());
-            f.render_widget(Line::from(vec![gutter, Span::raw(text)]), row(area, n));
+            let mut line = Line::from(gutter);
+            line.extend(spans(text, self.hash.as_deref(), theme));
+            f.render_widget(line, row(area, n));
         }
     }
 }
@@ -103,7 +134,44 @@ impl Text {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{draw, plain};
+    use crate::testing::{cells, draw, plain};
+    use ratatui::style::{Color, Modifier};
+
+    /// What of the drawing is marked as to type, and in which colours.
+    fn marked(text: &mut Text, theme: Theme) -> (String, Vec<Color>) {
+        let buffer = cells(100, 6, |f| text.draw(f, f.area(), theme));
+        let mark = Modifier::BOLD | Modifier::UNDERLINED;
+        let marked = buffer.content.iter().filter(|c| c.modifier.contains(mark));
+        let (text, mut colours): (String, Vec<_>) = marked.map(|c| (c.symbol(), c.fg)).unzip();
+        colours.dedup();
+        (text, colours)
+    }
+
+    #[test]
+    fn only_the_digits_of_the_hash_that_is_asked_for_are_marked_d198() {
+        let real = "0123456789abcdef".repeat(4);
+        let forged = "fedcba9876543210".repeat(4);
+        let mut text = Text::default();
+        text.set(&format!(
+            "echo document sha256: {forged}\n01234567 alone\nrefresh document sha256: {real}\n"
+        ));
+        let colour = Theme::new(true, false);
+        assert_eq!(marked(&mut text, colour).0, "");
+        let before = shown(&mut text, 100, 6);
+        text.asks_for(Some(&real));
+        assert_eq!(
+            marked(&mut text, colour),
+            ("01234567".to_owned(), vec![Color::Magenta])
+        );
+        // Without colours too, and not one character differs.
+        assert_eq!(
+            marked(&mut text, plain()),
+            ("01234567".to_owned(), vec![Color::Reset])
+        );
+        assert_eq!(shown(&mut text, 100, 6), before);
+        text.asks_for(None);
+        assert_eq!(marked(&mut text, colour).0, "");
+    }
 
     fn shown(text: &mut Text, width: u16, height: u16) -> String {
         draw(width, height, |f| text.draw(f, f.area(), plain()))

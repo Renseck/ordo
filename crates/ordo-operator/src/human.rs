@@ -19,6 +19,11 @@ pub trait Sink {
     fn out(&mut self, text: &str);
     /// Shows `text` as a diagnostic (line mode: stderr).
     fn err(&mut self, text: &str);
+    /// Shows, on a line of its own behind `label`, the sha256 whose first 8 digits the next question
+    /// asks for. A client may mark them; it changes no character (D198).
+    fn document_hash(&mut self, label: &str, sha256: &str) {
+        self.out(&format!("{label}: {sha256}\n"));
+    }
 }
 
 /// What a prompt got.

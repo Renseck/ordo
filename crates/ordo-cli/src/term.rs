@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use ordo_exec::stream::Stream;
 use ordo_operator::human::{Answer, Human, Interrupt, Line, Question, Sink};
+use ordo_tui::theme::Theme;
 
 /// Whether this process runs in an agent context: stdin or stdout is not a terminal, or
 /// `CLAUDECODE` is set (spec 13.1; not enforcement, section 14.3).
@@ -29,6 +30,28 @@ fn write_out(bytes: &[u8]) {
     let mut out = std::io::stdout();
     let _ = out.write_all(bytes);
     let _ = out.flush();
+}
+
+/// `sha256` with its first 8 digits, the ones to type, bold and underlined, and with `colour` also
+/// in the colour of `needs you`, the rest dim (D198).
+fn marked(sha256: &str, colour: bool) -> String {
+    let Some((digits, rest)) = sha256.split_at_checked(8) else {
+        return sha256.to_owned();
+    };
+    if !colour {
+        return format!("\x1b[1;4m{digits}\x1b[0m{rest}");
+    }
+    format!("\x1b[1;4;35m{digits}\x1b[0;90m{rest}\x1b[0m")
+}
+
+/// Whether the terminal takes escape sequences; on Windows this also turns them on.
+fn takes_escapes() -> bool {
+    let dumb = std::env::var_os("TERM").is_some_and(|t| t == "dumb");
+    #[cfg(windows)]
+    let able = crossterm::ansi_support::supports_ansi();
+    #[cfg(not(windows))]
+    let able = true;
+    able && !dumb
 }
 
 /// The session's terminal input.
@@ -187,6 +210,16 @@ impl Sink for Term {
     fn err(&mut self, text: &str) {
         Stdio.err(text);
     }
+
+    fn document_hash(&mut self, label: &str, sha256: &str) {
+        let shown = if takes_escapes() {
+            let no_color = std::env::var_os("NO_COLOR");
+            marked(sha256, !Theme::no_color(no_color.as_deref()))
+        } else {
+            sha256.to_owned()
+        };
+        self.out(&format!("{label}: {shown}\n"));
+    }
 }
 
 impl Human for Term {
@@ -240,5 +273,25 @@ impl Human for Term {
         self.fill(Duration::ZERO);
         let out = std::mem::take(&mut self.pending);
         (!out.is_empty()).then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_eight_digits_are_marked_and_none_is_changed_d198() {
+        let sha = "0123456789abcdef".repeat(4);
+        let (digits, rest) = sha.split_at(8);
+        assert_eq!(
+            marked(&sha, true),
+            format!("\x1b[1;4;35m{digits}\x1b[0;90m{rest}\x1b[0m")
+        );
+        assert_eq!(
+            marked(&sha, false),
+            format!("\x1b[1;4m{digits}\x1b[0m{rest}")
+        );
+        assert_eq!(marked("0123", true), "0123");
     }
 }

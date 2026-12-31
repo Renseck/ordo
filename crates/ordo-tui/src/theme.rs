@@ -55,6 +55,12 @@ impl Theme {
         self.fg(Color::Red).add_modifier(Modifier::BOLD)
     }
 
+    /// The digits of a hash that the human types (D198).
+    pub fn to_type(self) -> Style {
+        let style = self.token(Token::NeedsYou);
+        style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+
     /// The style of a token.
     pub fn token(self, token: Token) -> Style {
         self.fg(token.colour())

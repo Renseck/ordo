@@ -158,10 +158,10 @@ impl Refresh {
         if !self.runs.is_empty() {
             say!(
                 human,
-                "{rule}\n{}, one after another, in this order\nrefresh document sha256: {}",
-                runs_text(self.runs.len()),
-                self.sha256
+                "{rule}\n{}, one after another, in this order",
+                runs_text(self.runs.len())
             );
+            human.document_hash("refresh document sha256", &self.sha256);
         }
     }
 }

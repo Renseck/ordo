@@ -132,7 +132,10 @@ fn a_view_default_is_saved_after_a_yes_and_the_next_console_has_it() {
     answer(&mut pty, "write ", "y");
     pty.shows(&["exit 0"]);
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(text, "schema = 1\nglyphs = \"ascii\"\n");
+    assert_eq!(
+        text,
+        "schema = 1\nqueue_sound = \"off\"\nglyphs = \"ascii\"\n"
+    );
     quit(&mut pty);
     let mut pty = console(&f);
     pty.shows_that("ASCII only", |t| t.contains("----") && t.is_ascii());
