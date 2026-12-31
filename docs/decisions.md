@@ -3431,7 +3431,7 @@ run the two that need cargo: the doc tests, and the tests of the hooks with the 
 - None drops out in silence. The programs that run are compared with those that the build named; one that did not run, or that
   ended without a test result, makes the gate red. The gate prints how many ran and how many tests passed.
 - A program that fails stops no other. The time limit, the ledger, SET ASIDE and the exit codes are as they were.
-- Each program has half a test thread per core, so six programs run as many tests at once as three did under `cargo test`.
+- Each program has a third as many test threads as there are cores: 24 tests at once on a PC with 12 cores.
 - As under `cargo test`, `RUSTUP_TOOLCHAIN` is set for a test that starts cargo in a folder of its own. `INSTA_UPDATE` is `no`, as in
   the stress: a snapshot that differs leaves no `.snap.new` in the tree.
 
@@ -3439,7 +3439,14 @@ Rationale: `cargo test` runs the programs of ordo-cli one after another. On the 
 before and 103 s after, 882 tests passed in both.
 
 With a thread per core in all six, `fixtures` was red once: five tests ran out of their 30 s, while their consoles waited for a
-child. In such a gate `git --version` took up to 1.5 s, with half the threads up to 0.6 s, and 0.03 s on a quiet PC.
+child. The tests of ordo-exec, ordo-tui and ordo-operator keep 20 to 36 `git` processes alive in the first minute. The start of
+`git --version`, measured beside the gate, at most (0.03 s on a quiet PC):
+
+| Test threads per program | Gates | Slowest start | Keys sent again | Seconds |
+|---|---|---|---|---|
+| 12 | 2, one red | 1.5 s | 6 and 0 | 120 and 105 |
+| 6 | 4 | 3.0 s | 1 to 4 | 96 to 141 |
+| 4 | 1 | 0.3 s | 0 | 101 |
 
 Rejected:
 
