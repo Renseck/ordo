@@ -16,7 +16,7 @@ Agents and people use `tools/dev.ps1 gate`; this is for CI only. Exit codes: 0 g
 param(
     [int]$AtOnce = 2,
     [int]$Threads = 4,
-    # For one program. The longest takes about one minute on CI's runner.
+    # For one program. The longest took 53 to 93 s on CI's runners.
     [double]$Minutes = 5
 )
 

@@ -3520,12 +3520,16 @@ doc tests after them. Linux keeps `cargo test`. The names of the three jobs stay
 - The programs that ran are compared with those that the build named. One that did not run, or ended without a test result, makes
   the step red. The step prints both numbers and the tests that passed.
 - A red program stops no other. The whole output of every program is in the log.
-- A program that still runs after 5 minutes is killed and named, with what it said until then. The longest takes one minute.
+- A program that still runs after 5 minutes is killed and named, with what it said until then. The longest
+  took 53 s in the trial and 93 s in the first run on CI.
 - A program that leaves a process behind which holds its output open is red, as in the gate.
 
 Rationale: Windows is the slowest job since D203, so its time is the time that Rens waits. In a trial of 5 rounds per form (run
 53032875123, 4 cores, all green) the programs took 322 s one after another, 215 s two at once and 204 s three at once. Two and not
 three: the last 12 s cost clearly more load.
+
+The first run on CI (53116415110): the test step took 430 s, and 507 s before (53041653867); of that the programs took 296 s, and
+377 s before. All 50 programs ran, 852 tests passed. The runners differ: the same programs took 215 s in the trial.
 
 ## D206 In CI on Linux pwsh cannot write its start-up profile (O32)
 
