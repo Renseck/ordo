@@ -14,7 +14,7 @@ use ordo_store::ProjectStore;
 use ordo_store::cancel::FinallyStep;
 
 use crate::driver::redact_rules;
-use crate::human::{Answer, Human, Interrupt, Kind, Line, Phase, Question, Sink};
+use crate::human::{Answer, Human, Interrupt, Kind, Line, Phase, Question, Region, Sink};
 use crate::session::Session;
 use crate::supervisor::{About, Asked, Chore, Ended, FlowKind};
 
@@ -36,6 +36,8 @@ pub(crate) struct Flow {
     /// question is asked again (a wrong hash); when the flow goes on or ends it goes into the
     /// text, redacted.
     pub(crate) view: Option<String>,
+    /// The scripts in that document. A reader gets them without a copy.
+    pub(crate) scripts: Arc<Vec<Region>>,
     /// Where in the text it belongs.
     view_at: usize,
     /// A cancel the human confirmed.
@@ -151,6 +153,7 @@ impl State {
             finally: None,
             text: String::new(),
             view: None,
+            scripts: Arc::default(),
             view_at: 0,
             cancel: None,
             at: None,
@@ -424,6 +427,7 @@ impl Routed {
     fn put_view_away(&mut self) {
         let taken = self.change(|f| {
             f.full = None;
+            f.scripts = Arc::default();
             f.view.take()
         });
         let Some(view) = taken.flatten() else {
@@ -470,8 +474,22 @@ impl Routed {
 }
 
 impl Sink for Routed {
+    /// Inside the document the script is kept as a region of it, so the console can colour and
+    /// number its rows. Outside one it is text like any other.
     fn script(&mut self, script: &crate::human::ScriptText<'_>) {
-        self.out(&script.shown());
+        if !self.in_view {
+            return self.out(&script.shown());
+        }
+        let kept = self.change(|f| {
+            let view = f.view.get_or_insert_default();
+            let (shown, region) = script.region(view)?;
+            view.push_str(&shown);
+            Arc::make_mut(&mut f.scripts).push(region);
+            Some(())
+        });
+        if kept.flatten().is_none() {
+            self.out(&script.shown());
+        }
     }
 
     fn out(&mut self, text: &str) {

@@ -34,7 +34,7 @@ use crate::echeck::snapshot;
 pub use crate::echeck::{CheckResult, Checked};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
-use crate::human::{Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
+use crate::human::{Document, Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
 use crate::out::say;
 use crate::requests::{Attended, cancel_in_refresh, cancel_question};
 use crate::rrun::{Offer, refused};
@@ -607,6 +607,16 @@ impl Supervisor {
     /// The document that flow `id` asks about, exactly as line mode prints it.
     pub fn view(&self, id: u64) -> Option<String> {
         self.desk.read(|s| s.flows.get(&id)?.view.clone())
+    }
+
+    /// That document with the scripts in it (D207).
+    pub fn document(&self, id: u64) -> Option<Document> {
+        self.desk.read(|s| {
+            let flow = s.flows.get(&id)?;
+            let text = flow.view.clone()?;
+            let scripts = Arc::clone(&flow.scripts);
+            Some(Document { text, scripts })
+        })
     }
 
     /// The run of that document that the human opened in full: its title and its text.

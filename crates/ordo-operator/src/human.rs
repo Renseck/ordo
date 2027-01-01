@@ -4,9 +4,11 @@
 //! an answer to another question is dropped, so a line typed for one run never approves
 //! another.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
+use ordo_exec::syntax::Piece;
 use ordo_model::refresh::RefreshDocument;
 use ordo_model::{Dialect, ProjectConfig};
 use ordo_store::cancel::FinallyStep;
@@ -56,6 +58,48 @@ impl<'a> ScriptText<'a> {
     pub fn shown(&self) -> String {
         ordo_exec::visible::text(self.text)
     }
+
+    /// The script as a region of a document that has `before` already, with the text that it adds
+    /// to the document. None when the script does not take whole lines there: then a client has
+    /// no rows that are the script's alone.
+    pub fn region(&self, before: &str) -> Option<(String, Region)> {
+        let shown = self.shown();
+        let whole_lines = before.is_empty() || before.ends_with('\n');
+        if !whole_lines || !shown.ends_with('\n') {
+            return None;
+        }
+        let mut lines = ordo_exec::syntax::lines(self.dialect, self.text);
+        // The text ends with a line end, so the last line is the empty one behind it.
+        lines.pop();
+        let region = Region {
+            at: before.len()..before.len() + shown.len(),
+            numbered_from: self.numbered_from,
+            lines,
+        };
+        Some((shown, region))
+    }
+}
+
+/// A script inside a document that a client keeps as text: where it is, and what its pieces are
+/// (D207, D210).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    /// The bytes of the document's text that are the script: whole lines, each with its end.
+    pub at: Range<usize>,
+    /// How many of its lines come before the script's line 1.
+    pub numbered_from: usize,
+    /// Its lines as pieces. The pieces of a line, joined, are that line of the text.
+    pub lines: Vec<Vec<Piece>>,
+}
+
+/// The document that a question is about: its text exactly as line mode prints it without
+/// colours, and the scripts in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Document {
+    /// The text.
+    pub text: String,
+    /// The scripts in it, in their order.
+    pub scripts: std::sync::Arc<Vec<Region>>,
 }
 
 /// What a prompt got.
