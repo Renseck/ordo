@@ -22,6 +22,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before any step or test that starts pwsh (D206, O32).
+      - name: pwsh cannot write the start-up profile that its processes share
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf ~/.cache/powershell
+          mkdir -p ~/.cache/powershell
+          chmod a-w ~/.cache/powershell
       # rustup on the runner installs the toolchain rust-toolchain.toml pins (D18).
       - run: rustup show
       - run: cargo fmt --check
@@ -50,6 +57,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before any step or test that starts pwsh (D206, O32).
+      - name: pwsh cannot write the start-up profile that its processes share
+        run: |
+          rm -rf ~/.cache/powershell
+          mkdir -p ~/.cache/powershell
+          chmod a-w ~/.cache/powershell
       - run: rustup show
       - run: cargo test --locked --no-fail-fast --target x86_64-unknown-linux-musl
       - run: cargo test --locked --no-fail-fast --target x86_64-unknown-linux-musl -p ordo-cli --features conformance --bins --test claude_hook
