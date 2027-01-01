@@ -39,7 +39,7 @@ fn escape(out: &mut String, c: char) {
 }
 
 /// Appends `c`, visible, at column `col`; returns the column after it.
-fn put(out: &mut String, c: char, col: usize) -> usize {
+pub(crate) fn put(out: &mut String, c: char, col: usize) -> usize {
     if c == '\t' {
         let n = TAB - col % TAB;
         out.extend(std::iter::repeat_n(' ', n));
