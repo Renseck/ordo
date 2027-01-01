@@ -22,7 +22,7 @@ jobs:
         env:
           FORM: ${{ matrix.form }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cache=~/.cache/powershell
           echo "HOST user=$(id -un) uid=$(id -u) cores=$(nproc) XDG_CACHE_HOME=${XDG_CACHE_HOME:-unset} version=$(readlink -f "$(command -v pwsh)")"
           echo "BEFORE"; ls -la "$cache" 2>&1
@@ -55,13 +55,14 @@ jobs:
             for n in $(seq 8); do one "beside-$round-$n" & done
             wait
           done
-          report beside "$(echo "$(date +%s.%N) - $start" | bc)"; written beside
+          report beside "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"; written beside
 
           start=$(date +%s.%N)
           for n in $(seq 20); do one "after-$n"; done
-          report after "$(echo "$(date +%s.%N) - $start" | bc)"; written after
+          report after "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"; written after
 
           # Beyond the probe that was asked for: what loads a module, and lives long enough to write the module cache too.
           pwsh -NoProfile -NonInteractive -Command '(Get-FileHash /etc/os-release).Algorithm; @{ a = 1 } | ConvertTo-Json -Compress; Start-Sleep 15' >"$out/m.out" 2>"$out/m.err" </dev/null
           echo "MODULES form=$FORM rc=$? stdout=$(tr '\n' ' ' <"$out/m.out") stderr_bytes=$(wc -c <"$out/m.err")"; cat "$out/m.err"
           written modules
+          exit 0
