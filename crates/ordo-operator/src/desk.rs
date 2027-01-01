@@ -470,6 +470,10 @@ impl Routed {
 }
 
 impl Sink for Routed {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         if self.in_view {
             self.change(|f| f.view.get_or_insert_default().push_str(text));

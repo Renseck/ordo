@@ -3,8 +3,8 @@
 //! the run executes is prepared here, in memory, before the human approves: the step texts are
 //! templates whose only open lines are the nonce and the `::set` values of earlier steps (D28).
 
-use crate::human::Sink;
-use crate::out::{put, say};
+use crate::human::{ScriptText, Sink};
+use crate::out::say;
 use ordo_exec::visible::field;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -977,6 +977,15 @@ fn show_recovery(r: &Recovery, p: &PPrepared, human: &mut dyn Sink) {
     }
 }
 
+/// A script of a step, in the dialect of the step's executor.
+fn show_script(p: &PPrepared, executor: &str, text: &str, human: &mut dyn Sink) {
+    match p.executors.get(executor) {
+        Some(e) => human.script(&ScriptText::step(e.executor.dialect, text)),
+        // No step is prepared without its executor. Were one, its text is plain.
+        None => human.out(&ordo_exec::visible::text(text)),
+    }
+}
+
 fn show_step(s: &PStep, p: &PPrepared, rule: &str, human: &mut dyn Sink) {
     let place = match (&s.stage, s.finally) {
         (Some(stage), _) => format!("stage {stage}"),
@@ -1026,7 +1035,8 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str, human: &mut dyn Sink) {
         say!(human, "no gates: {}", field(n));
     }
     say!(human, "step text:\n{rule}");
-    put!(human, "{}", r.text);
+    let prepared = p;
+    show_script(prepared, &st.executor, &r.text, human);
     for (i, (p, text)) in st.parsers.iter().zip(&r.parser_texts).enumerate() {
         let artifact = p
             .artifact
@@ -1047,7 +1057,7 @@ fn show_step(s: &PStep, p: &PPrepared, rule: &str, human: &mut dyn Sink) {
         }
         if let Some(text) = text {
             say!(human, "parser script text:\n{rule}");
-            put!(human, "{text}");
+            show_script(prepared, &st.executor, text, human);
         }
     }
 }

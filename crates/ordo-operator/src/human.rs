@@ -7,8 +7,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
-use ordo_model::ProjectConfig;
 use ordo_model::refresh::RefreshDocument;
+use ordo_model::{Dialect, ProjectConfig};
 use ordo_store::cancel::FinallyStep;
 
 use crate::requests::Cancelled;
@@ -23,6 +23,38 @@ pub trait Sink {
     /// asks for. A client may mark them; it changes no character (D198).
     fn document_hash(&mut self, label: &str, sha256: &str) {
         self.out(&format!("{label}: {sha256}\n"));
+    }
+    /// Shows a script inside a document. A client may colour and number it; it changes no
+    /// character (D207). There is no default: a sink that hands the text on as plain text says so,
+    /// and one that wraps another sink cannot lose the script without anybody noticing (D210).
+    fn script(&mut self, script: &ScriptText<'_>);
+}
+
+/// A step text or a parser script text inside a document (D210): the code that prints the
+/// document says where it is and in which dialect, so that no client looks for it in the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptText<'a> {
+    /// The dialect of the executor that runs it.
+    pub dialect: Dialect,
+    /// The text as it runs, not yet safe for a terminal.
+    pub text: &'a str,
+    /// How many lines come before the script's line 1: those of the preamble.
+    pub numbered_from: usize,
+}
+
+impl<'a> ScriptText<'a> {
+    /// A step text as ordo makes it: the preamble, and the script behind its separator.
+    pub fn step(dialect: Dialect, text: &'a str) -> ScriptText<'a> {
+        ScriptText {
+            dialect,
+            text,
+            numbered_from: ordo_exec::preamble::lines_before_the_script(text),
+        }
+    }
+
+    /// The text as plain text, safe for a terminal (D110): what a client without colours shows.
+    pub fn shown(&self) -> String {
+        ordo_exec::visible::text(self.text)
     }
 }
 
@@ -478,6 +510,10 @@ mod tests {
     }
 
     impl Sink for Script {
+        fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+            self.out(&script.shown());
+        }
+
         fn out(&mut self, text: &str) {
             self.shown.push_str(text);
         }

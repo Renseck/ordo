@@ -5,9 +5,10 @@
 
 use crate::admission::Admission;
 use crate::human::{
-    self, Human, Kind, Line, Note, Phase, Sink, Subject, approve_run, ask, operator, yes,
+    self, Human, Kind, Line, Note, Phase, ScriptText, Sink, Subject, approve_run, ask, operator,
+    yes,
 };
-use crate::out::{note, put, say};
+use crate::out::{note, say};
 use ordo_exec::visible::field;
 use std::time::Instant;
 
@@ -914,7 +915,7 @@ fn show(p: &Prepared, sub: &str, project: &Project, human: &mut dyn Sink) {
         }
     );
     say!(human, "{rule}\nstep text:\n{rule}");
-    put!(human, "{}", p.text);
+    human.script(&ScriptText::step(p.executor.dialect, &p.text));
     say!(human, "{rule}");
     human.document_hash("document sha256", &p.doc_sha256);
 }

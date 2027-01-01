@@ -209,6 +209,10 @@ pub struct Supervisor {
 struct Notes<'a>(&'a Supervisor);
 
 impl Sink for Notes<'_> {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         for line in text.lines() {
             self.0.note(line);
@@ -933,6 +937,10 @@ pub enum Refused {
 struct Said(String);
 
 impl Sink for Said {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.0.push_str(text);
     }
@@ -945,6 +953,10 @@ impl Sink for Said {
 struct Quietly;
 
 impl Sink for Quietly {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, _text: &str) {}
     fn err(&mut self, _text: &str) {}
 }

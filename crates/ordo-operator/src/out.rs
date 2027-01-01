@@ -9,11 +9,6 @@ macro_rules! say {
     };
 }
 
-/// Text on the client's output, as it is, without a line end of its own.
-macro_rules! put {
-    ($to:expr, $($t:tt)*) => { $to.out(&ordo_exec::visible::text(&format!($($t)*))) };
-}
-
 /// A line on the client's error output.
 macro_rules! note {
     ($to:expr, $($t:tt)*) => {
@@ -21,4 +16,4 @@ macro_rules! note {
     };
 }
 
-pub(crate) use {note, put, say};
+pub(crate) use {note, say};

@@ -191,6 +191,17 @@ pub fn render(
     Ok(text)
 }
 
+/// How many lines of a step text come before its script: those up to the first separator, which
+/// is where [`crate::template::Template::from_static`] looks for the script too. 0 for a text
+/// without a separator.
+pub fn lines_before_the_script(step_text: &str) -> usize {
+    let separator = format!("{SEPARATOR}\n");
+    let Some(at) = step_text.find(&separator) else {
+        return 0;
+    };
+    step_text[..at + separator.len()].matches('\n').count()
+}
+
 /// The step text: preamble plus script, with a final newline.
 pub fn step_text(preamble: &str, script: &str) -> String {
     let mut text = String::with_capacity(preamble.len() + script.len() + 1);
@@ -410,6 +421,32 @@ mod tests {
     #[test]
     fn sh_quoting_round_trips() {
         round_trips(Shell::Sh, 48);
+    }
+
+    /// The script's line 1 is the line behind the first separator, with or without an init.
+    #[test]
+    fn the_lines_before_the_script_are_those_of_the_preamble() {
+        let values = Values {
+            run_id: "r".into(),
+            step_id: "s".into(),
+            nonce: "abc".into(),
+            ..Values::default()
+        };
+        for dialect in [Dialect::Bash, Dialect::Sh, Dialect::Pwsh] {
+            let bare = render(dialect, &values, None).unwrap_or_default();
+            let init = render(dialect, &values, Some("one\ntwo")).unwrap_or_default();
+            let lines = bare.lines().count();
+            assert!(lines > 3 && bare.ends_with(&format!("{SEPARATOR}\n")));
+            // A separator in the script is the script's own line.
+            let script = format!("echo x\n{SEPARATOR}\necho y");
+            assert_eq!(lines_before_the_script(&step_text(&bare, &script)), lines);
+            assert_eq!(
+                lines_before_the_script(&step_text(&init, &script)),
+                lines + 2
+            );
+        }
+        assert_eq!(lines_before_the_script("echo x\n"), 0);
+        assert_eq!(lines_before_the_script(""), 0);
     }
 
     #[test]

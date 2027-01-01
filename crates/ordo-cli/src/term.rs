@@ -13,7 +13,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use ordo_exec::stream::Stream;
-use ordo_operator::human::{Answer, Human, Interrupt, Line, Question, Sink};
+use ordo_exec::syntax::Kind;
+use ordo_operator::human::{Answer, Human, Interrupt, Line, Question, ScriptText, Sink};
 use ordo_tui::theme::Theme;
 
 /// Whether this process runs in an agent context: stdin or stdout is not a terminal, or
@@ -42,6 +43,35 @@ fn marked(sha256: &str, colour: bool) -> String {
         return format!("\x1b[1;4m{digits}\x1b[0m{rest}");
     }
     format!("\x1b[1;4;35m{digits}\x1b[0;90m{rest}\x1b[0m")
+}
+
+/// The colour of a kind of token, as an SGR parameter; the console's theme has the same ones
+/// (D207).
+fn sgr(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Plain => None,
+        Kind::Comment => Some("32"),
+        Kind::String => Some("33"),
+        Kind::Variable => Some("36"),
+        Kind::Keyword => Some("35"),
+        Kind::Operator => Some("94"),
+    }
+}
+
+/// `script` as line mode prints it. With `colour` each piece has the colour of its kind, and
+/// the colour ends with the piece, so none runs on into the next line or the prompt. Without
+/// `colour`, and with the escapes taken away, it is the plain text (D207).
+fn coloured(script: &ScriptText<'_>, colour: bool) -> String {
+    if !colour {
+        return script.shown();
+    }
+    let lines = ordo_exec::syntax::lines(script.dialect, script.text);
+    let piece = |p: &ordo_exec::syntax::Piece| match sgr(p.kind) {
+        Some(code) => format!("\x1b[{code}m{}\x1b[0m", p.text),
+        None => p.text.clone(),
+    };
+    let line = |l: &Vec<ordo_exec::syntax::Piece>| l.iter().map(piece).collect::<String>();
+    lines.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the terminal takes escape sequences; on Windows this also turns them on.
@@ -193,6 +223,10 @@ impl Drop for Term {
 pub struct Stdio;
 
 impl Sink for Stdio {
+    fn script(&mut self, script: &ordo_operator::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         print!("{text}");
     }
@@ -203,6 +237,14 @@ impl Sink for Stdio {
 }
 
 impl Sink for Term {
+    /// With colours when stdout is a terminal that takes escapes, and `NO_COLOR` is not set.
+    fn script(&mut self, script: &ScriptText<'_>) {
+        let no_color = std::env::var_os("NO_COLOR");
+        let terminal = std::io::stdout().is_terminal() && takes_escapes();
+        let colour = terminal && !Theme::no_color(no_color.as_deref());
+        self.out(&coloured(script, colour));
+    }
+
     fn out(&mut self, text: &str) {
         Stdio.out(text);
     }
@@ -293,5 +335,43 @@ mod tests {
             format!("\x1b[1;4m{digits}\x1b[0m{rest}")
         );
         assert_eq!(marked("0123", true), "0123");
+    }
+
+    /// `text` without its SGR sequences.
+    fn without_colours(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("\x1b[") {
+            out.push_str(&rest[..at]);
+            let end = rest[at..].find('m').expect("an SGR sequence ends with m");
+            rest = &rest[at + end + 1..];
+        }
+        out + rest
+    }
+
+    #[test]
+    fn a_script_has_colours_that_change_no_character_and_end_with_their_line_d207() {
+        let text =
+            "ORDO_RUN_ID='r-1'\n# --- step script ---\nif x; then echo \"a\nb $y\" | cat; fi # c\n";
+        let script = ScriptText::step(ordo_model::Dialect::Bash, text);
+        assert_eq!(script.numbered_from, 2);
+        // Without colours it is what line mode printed before: the text, safe for a terminal.
+        assert_eq!(coloured(&script, false), ordo_exec::visible::text(text));
+        let shown = coloured(&script, true);
+        assert_eq!(without_colours(&shown), coloured(&script, false));
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines[0], "ORDO_RUN_ID=\x1b[33m'r-1'\x1b[0m");
+        assert_eq!(lines[1], "\x1b[32m# --- step script ---\x1b[0m");
+        assert_eq!(
+            lines[2],
+            "\x1b[35mif\x1b[0m x\x1b[94m;\x1b[0m \x1b[35mthen\x1b[0m echo \x1b[33m\"a\x1b[0m"
+        );
+        // The string goes on in the next line, and its colour begins again there.
+        assert!(lines[3].starts_with("\x1b[33mb \x1b[0m\x1b[36m$y\x1b[0m\x1b[33m\"\x1b[0m"));
+        assert!(lines[3].ends_with("\x1b[32m# c\x1b[0m"));
+        // An escape sequence in the script is shown, not written (D110).
+        let text = "echo '\u{1b}[31m'\n";
+        let script = ScriptText::step(ordo_model::Dialect::Sh, text);
+        assert_eq!(coloured(&script, true), "echo \x1b[33m'\\x1b[31m'\x1b[0m\n");
     }
 }

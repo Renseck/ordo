@@ -332,6 +332,10 @@ pub fn from_events(events: &[Event]) -> Option<CancelRecord> {
 }
 
 impl<H: Human> Sink for Attended<H> {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.human.script(script);
+    }
+
     fn out(&mut self, text: &str) {
         self.human.out(text);
     }
@@ -495,6 +499,12 @@ mod tests {
     struct Waits(String, Option<&'static str>);
 
     impl Sink for Waits {
+        fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+            let (dialect, from) = (script.dialect, script.numbered_from);
+            self.0
+                .push_str(&format!("script {dialect:?} from {from}\n"));
+        }
+
         fn out(&mut self, _: &str) {}
         fn err(&mut self, text: &str) {
             self.0.push_str(text);
@@ -531,6 +541,17 @@ mod tests {
             Attended::new(Waits(String::new(), None), store.clone()),
             store,
         )
+    }
+
+    /// A client behind this one gets a script as a script, not as text: it has no default to
+    /// fall back to.
+    #[test]
+    fn a_script_reaches_the_client_as_a_script_d210() {
+        let (mut human, _) = attended("script");
+        let text = "a=1\n# --- step script ---\necho x\n";
+        let script = crate::human::ScriptText::step(ordo_model::Dialect::Sh, text);
+        human.script(&script);
+        assert_eq!(human.human.0, "script Sh from 2\n");
     }
 
     fn send(store: &ProjectStore, pid: u32) {
