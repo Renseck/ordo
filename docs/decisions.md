@@ -3511,3 +3511,37 @@ Rationale: 13 tests on one runner of CI were red with "did not report its versio
 The text reaches the tests only. `locate` has two callers: `for_test`, which prints it, and `ordo doctor`, which drops the reason
 and gives no path (`crates/ordo-operator/src/facts.rs`). So it is in no answer to an agent and in no record. A caller that shows
 the reason must leave stderr out.
+
+## D205 CI on Windows runs the test programs two at once (O33)
+
+Decision (Rens): the job on Windows runs the test programs with `tools/ci-tests.ps1`: two at once, with 4 test threads each, and the
+doc tests after them. Linux keeps `cargo test`. The names of the three jobs stay, for the rules on main need them.
+
+- The programs that ran are compared with those that the build named. One that did not run, or ended without a test result, makes
+  the step red. The step prints both numbers and the tests that passed.
+- A red program stops no other. The whole output of every program is in the log.
+- A program that still runs after 5 minutes is killed and named, with what it said until then. The longest
+  took 53 s in the trial and 93 s in the first run on CI.
+- A program that leaves a process behind which holds its output open is red, as in the gate.
+
+Rationale: Windows is the slowest job since D203, so its time is the time that Rens waits. In a trial of 5 rounds per form (run
+53032875123, 4 cores, all green) the programs took 322 s one after another, 215 s two at once and 204 s three at once. Two and not
+three: the last 12 s cost clearly more load.
+
+The first run on CI (53116415110): the test step took 430 s, and 507 s before (53041653867); of that the programs took 296 s, and
+377 s before. All 50 programs ran, 852 tests passed. The runners differ: the same programs took 215 s in the trial.
+
+## D206 In CI on Linux pwsh cannot write its start-up profile (O32)
+
+Decision (Rens): in the jobs check (ubuntu-latest) and musl, a step before every use of `pwsh` makes an empty
+`~/.cache/powershell` and takes away the right to write in it.
+
+- `DOTNET_MultiCoreJitMinNumCpus` in the job's environment is not enough. On Linux a child of ordo gets PATH, HOME, USER, LANG and
+  TERM only (`os_minimum`, `crates/ordo-exec/src/env.rs`), so a `pwsh` that ordo starts would still write the file. That list is
+  not made longer for this.
+- It is for CI only. ordo does nothing about the folder on a user's system.
+
+Rationale: `pwsh` processes that start side by side share that file, and a damaged one can end a later start (O32). Probed in run
+53116660940, per form 30 rounds of 8 starts side by side and 20 starts one after another, from an empty folder. With the
+protection: every start gave 0 and `7`, nothing on stderr, and nothing was written. Without it: `pwsh` wrote the profile, and every
+start gave 0 and `7` too. So the crash was not reproduced, and the probe shows only that `pwsh` works without the folder.
