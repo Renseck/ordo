@@ -3511,3 +3511,18 @@ Rationale: 13 tests on one runner of CI were red with "did not report its versio
 The text reaches the tests only. `locate` has two callers: `for_test`, which prints it, and `ordo doctor`, which drops the reason
 and gives no path (`crates/ordo-operator/src/facts.rs`). So it is in no answer to an agent and in no record. A caller that shows
 the reason must leave stderr out.
+
+## D205 CI on Windows runs the test programs two at once (O33)
+
+Decision (Rens): the job on Windows runs the test programs with `tools/ci-tests.ps1`: two at once, with 4 test threads each, and the
+doc tests after them. Linux keeps `cargo test`. The names of the three jobs stay, for the rules on main need them.
+
+- The programs that ran are compared with those that the build named. One that did not run, or ended without a test result, makes
+  the step red. The step prints both numbers and the tests that passed.
+- A red program stops no other. The whole output of every program is in the log.
+- A program that still runs after 5 minutes is killed and named, with what it said until then. The longest takes one minute.
+- A program that leaves a process behind which holds its output open is red, as in the gate.
+
+Rationale: Windows is the slowest job since D203, so its time is the time that Rens waits. In a trial of 5 rounds per form (run
+53032875123, 4 cores, all green) the programs took 322 s one after another, 215 s two at once and 204 s three at once. Two and not
+three: the last 12 s cost clearly more load.

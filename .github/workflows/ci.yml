@@ -29,6 +29,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -p ordo-cli --features conformance -- -D warnings
       # --no-fail-fast: a failing test binary must not hide the results of the others.
       - run: cargo test --locked --no-fail-fast
+        if: runner.os != 'Windows'
+      # Windows is the slowest job: its test programs run two at once, and the doc tests after them (D205).
+      - run: ./tools/ci-tests.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
       # The test build of the hooks: the kit's conformance cases, and what only that build reads.
       - run: cargo test --locked --no-fail-fast -p ordo-cli --features conformance --bins --test claude_hook
       # The contract of the integration-kit (C0-C9), with the generator's check.
