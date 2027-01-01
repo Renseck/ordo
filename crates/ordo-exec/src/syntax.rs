@@ -7,6 +7,7 @@ use ordo_model::Dialect;
 
 use crate::visible;
 
+mod pwsh;
 mod sh;
 
 /// How deep quotes and substitutions may nest before a lexer gives up.
@@ -44,8 +45,7 @@ pub fn lines(dialect: Dialect, text: &str) -> Vec<Vec<Piece>> {
     let spans = match dialect {
         Dialect::Bash => sh::spans(text, true),
         Dialect::Sh => sh::spans(text, false),
-        // Its lexer is not there yet: everything is plain.
-        Dialect::Pwsh => Vec::new(),
+        Dialect::Pwsh => pwsh::spans(text),
     };
     pieces(text, &spans)
 }

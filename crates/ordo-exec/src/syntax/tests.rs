@@ -3,6 +3,7 @@ use proptest::prelude::*;
 use super::*;
 
 mod corpus;
+mod pwsh;
 mod sh;
 
 /// The pieces as one text again.

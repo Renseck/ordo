@@ -1,0 +1,36 @@
+«C:# Everything that looks like a comment or a string and is none, and the other way round.»
+«C:<# A block comment»
+«C:   over lines, with a ' and a " and a # in it #>»
+«K:param»([string]«V:$Name» = «S:'it''s'», [int]«V:$Count» = 3) «C:# a quote twice is one quote»
+
+«V:$plain» = «S:'single # no comment $notAVariable'»
+«V:$double» = «S:"double # no comment, »«V:$Name»«S: and »«V:$($Count» + 1«V:)»«S: and `"escaped`" and ""twice"""»
+«V:$path» = «S:"»«V:$env:TEMP»«S:\a#b"»«O:;» «V:$n» = «V:$args».Count «C:# after a statement»
+Write-Output a#b c`#d «C:# only the last is a comment»
+«V:$scoped» = «S:"»«V:$script:Name»«S:, »«V:${Name}»«S:, »«V:$($plain».Length«V:)»«S:, »«V:$$»«S:, »«V:$?»«S:"»
+
+«V:$here» = «S:@'»
+«S:single here-string: $Name # no comment»
+«S: '@ no end here: a line must begin with it»
+«S:'@»
+«V:$there» = «S:@"»
+«S:double here-string: »«V:$Name»«S: and »«V:$(»Get-Date -Format «S:'yyyy'»«V:)»«S: # no comment»
+«S:"@»
+
+«K:function» Get-Thing([string]«V:$Key») {
+    «C:<# inside a function #>»
+    «K:if» («V:$Key» -eq «S:'a'») { «K:return» 1 } «K:elseif» («V:$Key» -match «S:'^#'») { «K:return» 2 } «K:else» { «K:throw» «S:"no '»«V:$Key»«S:'"» }
+}
+
+«K:foreach» («V:$item» «K:in» 1..«V:$Count») {
+    «K:switch» («V:$item») {
+        1 { «S:'one'» }       «C:# a string as a statement»
+        default { «S:"more: »«V:$item»«S:"» }
+    }
+}
+«V:$table» = @{ end = 1«O:;» process = «S:'p'»«O:;» «S:'if'» = «V:$true» }   «C:# keys, no keywords»
+«V:$list» = «V:@(»Get-ChildItem . «O:|» Where-Object { «V:$_».Name -notlike «S:'*#*'» } «O:|» ForEach-Object Name«V:)»
+«K:try» { git status --porcelain 2«O:>&1» «O:|» Out-Null } «K:catch» { Write-Warning «S:"failed: »«V:$_»«S:"» } «K:finally» { «V:$n»++ }
+«K:do» { «V:$n»-- } «K:while» («V:$n» -gt 0)
+«V:$value» = «K:if» («V:$n») { «S:'yes'» } «K:else» { «S:'no'» }   «C:# a statement as a value»
+cmd /c «S:"echo %PATH%"» «O:>» «V:$null»«O:;» «K:if» («V:$LASTEXITCODE») { «K:exit» 1 } «C:# the end»
