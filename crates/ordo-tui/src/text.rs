@@ -322,6 +322,35 @@ mod tests {
         assert_eq!(with, shown(&mut text, 40, 12));
     }
 
+    /// A long script is lexed once, before it is a region: the pane has its pieces, and a drawing
+    /// far into it wraps only the lines that it shows.
+    #[test]
+    fn a_place_in_a_long_script_has_its_number_and_its_colours() {
+        let line = |i: usize| format!("echo {i} # {}\n", "漢x".repeat(i % 40));
+        let script: String = (1..=5000).map(line).collect();
+        let (whole, scripts) = document(&script);
+        let mut text = Text::default();
+        text.set_document(&whole, &scripts);
+        shown(&mut text, 30, 3);
+        for _ in 0..700 {
+            text.go(Move::PageDown);
+        }
+        let seen = shown(&mut text, 30, 3);
+        // Every row is of the script: a numbered line, or one that goes on.
+        let number = seen
+            .lines()
+            .find_map(|l| l.get(1..5)?.trim().parse::<usize>().ok());
+        let number = number.unwrap_or_else(|| panic!("no number in\n{seen}"));
+        assert!(
+            seen.contains(&format!("\"{number:>4}  echo {number} # ")),
+            "{seen}"
+        );
+        let theme = Theme::new(true, false);
+        let buffer = cells(30, 3, |f| text.draw(f, f.area(), theme));
+        let green = |c: &ratatui::buffer::Cell| c.fg == Color::Green;
+        assert!(buffer.content.iter().any(green));
+    }
+
     /// The text counts: a region that does not fit it colours nothing and numbers nothing.
     #[test]
     fn a_region_that_is_not_the_text_of_its_lines_is_not_drawn() {

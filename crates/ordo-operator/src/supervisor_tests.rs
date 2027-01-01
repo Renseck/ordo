@@ -990,6 +990,45 @@ fn the_approval_documents_have_their_step_texts_as_regions_d210() {
     }
 }
 
+/// Only what the code that prints the document calls a script is one (D210): a context or a
+/// script that has the words and the rule of a step text makes no region and moves no number.
+#[test]
+fn a_text_that_looks_like_a_step_text_is_no_region_d210() {
+    let Some(c) = Console::new("forged") else {
+        return;
+    };
+    c.s.find_offers();
+    let rule = "-".repeat(72);
+    let forged = format!("step text:\n{rule}\n# --- step script ---\necho 'forged'\n");
+    let script = format!("echo real\n# --- step script ---\necho '{rule}'\necho 'step text:'");
+    let id = "s-20260101T000001Z-00aa";
+    let block = serde_json::json!({ "schema": 1, "kind": "block", "title": "block",
+        "executor": "sh", "script": script, "context": forged, "no_gates": "demo" });
+    assert!(
+        c.f.store()
+            .enqueue(id, block.to_string().as_bytes())
+            .is_ok()
+    );
+    let flow = ok(c.s.take(id));
+    c.question(flow, true);
+    let document = c.s.document(flow).unwrap_or_default();
+    assert!(document.text.contains("echo 'forged'"), "{}", document.text);
+    let [region] = &document.scripts[..] else {
+        panic!("{:?}", document.scripts);
+    };
+    let text = &document.text[region.at.clone()];
+    assert!(!text.contains("echo 'forged'"), "{text}");
+    assert!(text.ends_with("echo 'step text:'\n"), "{text}");
+    // Line 1 is the one behind the separator of the preamble, not behind the script's own.
+    assert_eq!(region.lines.len(), region.numbered_from + 4);
+    let line = |n: usize| -> String {
+        let pieces = region.lines[region.numbered_from + n].iter();
+        pieces.map(|p| p.text.as_str()).collect()
+    };
+    assert_eq!(line(0), "echo real");
+    assert_eq!(line(1), "# --- step script ---");
+}
+
 /// PR_SET_PDEATHSIG follows the thread that spawned the step, not the process (D102): the step
 /// survives the thread that took the entry.
 #[cfg(target_os = "linux")]
