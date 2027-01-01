@@ -1,0 +1,17 @@
+«C:# Quotes inside quotes, and everything that looks like a comment and is none.»
+echo a#b a «C:# b»
+echo «S:"a # b"» «S:'c # d'» «S:$'e\'# f'» «C:# g»
+echo «V:${#v}» «V:$#» «V:${v#x}» «V:${v%%#*}» «S:"»«V:${v:-its # here}»«S:"» «S:"»«V:${v:-»«S:'}'»«V: # there}»«S:"» «C:# h»
+echo \# not \' a \" quote «C:# i»
+echo «S:"nested »«V:$(»echo «S:"inner »«V:$(»echo «S:'deep # x'»«V:)»«S: # y"»«V:)»«S: z"» «C:# j»
+echo «V:`»echo old style«V:`» and on «C:# k»
+echo «S:"a»
+«S:# not a comment: inside the string»
+«S:b"» «C:# l»
+x=«V:$((»16#ff + (2 * 3)«V:))» «C:# m»
+y=«V:$(» «O:(»cd /tmp «O:&&» pwd«O:)» «V:)» «C:# n»
+z=«S:"»«V:$(»printf «S:'%s\n'» «S:"»«V:${list[@]}»«S:"» «O:|» sort -u«V:)»«S:"» «C:# o»
+printf «S:'%s\n'» a \
+    b «C:# p»
+«K:[[» «V:$x» =~ ^[0-9]+$ «K:]]» «O:&&» echo number «C:# q»
+echo $«S:"translated"» «S:"»«V:${arr[*]//\"/}»«S:"» «S:'$not'» «C:# r»

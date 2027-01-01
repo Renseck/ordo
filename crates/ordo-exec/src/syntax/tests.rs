@@ -2,6 +2,9 @@ use proptest::prelude::*;
 
 use super::*;
 
+mod corpus;
+mod sh;
+
 /// The pieces as one text again.
 pub(super) fn joined(lines: &[Vec<Piece>]) -> String {
     let line = |l: &Vec<Piece>| l.iter().map(|p| p.text.as_str()).collect::<String>();
@@ -59,4 +62,15 @@ proptest! {
             prop_assert_eq!(joined(&lines(dialect, &text)), visible::text(&text));
         }
     }
+}
+
+/// The text with every piece that is not plain between marks: `«C:# a comment»`.
+pub(super) fn marked(dialect: Dialect, text: &str) -> String {
+    let piece = |p: &Piece| match p.kind {
+        Kind::Plain => p.text.clone(),
+        kind => format!("«{}:{}»", &format!("{kind:?}")[..1], p.text),
+    };
+    let line = |l: &Vec<Piece>| l.iter().map(piece).collect::<String>();
+    let lines = lines(dialect, text);
+    lines.iter().map(line).collect::<Vec<_>>().join("\n")
 }

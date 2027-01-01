@@ -1,0 +1,38 @@
+«C:#!/usr/bin/env bash»
+«C:# Restarts the units that a change touched, one host after the other.»
+set -euo pipefail
+
+declare -a hosts=«O:(»«S:"»«V:$@»«S:"»«O:)» «C:# the hosts, as given»
+declare -A seen=«O:()»
+readonly unit=«S:"»«V:${ORDO_INPUT_UNIT:-app}»«S:"»   «C:# not a comment inside: ${unit#app}»
+tries=«V:$((» «V:${#hosts[@]}» * 2 «V:))»
+
+log«O:()» «K:{» printf «S:'%s %s\n'» «S:"»«V:$(»date -u +%H:%M:%S«V:)»«S:"» «S:"»«V:$*»«S:"» «O:>&»2«O:;» «K:}»  «C:# to stderr»
+
+«K:function» restart «K:{»
+    local host=«V:$1» state
+    state=«V:$(»ssh «S:"»«V:$host»«S:"» «S:"systemctl is-active '»«V:$unit»«S:' || true"»«V:)»  «C:# a command inside quotes»
+    «K:case» «S:"»«V:$state»«S:"» «K:in»
+        active«O:|»activating«O:)» log «S:"»«V:$host»«S:: »«V:$unit»«S: is »«V:$state»«S:"» «O:;;»
+        failed«O:)» log «S:"»«V:$host»«S:: was failed"»«O:;» return 3 «O:;;»   «C:# stop here»
+        *«O:)» log «S:"»«V:$host»«S:: unknown state '»«V:$state»«S:'"» «O:;;»
+    «K:esac»
+    ssh «S:"»«V:$host»«S:"» sudo systemctl restart «S:"»«V:$unit»«S:"» 2«O:>&»1 «O:|» sed «S:"s/^/»«V:$host»«S:: /"»
+«K:}»
+
+trap «S:'log "stopped at line $LINENO"'» ERR
+
+«K:for» host «K:in» «S:"»«V:${hosts[@]}»«S:"»«O:;» «K:do»
+    «K:[[» -n «V:${seen[$host]:-}» «K:]]» «O:&&» continue   «C:# twice in the list»
+    seen[«V:$host»]=1
+    «K:if» «K:!» restart «S:"»«V:$host»«S:"»«O:;» «K:then»
+        log «S:"gave up on »«V:$host»«S: after »«V:$tries»«S: tries"»
+        exit 3
+    «K:fi»
+    «O:((» tries-- «O:))» «O:||» true
+«K:done»
+
+changed=«V:$(»diff «O:<(»sort before.txt«O:)» «O:<(»sort after.txt«O:)» «O:|» grep -c «S:'^[<>]'» «O:||» true«V:)»
+ordo_gate hosts «S:"»«V:${#hosts[@]}»«S:"»
+ordo_gate changed «S:"»«V:$changed»«S:"»  «C:# the number of lines that differ»
+echo «S:"it's done: »«V:${#seen[@]}»«S: hosts"» «C:# the end»
