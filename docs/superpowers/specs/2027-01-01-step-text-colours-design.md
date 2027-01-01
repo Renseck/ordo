@@ -1,6 +1,7 @@
 # Step text with colours and line numbers (P9)
 
-Status: draft for Rens' review, 2027-01-01. Amends the design spec `2026-12-19-ordo-design.md` in sections 11.1, 13.1,
+Status: approved by Rens on 2027-01-01; built as P9. Section 12 lists where the code differs from this text, and it
+wins. Amends the design spec `2026-12-19-ordo-design.md` in sections 11.1, 13.1,
 17.1, 17.2 and 17.5; section 10 below lists the changes. New decisions are D207 to D211 (section 9).
 
 ## 1. Goal
@@ -302,3 +303,36 @@ One pull request, nine tasks, each with its gate:
 9. The documents of section 10 and the snapshots.
 
 Task 3 is the one whose size is not certain: it depends on what the corpus holds.
+
+## 12. As built
+
+Where the code differs from the sections above, with the reason.
+
+- **The names.** The type of 6 is `ScriptText`, with `ScriptText::step(dialect, text)`; `Script` was taken.
+  `numbered_from` is counted by `preamble::lines_before_the_script`, which looks for the first separator, as the
+  preamble's own reader does. A script that has the separator in it again moves no number.
+- **A parser script text has a preamble** (2.1 said it has none): ordo renders it as it renders a step text, so its
+  line 1 is the first line behind the separator too.
+- **5.3.** The pieces are `visible::text(text)` when joined with a line end between the lines, not after each: a text
+  that ends with a line end has an empty last line. The pieces are built character by character with the function
+  that `visible::text` uses, so the rule holds by construction, and the property test proves it.
+- **A region is whole lines.** A script that does not begin at the start of a line of the document, or does not end
+  with a line end, is text and no region: a client has no rows that are the script's alone. The approval documents
+  print every script on lines of its own.
+- **Line mode** writes the colours only when the standard output is a terminal, besides the condition of D198. That is
+  stricter than 2.3, and it is what makes the output of a pipe byte for byte that of before.
+- **The queue pane** (2.2): a last line of the script without a line end is shown with one, as a line of the script.
+- **bash.** `'` inside `"${x:-it's}"` opens a quote in bash and is a character in sh; bash itself said so when the
+  first corpus was printed. `((` is arithmetic at the place of a command and behind `for`; a reserved word is one
+  also behind `if`, `while` and `until`. Nesting deeper than 32 gives up at the opener that went too deep.
+- **The test against bash** (8): a text of the dialect `sh` is printed with `bash --posix`. A comment inside
+  backquotes is kept by `declare -f`, so the corpus has none; the lexer's own test has the case.
+- **The corpus** (8) is `crates/ordo-exec/tests/syntax/<dialect>/`. The records of this project had five different
+  scripts, all pwsh, not 20 to 30. The corpus is four of those, sanitised, the hand-written cases, and for the two
+  comparisons with the shells also this repository's own scripts (`tools/`, `scripts/`, the hook, the kit's scripts,
+  read only) and the preambles as ordo renders them. Each corpus file has its expected pieces beside it
+  (`<name>.marked`), which are the snapshots that 8 asks for.
+- **3.8** has no test that counts: the text pane takes pieces and has no lexer to call, and the queue pane writes its
+  detail once per entry and state. The test is of a script of 5000 lines, drawn far into it.
+- **The tasks.** A tenth task has the tests of 8 that no task had yet: a text that looks like a step text, and the long
+  script.
