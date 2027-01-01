@@ -337,6 +337,24 @@ mod tests {
         assert_eq!(marked("0123", true), "0123");
     }
 
+    /// Line mode and the console have one colour per kind of token.
+    #[test]
+    fn the_colours_of_line_mode_are_those_of_the_console() {
+        let theme = Theme::new(true, false);
+        let kinds = [
+            (Kind::Plain, None, "None"),
+            (Kind::Comment, Some("32"), "Some(Green)"),
+            (Kind::String, Some("33"), "Some(Yellow)"),
+            (Kind::Variable, Some("36"), "Some(Cyan)"),
+            (Kind::Keyword, Some("35"), "Some(Magenta)"),
+            (Kind::Operator, Some("94"), "Some(LightBlue)"),
+        ];
+        for (kind, code, colour) in kinds {
+            assert_eq!(sgr(kind), code, "{kind:?}");
+            assert_eq!(format!("{:?}", theme.kind(kind).fg), colour, "{kind:?}");
+        }
+    }
+
     /// `text` without its SGR sequences.
     fn without_colours(text: &str) -> String {
         let mut out = String::new();

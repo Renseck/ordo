@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 
+use ordo_exec::syntax::Kind;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -59,6 +60,20 @@ impl Theme {
     pub fn to_type(self) -> Style {
         let style = self.token(Token::NeedsYou);
         style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+
+    /// The style of a piece of a script (D207). None is red, which is the alarm, dark gray, which
+    /// is dim, or bold with underline, which are the digits to type: a comment is read like code
+    /// (D209). Line mode has the same colours.
+    pub fn kind(self, kind: Kind) -> Style {
+        match kind {
+            Kind::Plain => Style::new(),
+            Kind::Comment => self.fg(Color::Green),
+            Kind::String => self.fg(Color::Yellow),
+            Kind::Variable => self.fg(Color::Cyan),
+            Kind::Keyword => self.fg(Color::Magenta),
+            Kind::Operator => self.fg(Color::LightBlue),
+        }
     }
 
     /// The style of a token.
@@ -119,6 +134,37 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Red is the alarm, dark gray is dim, and bold with underline are the digits to type: a
+    /// piece of a script is none of them, so a comment is read like code (D209).
+    #[test]
+    fn no_kind_of_a_script_looks_like_an_alarm_dim_text_or_digits_to_type() {
+        use ordo_exec::syntax::Kind;
+        let theme = Theme::new(true, false);
+        let kinds = [
+            Kind::Plain,
+            Kind::Comment,
+            Kind::String,
+            Kind::Variable,
+            Kind::Keyword,
+            Kind::Operator,
+        ];
+        for kind in kinds {
+            let style = theme.kind(kind);
+            let fg = style.fg.unwrap_or(Color::Reset);
+            assert!(
+                !matches!(fg, Color::Red | Color::LightRed | Color::DarkGray),
+                "{kind:?}"
+            );
+            assert!(style.add_modifier.is_empty(), "{kind:?}");
+            assert_eq!(
+                Theme::new(false, false).kind(kind),
+                Style::new(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(theme.kind(Kind::Plain), Style::new());
+    }
 
     #[test]
     fn no_color_counts_when_it_is_set_and_not_empty() {
