@@ -1,0 +1,42 @@
+«V:$env:ORDO_RUN_ID» = «S:'r-1'»
+«V:$env:ORDO_STEP_ID» = «S:'block'»
+«V:$env:ORDO_NONCE» = «S:'0123456789abcdef0123456789abcdef'»
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding «V:$false»
+«K:function» ordo__emit([string]«V:$Kind», [string]«V:$Name», [string]«V:$Value») {
+  «K:if» («V:$Name» -cnotmatch «S:'^[a-z][a-z0-9_.]*$'») { «K:throw» «S:"ordo: bad name »«V:$Name»«S:"» }
+  «K:if» («V:$Value».Contains(«S:"`n"»)) { «K:throw» «S:"ordo: newline in value of »«V:$Name»«S:"» }
+  [Console]::Out.WriteLine(«S:"::»«V:$Kind»«S: »«V:$env:ORDO_NONCE»«S: »«V:$Name»«S:=»«V:$Value»«S:"»)
+}
+«K:function» ordo_gate([string]«V:$Name», [string]«V:$Value») { ordo__emit gate «V:$Name» «V:$Value» }
+«K:function» ordo_info([string]«V:$Name», [string]«V:$Value») { ordo__emit info «V:$Name» «V:$Value» }
+«K:function» ordo_set([string]«V:$Name», [string]«V:$Value») { ordo__emit set «V:$Name» «V:$Value» }
+«V:$ErrorActionPreference» = «S:'Stop'»
+«V:$PSNativeCommandUseErrorActionPreference» = «V:$true»
+«C:# --- step script ---»
+«V:$repo» = «S:'owner/repo'»«O:;» «V:$n» = 40«O:;» «V:$commit» = «S:'0123456789abcdef0123456789abcdef01234567'»
+Set-Location (Join-Path «V:$env:USERPROFILE» «S:'Documents\GitHub\ordo'»)
+«K:function» Get-Pr { gh pr view «V:$n» --repo «V:$repo» --json state,isDraft,baseRefName,headRefOid,mergeStateStatus,mergeCommit,statusCheckRollup «O:|» ConvertFrom-Json }
+«K:if» ((git branch --show-current) -cne «S:'main'») { «K:throw» «S:'nothing was merged: the clone is not on main'» }
+«K:if» (git status --porcelain) { «K:throw» «S:'nothing was merged: the clone has changes that are not committed'» }
+«K:if» ([int](git rev-list --count origin/main..main)) { «K:throw» «S:'nothing was merged: main has commits that GitHub does not have'» }
+«V:$pr» = Get-Pr
+«K:if» («V:$pr».headRefOid -cne «V:$commit») { «K:throw» «S:"nothing was merged: the pull request is at »«V:$($pr».headRefOid«V:)»«S:"» }
+«K:if» («V:$pr».state -ne «S:'MERGED'») {
+    «K:if» («V:$pr».state -ne «S:'OPEN'» -or «V:$pr».isDraft -or «V:$pr».baseRefName -ne «S:'main'») { «K:throw» «S:"nothing was merged: »«V:$($pr».state«V:)»«S:, draft »«V:$($pr».isDraft«V:)»«S:, for »«V:$($pr».baseRefName«V:)»«S:"» }
+    «K:foreach» («V:$job» «K:in» «S:'check (windows-latest)'», «S:'check (ubuntu-latest)'», «S:'musl'») {
+        «V:$is» = «V:@($pr».statusCheckRollup «O:|» Where-Object name -eq «V:$job)»
+        «K:if» («V:$is».Count -lt 1 -or «V:@($is» «O:|» Where-Object conclusion -ne «S:'SUCCESS'»«V:)») { «K:throw» «S:"nothing was merged: »«V:$job»«S: is '»«V:$($is».conclusion -join «S:', '»«V:)»«S:'"» }
+    }
+    «K:if» («V:$pr».mergeStateStatus -ne «S:'CLEAN'») { «K:throw» «S:"nothing was merged: GitHub says »«V:$($pr».mergeStateStatus«V:)»«S:"» }
+    gh pr merge «V:$n» --repo «V:$repo» --merge --match-head-commit «V:$commit»
+    «V:$pr» = Get-Pr
+}
+ordo_gate pr_state «V:$pr».state
+ordo_gate pr_head «V:$pr».headRefOid
+git pull --ff-only --quiet origin main
+ordo_gate main_is_the_merge ((git rev-parse main) -ceq «V:$pr».mergeCommit.oid)
+ordo_gate main_tree (git rev-parse «S:'main^{tree}'»)
+ordo_gate first_parent (git rev-parse «S:'main^1'»)
+ordo_gate second_parent (git rev-parse «S:'main^2'»)
+ordo_gate changed_files («V:@(»git status --porcelain«V:)».Count)
+ordo_info merge_commit «V:$pr».mergeCommit.oid

@@ -1,0 +1,68 @@
+«V:$env:ORDO_RUN_ID» = «S:'r-1'»
+«V:$env:ORDO_STEP_ID» = «S:'block'»
+«V:$env:ORDO_NONCE» = «S:'0123456789abcdef0123456789abcdef'»
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding «V:$false»
+«K:function» ordo__emit([string]«V:$Kind», [string]«V:$Name», [string]«V:$Value») {
+  «K:if» («V:$Name» -cnotmatch «S:'^[a-z][a-z0-9_.]*$'») { «K:throw» «S:"ordo: bad name »«V:$Name»«S:"» }
+  «K:if» («V:$Value».Contains(«S:"`n"»)) { «K:throw» «S:"ordo: newline in value of »«V:$Name»«S:"» }
+  [Console]::Out.WriteLine(«S:"::»«V:$Kind»«S: »«V:$env:ORDO_NONCE»«S: »«V:$Name»«S:=»«V:$Value»«S:"»)
+}
+«K:function» ordo_gate([string]«V:$Name», [string]«V:$Value») { ordo__emit gate «V:$Name» «V:$Value» }
+«K:function» ordo_info([string]«V:$Name», [string]«V:$Value») { ordo__emit info «V:$Name» «V:$Value» }
+«K:function» ordo_set([string]«V:$Name», [string]«V:$Value») { ordo__emit set «V:$Name» «V:$Value» }
+«V:$ErrorActionPreference» = «S:'Stop'»
+«V:$PSNativeCommandUseErrorActionPreference» = «V:$true»
+«C:# --- step script ---»
+«V:$base» = «S:"»«V:$env:USERPROFILE»«S:\AppData\Local\planrun"»«O:;» «V:$main» = «S:"»«V:$env:USERPROFILE»«S:\Documents\GitHub\ordo"»
+«V:$archive» = «S:"»«V:$base»«S:\ordo-archive"»«O:;» «V:$mark» = «S:"»«V:$archive»«S:\complete.json"»
+«V:$scratches» = «S:'ordo-p3-1-repairs'», «S:'ordo-p3-2-line-mode'», «S:'ordo-p3-3-console'», «S:'ordo-p4-1-repairs'», «S:'ordo-p4-2-claude-integration'», «S:'ordo-p5-1-release'»,
+    «S:'ordo-2026-12-28-p5-2-pull-requests'», «S:'ordo-2026-12-28-p5-3-closing'», «S:'ordo-2026-12-29-p6-daily-use'», «S:'ordo-2026-12-29-p6-gate'»,
+    «S:'ordo-2026-12-29-p6-draft-rc2'», «S:'ordo-2026-12-29-p6-closing'»
+«C:# Not copied: made clones and unpacked releases, binaries, release archives. The three clones are handled on their own.»
+«V:$not» = «S:'^drafts\\(try|public\\mirror|p5\\x)\\|^(win|linux|draft\\[lw])\\|(^|\\)__pycache__\\|\.(exe|pkl)$|(^|\\)ordo-v[^\\]*\.(zip|tar\.gz)$'»
+«V:$clones» = «S:'clone'», «S:'retro'», «S:'drafts\closing'»
+«K:if» (Test-Path «V:$mark») { «K:throw» «S:'the archive is complete already; nothing was changed'» }
+«K:foreach» («V:$s» «K:in» «V:$scratches») { «K:if» (-not (Test-Path «S:"»«V:$base»«S:\scratch\»«V:$s»«S:"»)) { «K:throw» «S:"»«V:$s»«S: is not there; nothing was copied"» } }
+«V:$inMain» = [Collections.Generic.HashSet[string]]«V:@(»git -C «V:$main» rev-list origin/main«V:)»
+«V:$all» = «K:foreach» («V:$s» «K:in» «V:$scratches») {
+    «V:$from» = «S:"»«V:$base»«S:\scratch\»«V:$s»«S:"»«O:;» «V:$to» = «S:"»«V:$archive»«S:\»«V:$s»«S:"»«O:;» «V:$bundles» = «V:@()»
+    «V:$null» = New-Item -ItemType Directory -Force «V:$to»
+    «V:$files» = «V:@(»Get-ChildItem -LiteralPath «V:$from» -Force «O:|» Where-Object Name -NotIn «S:'clone'», «S:'r'», «S:'retro'» «O:|»
+            ForEach-Object { «K:if» («V:$_».PSIsContainer) { Get-ChildItem -LiteralPath «V:$_».FullName -File -Recurse -Force } «K:else» { «V:$_» } } «O:|»
+            ForEach-Object { «V:$_».FullName.Substring(«V:$from».Length + 1) } «O:|» Where-Object { «V:$_» -notlike «S:'drafts\closing\*'» }«V:)»
+    «V:$names» = «V:@($files» «O:|» Where-Object { «V:$_» -notmatch «V:$not» }«V:)»
+    «V:$files» «O:|» Where-Object { «V:$_» -match «V:$not» } «O:|» ForEach-Object { («V:$_» -split «S:'\\'» «O:|» Select-Object -First 3) -join «S:'\'» } «O:|» Group-Object «O:|»
+        ForEach-Object { Write-Host «S:"left out: »«V:$s»«S:\»«V:$($_».Name«V:)»«S: (»«V:$($_».Count«V:)»«S:)"» }
+    «K:foreach» («V:$c» «K:in» «V:$clones» «O:|» Where-Object { Test-Path «S:"»«V:$from»«S:\»«V:$_»«S:\.git"» }) {
+        «V:$names» += «V:@(»git --no-optional-locks -c core.quotePath=false -C «S:"»«V:$from»«S:\»«V:$c»«S:"» status --porcelain --no-renames -uall «O:|»
+                ForEach-Object { «S:"»«V:$c»«S:\"» + «V:$_».Substring(3).Trim(«S:'"'»).Replace(«S:'/'», «S:'\'») }«V:)»
+        «K:if» (Test-Path «S:"»«V:$from»«S:\»«V:$c»«S:\target\dev"») { «V:$names» += «V:@(»Get-ChildItem «S:"»«V:$from»«S:\»«V:$c»«S:\target\dev"» -File -Recurse -Force «O:|» ForEach-Object { «V:$_».FullName.Substring(«V:$from».Length + 1) }«V:)» }
+        «V:$refs» = «V:@(»git -C «S:"»«V:$from»«S:\»«V:$c»«S:"» for-each-ref «S:'--format=%(objectname) %(refname)'» refs/heads «O:|» Where-Object { -not «V:$inMain».Contains(«V:$_».Split(«S:' '»)[0]) } «O:|» ForEach-Object { «V:$_».Split(«S:' '»)[1] }«V:)»
+        «K:if» (-not «V:$refs») { «K:continue» }
+        «V:$since» = «V:@(»git -C «S:"»«V:$from»«S:\»«V:$c»«S:"» rev-list @refs«V:)».Where({ «V:$inMain».Contains(«V:$_») }, «S:'First'»)
+        «K:if» (-not «V:$since») { «K:throw» «S:"»«V:$s»«S:\»«V:${c}»«S:: no commit of main below its branches"» }
+        «V:$bundle» = «S:"»«V:$($c».Replace(«S:'\'», «S:'-'»)«V:)»«S:.bundle"»«O:;» «V:$bundles» += «V:$bundle»
+        «V:$null» = git -C «S:"»«V:$from»«S:\»«V:$c»«S:"» bundle create -q «S:"»«V:$to»«S:\»«V:$bundle»«S:"» @refs --not «V:$since»[0]
+        «V:$null» = git -C «V:$main» bundle verify -q «S:"»«V:$to»«S:\»«V:$bundle»«S:"»
+        Write-Host «S:"bundle: »«V:$s»«S:\»«V:$bundle»«S: has »«V:$($refs» -join «S:', '»«V:)»«S:"»
+    }
+    «K:foreach» («V:$name» «K:in» «V:$names») {
+        «V:$null» = New-Item -ItemType Directory -Force (Split-Path «S:"»«V:$to»«S:\»«V:$name»«S:"»)
+        Copy-Item -LiteralPath «S:"»«V:$from»«S:\»«V:$name»«S:"» -Destination «S:"»«V:$to»«S:\»«V:$name»«S:"» -Force
+        «K:if» ((Get-FileHash -LiteralPath «S:"»«V:$from»«S:\»«V:$name»«S:"»).Hash -ne (Get-FileHash -LiteralPath «S:"»«V:$to»«S:\»«V:$name»«S:"»).Hash) { «K:throw» «S:"the copy differs: »«V:$s»«S:\»«V:$name»«S:"» }
+    }
+    «V:$there» = «V:@(»Get-ChildItem -LiteralPath «V:$to» -File -Recurse -Force«V:)»
+    «K:if» (-not «V:$there» -or «V:$there».Count -ne «V:$names».Count + «V:$bundles».Count) { «K:throw» «S:"»«V:$to»«S: has »«V:$($there».Count«V:)»«S: files, expected »«V:$($names».Count + «V:$bundles».Count«V:)»«S:"» }
+    ordo_info («S:'s_'» + («V:$s» -replace «S:'[^a-z0-9]'», «S:'_'»)) («S:'{0} files, {1:n2} MB, {2} bundles'» -f «V:$there».Count, ((«V:$there» «O:|» Measure-Object Length -Sum).Sum / 1MB), «V:$bundles».Count)
+    «V:$there» «O:|» ForEach-Object { [pscustomobject]@{ scratch = «V:$s»«O:;» name = «V:$_».FullName.Substring(«V:$to».Length + 1)«O:;» sha256 = (Get-FileHash -LiteralPath «V:$_».FullName).Hash } }
+}
+«V:$bad» = «V:@($all» «O:|» Where-Object { (Get-FileHash -LiteralPath «S:"»«V:$archive»«S:\»«V:$($_».scratch«V:)»«S:\»«V:$($_».name«V:)»«S:"»).Hash -ne «V:$_».sha256 }«V:)»
+«V:$extra» = «V:@(»Get-ChildItem «V:$archive» -File -Recurse -Force«V:)».Count - «V:@($all)».Count
+«K:if» («V:$bad» -or «V:$extra») { «K:throw» «S:"the archive is not whole: »«V:$($bad».Count«V:)»«S: files differ, »«V:$extra»«S: are not listed"» }
+ConvertTo-Json «V:@($all)» «O:|» Set-Content «V:$mark»
+«V:$read» = «V:@(»Get-Content «V:$mark» -Raw «O:|» ConvertFrom-Json«V:)»
+ordo_gate scratches «V:@($read».scratch «O:|» Sort-Object -Unique«V:)».Count
+ordo_gate bad_hashes «V:$bad».Count
+ordo_gate not_listed («V:@(»Get-ChildItem «V:$archive» -File -Recurse -Force«V:)».Count - 1 - «V:$read».Count)
+ordo_gate sources_there «V:@($scratches» «O:|» Where-Object { Test-Path «S:"»«V:$base»«S:\scratch\»«V:$_»«S:"» }«V:)».Count
+ordo_info files «V:$read».Count

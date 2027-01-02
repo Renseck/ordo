@@ -104,6 +104,10 @@ pub fn console(project: Option<&Path>) -> CmdResult {
 struct Said(String);
 
 impl Sink for Said {
+    fn script(&mut self, script: &ordo_operator::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.0.push_str(text);
         Stdio.out(text);

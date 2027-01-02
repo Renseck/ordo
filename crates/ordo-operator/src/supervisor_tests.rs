@@ -876,6 +876,159 @@ fn what_a_flow_writes_is_redacted_before_it_is_kept() {
     assert_eq!(last.as_deref(), Some("[REDACTED:token]"));
 }
 
+/// The text of the pieces of a region, line by line.
+fn pieces(region: &crate::human::Region) -> String {
+    let line = |l: &Vec<ordo_exec::syntax::Piece>| l.iter().map(|p| p.text.as_str()).collect();
+    let lines: Vec<String> = region.lines.iter().map(line).collect();
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_script_in_a_document_is_a_region_of_it_and_goes_with_it_d210() {
+    use crate::human::ScriptText;
+    use ordo_exec::syntax::Kind as Syntax;
+    let Some(f) = Fixture::new("region") else {
+        return;
+    };
+    let session = Arc::new(f.session());
+    let desk = Arc::new(crate::desk::Desk::default());
+    let kind = crate::supervisor::FlowKind::Prune;
+    let id = desk.with(|s| s.add(kind, f.store().noting()));
+    let mut human = crate::desk::Routed::new(Arc::clone(&desk), id, Arc::clone(&session));
+    // The document and its scripts, as the supervisor reads them.
+    let document = || {
+        let flow =
+            |s: &crate::desk::State| (s.flows[&id].view.clone(), s.flows[&id].scripts.clone());
+        desk.read(flow)
+    };
+    let text = "a='1'\n# --- step script ---\necho \"x\ty\" # c\n";
+    let script = ScriptText::step(ordo_model::Dialect::Sh, text);
+    // Outside a document it is text like any other, and there is no document.
+    human.script(&script);
+    assert_eq!(document(), (None, Arc::default()));
+    let kept = desk.read(|s| s.flows[&id].text.clone());
+    assert!(kept.contains("# --- step script ---"), "{kept}");
+
+    human.view(true);
+    human.out("step text:\n");
+    human.script(&script);
+    // A script that does not begin a line has no rows of its own: it is text.
+    human.out("not a line: ");
+    human.script(&script);
+    human.out("the end\n");
+    human.view(false);
+    let (view, scripts) = document();
+    let shown = ordo_exec::visible::text(text);
+    let whole = format!("step text:\n{shown}not a line: {shown}the end\n");
+    assert_eq!(view.as_deref(), Some(whole.as_str()));
+    let [region] = &scripts[..] else {
+        panic!("{scripts:?}");
+    };
+    // The region is the script, as the document has it, and its pieces are that text.
+    assert_eq!(&whole[region.at.clone()], shown);
+    assert_eq!(pieces(region), shown);
+    assert_eq!(region.numbered_from, 2);
+    let kinds: Vec<Syntax> = region.lines[2].iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Syntax::Plain,
+            Syntax::String,
+            Syntax::Plain,
+            Syntax::Comment
+        ]
+    );
+
+    // The document goes into the text, and its regions go with it.
+    human.view(true);
+    assert_eq!(document(), (None, Arc::default()));
+    human.out("another\n");
+    human.view(false);
+    assert_eq!(document(), (Some("another\n".to_owned()), Arc::default()));
+    let kept = desk.read(|s| s.flows[&id].text.clone());
+    assert_eq!(kept.matches("the end").count(), 1, "{kept}");
+}
+
+/// The approval documents that the flows make say where their scripts are: the step text of a
+/// block, and every step text of a pipeline.
+#[test]
+fn the_approval_documents_have_their_step_texts_as_regions_d210() {
+    let Some(c) = Console::new("regions") else {
+        return;
+    };
+    c.s.find_offers();
+    let sub = c.queue(1, "echo one # the block");
+    let block = ok(c.s.take(&sub));
+    c.question(block, true);
+    let document = c.s.document(block).unwrap_or_default();
+    let [region] = &document.scripts[..] else {
+        panic!("{:?}", document.scripts);
+    };
+    let script = &document.text[region.at.clone()];
+    assert!(script.starts_with("export ORDO_RUN_ID="), "{script}");
+    assert!(script.ends_with("echo one # the block\n"), "{script}");
+    assert_eq!(region.lines.len(), region.numbered_from + 1);
+    assert_eq!(pieces(region), script);
+    let before = &document.text[..region.at.start];
+    assert!(before.ends_with(&format!("step text:\n{}\n", "-".repeat(72))));
+
+    // `loops` has a step and a finally step.
+    let pipeline = ok(c.s.start("loops", &[]));
+    c.question(pipeline, true);
+    let document = c.s.document(pipeline).unwrap_or_default();
+    let scripts: Vec<&str> = document
+        .scripts
+        .iter()
+        .map(|r| &document.text[r.at.clone()])
+        .collect();
+    assert_eq!(scripts.len(), 2, "{}", document.text);
+    assert!(scripts[0].ends_with("done\n") && scripts[0].contains("echo LIVE-BYTES"));
+    assert!(scripts[1].ends_with("echo tidied\n"));
+    for region in document.scripts.iter() {
+        let first = &region.lines[region.numbered_from];
+        assert!(region.numbered_from > 3 && !first.is_empty());
+    }
+}
+
+/// Only what the code that prints the document calls a script is one (D210): a context or a
+/// script that has the words and the rule of a step text makes no region and moves no number.
+#[test]
+fn a_text_that_looks_like_a_step_text_is_no_region_d210() {
+    let Some(c) = Console::new("forged") else {
+        return;
+    };
+    c.s.find_offers();
+    let rule = "-".repeat(72);
+    let forged = format!("step text:\n{rule}\n# --- step script ---\necho 'forged'\n");
+    let script = format!("echo real\n# --- step script ---\necho '{rule}'\necho 'step text:'");
+    let id = "s-20260101T000001Z-00aa";
+    let block = serde_json::json!({ "schema": 1, "kind": "block", "title": "block",
+        "executor": "sh", "script": script, "context": forged, "no_gates": "demo" });
+    assert!(
+        c.f.store()
+            .enqueue(id, block.to_string().as_bytes())
+            .is_ok()
+    );
+    let flow = ok(c.s.take(id));
+    c.question(flow, true);
+    let document = c.s.document(flow).unwrap_or_default();
+    assert!(document.text.contains("echo 'forged'"), "{}", document.text);
+    let [region] = &document.scripts[..] else {
+        panic!("{:?}", document.scripts);
+    };
+    let text = &document.text[region.at.clone()];
+    assert!(!text.contains("echo 'forged'"), "{text}");
+    assert!(text.ends_with("echo 'step text:'\n"), "{text}");
+    // Line 1 is the one behind the separator of the preamble, not behind the script's own.
+    assert_eq!(region.lines.len(), region.numbered_from + 4);
+    let line = |n: usize| -> String {
+        let pieces = region.lines[region.numbered_from + n].iter();
+        pieces.map(|p| p.text.as_str()).collect()
+    };
+    assert_eq!(line(0), "echo real");
+    assert_eq!(line(1), "# --- step script ---");
+}
+
 /// PR_SET_PDEATHSIG follows the thread that spawned the step, not the process (D102): the step
 /// survives the thread that took the entry.
 #[cfg(target_os = "linux")]

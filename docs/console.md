@@ -29,7 +29,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo validate --kind <kind>` | safe | 8 Tools · validate · k | the kind override (block, start, pipeline, project) |
 | `ordo pipelines` | safe | 4 Pipelines | id, kind, untemplated title, inputs with types, glob choices, the "needs definitions ref" marker |
 | `ordo pipelines --json` | safe | 4 Pipelines · J | every field (id, kind, title, path, inputs with name, type, multi, pattern, choices, needs_definitions_ref) |
-| `ordo submit block <file>` | agent only | 2 Queue | the queued entry, its file as written (J, escaped, D110) |
+| `ordo submit block <file>` | agent only | 2 Queue | the queued entry, its file as written (J, escaped, D110); the script as submitted with its line numbers from 1 and the colours of its executor's dialect (D207) |
 | `ordo submit block -` | agent only | 2 Queue | as above |
 | `ordo submit block --json` | agent only | 2 Queue | the submission id the command printed is the entry's id |
 | `ordo submit pipeline <id>` | agent only | 2 Queue | the start request, its fixed inputs, the inputs left for the form |
@@ -65,7 +65,7 @@ Every place below is built since P2-T43 (D126).
 | `ordo claude hook <hook>` | safe | none (D168) | Claude Code is its reader |
 | `ordo claude plugin` | safe | none (D168) | a build step that writes into a clone of ordo |
 | `ordo claude plugin --check` | safe | none (D168) | the same, without writing |
-| `ordo approve` | interactive | 2 Queue · Enter | take an entry; the approval view; the hash on the prompt line |
+| `ordo approve` | interactive | 2 Queue · Enter | take an entry; the approval view, its step texts with colours per kind of token as in line mode, and with the script's line numbers, which line mode does not print (D207); the hash on the prompt line |
 | `ordo approve <sub-id>` | interactive | 2 Queue · Enter; approval view | the same for one entry |
 | `ordo start <pipeline>` | interactive | 4 Pipelines · Enter | the input form, choices commands, then the approval view |
 | `ordo start --input <k=v>` | interactive | 4 Pipelines · input form | values typed in the form |

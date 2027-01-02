@@ -1592,6 +1592,10 @@ mod tests {
     struct Shown(String);
 
     impl Sink for Shown {
+        fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+            self.out(&script.shown());
+        }
+
         fn out(&mut self, text: &str) {
             self.0.push_str(text);
         }

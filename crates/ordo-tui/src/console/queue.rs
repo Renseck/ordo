@@ -140,7 +140,9 @@ fn a_submission_is_shown_as_written_with_what_a_take_would_refuse() {
         "5m   rc expected 0",
         "a reason",
         "a take ends it now: exit 10",
-        "echo two",
+        // The executor is not one of the project: numbers, as for any script (D207).
+        "\"1  echo one",
+        "\"2  echo two",
     ] {
         assert!(seen.contains(text), "{text}:\n{seen}");
     }

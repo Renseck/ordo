@@ -1,0 +1,28 @@
+«C:#!/bin/sh»
+«C:# A check in POSIX sh: no arrays, no [[ ]].»
+set -eu
+
+fail«O:()» «K:{»
+    echo «S:"check: »«V:$*»«S:"» «O:>&»2   «C:# to stderr»
+    exit 1
+«K:}»
+
+root=«V:${1:-.}»
+name=«S:"»«V:${2:-it's # no name}»«S:"»   «C:# in sh this quote is a character»
+[ -d «S:"»«V:$root»«S:"» ] «O:||» fail «S:"no folder '»«V:$root»«S:'"»   «C:# quoted, so a space is fine»
+
+count=0
+«K:for» f «K:in» «S:"»«V:$root»«S:"»/*.conf«O:;» «K:do»
+    [ -e «S:"»«V:$f»«S:"» ] «O:||» continue   «C:# no match: the pattern itself»
+    «K:while» IFS=«S:'='» read -r key value«O:;» «K:do»
+        «K:case» «V:$key» «K:in»
+            «S:''»«O:|»\#*«O:)» continue «O:;;»   «C:# an empty line, or a comment of the file»
+            port«O:)» [ «S:"»«V:$value»«S:"» -gt 0 ] «O:||» fail «S:"»«V:$f»«S:: port »«V:$value»«S:"» «O:;;»
+        «K:esac»
+    «K:done» «O:<» «S:"»«V:$f»«S:"»
+    count=«V:$((»count + 1«V:))»
+«K:done»
+
+«K:until» [ «S:"»«V:$count»«S:"» -le 0 ]«O:;» «K:do» count=«V:$((»count - 1«V:))»«O:;» «K:done»
+«K:if» [ «V:$#» -gt 1 ]«O:;» «K:then» echo «S:"»«V:$#»«S: arguments, »«V:${#root}»«S: characters"»«O:;» «K:fi»   «C:# $# is no comment»
+echo «S:"ok »«V:`»date +%F«V:`»«S:"» «C:# done»

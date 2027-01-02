@@ -311,6 +311,10 @@ impl Default for Agrees {
 }
 
 impl Sink for Agrees {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.shown.push_str(text);
     }
@@ -380,6 +384,10 @@ pub fn agreed(q: &Question) -> Line {
 }
 
 impl Sink for Says {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.shown.push_str(text);
     }

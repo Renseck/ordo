@@ -1,0 +1,16 @@
+---
+source: crates/ordo-tui/src/text.rs
+expression: "shown(&mut text, 26, 12)"
+---
+"   title                  "
+"   step text:             "
+"   export A='1'           "
+"   # --- step script ---  "
+"1  echo one # c           "
+"2  if x; then echo "a long"
+" +  string here"; fi      "
+"   the end                "
+"                          "
+"                          "
+"                          "
+"                          "

@@ -20,6 +20,7 @@ pub mod pty;
 pub mod redact;
 pub mod shells;
 pub mod stream;
+pub mod syntax;
 mod tail;
 pub mod template;
 mod terminal;

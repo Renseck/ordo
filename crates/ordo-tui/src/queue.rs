@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use ordo_exec::syntax::{Kind, Piece};
 use ordo_exec::visible::{self, field};
-use ordo_model::Submission;
 use ordo_model::gate::GateSpec;
 use ordo_model::pipeline::{InputValue, StartRequest};
+use ordo_model::{Dialect, Submission};
 use ordo_operator::QueueState;
 use ordo_operator::ctx::Project;
 use ordo_operator::facts::{QueueEntry, Submitted, submitted};
+use ordo_operator::human::{Region, ScriptText};
 use ordo_operator::queued::unstarted;
 use ordo_operator::supervisor::{FlowKind, FlowView};
 use ratatui::Frame;
@@ -126,8 +128,10 @@ impl QueueTab {
         if self.of.as_ref() == Some(&of) {
             return;
         }
-        let text = describe(&entry, of.1.word, project);
-        self.board.describe(Some(&entry.id), &text);
+        let (text, script) = describe(&entry, of.1.word, project);
+        let scripts = Arc::new(script.into_iter().collect());
+        self.board
+            .describe_document(Some(&entry.id), &text, &scripts);
         self.of = Some(of);
     }
 }
@@ -249,8 +253,8 @@ fn agent_sees(e: &QueueEntry, project: &Project) -> String {
     }
 }
 
-/// The submission, read as the take reads it.
-fn describe(e: &QueueEntry, state: &str, project: &Project) -> String {
+/// The submission, read as the take reads it, and where its script is in that text.
+fn describe(e: &QueueEntry, state: &str, project: &Project) -> (String, Option<Region>) {
     let mut out = Lines::default();
     out.add("state", state);
     match &e.run {
@@ -262,9 +266,10 @@ fn describe(e: &QueueEntry, state: &str, project: &Project) -> String {
         Ok(bytes) => bytes,
         Err(why) => {
             out.add("file", &format!("cannot be read: {why}"));
-            return out.0;
+            return (out.0, None);
         }
     };
+    let mut region = None;
     match submitted(project, bytes) {
         Submitted::Block {
             submission,
@@ -282,7 +287,11 @@ fn describe(e: &QueueEntry, state: &str, project: &Project) -> String {
                 out.add("REFUSED", &format!("a take ends it now: {why}"));
             }
             out.head("script as submitted; the approval view shows the step text that runs");
-            out.0.push_str(&visible::text(&submission.script));
+            let executor = project.config.executors.get(&submission.executor);
+            let dialect = executor.map(|e| e.dialect);
+            let (shown, script) = script(&out.0, &submission.script, dialect);
+            out.0.push_str(&shown);
+            region = script;
         }
         Submitted::Start(request) => start(&mut out, &request, project),
         Submitted::Invalid(why) => {
@@ -291,7 +300,46 @@ fn describe(e: &QueueEntry, state: &str, project: &Project) -> String {
             out.0.push_str(&visible::bytes(bytes));
         }
     }
-    out.0
+    (out.0, region)
+}
+
+/// The script of a block as it is shown behind `before`, and its lines as a region of that text:
+/// numbered from 1, as a lint names them, and in the dialect of the block's executor (D207). A
+/// block that names an executor the project does not have has no dialect: it gets numbers and no
+/// colours, for nothing says what its script is written in.
+fn script(before: &str, script: &str, dialect: Option<Dialect>) -> (String, Option<Region>) {
+    if script.is_empty() {
+        return (String::new(), None);
+    }
+    // A region is whole lines, so the last line gets its end.
+    let mut text = script.to_owned();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let Some(dialect) = dialect else {
+        let shown = visible::text(&text);
+        let plain = |line: &str| {
+            vec![Piece {
+                kind: Kind::Plain,
+                text: line.to_owned(),
+            }]
+        };
+        let region = Region {
+            at: before.len()..before.len() + shown.len(),
+            numbered_from: 0,
+            lines: shown.lines().map(plain).collect(),
+        };
+        return (shown, Some(region));
+    };
+    let script = ScriptText {
+        dialect,
+        text: &text,
+        numbered_from: 0,
+    };
+    match script.region(before) {
+        Some((shown, region)) => (shown, Some(region)),
+        None => (script.shown(), None),
+    }
 }
 
 fn block(out: &mut Lines, b: &Submission) {
@@ -364,5 +412,69 @@ fn start(out: &mut Lines, r: &StartRequest, project: &Project) {
     }
     if r.inputs.is_empty() && known.inputs.is_empty() {
         out.0.push_str("none\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{cells, draw, plain};
+    use crate::text::Text;
+    use ratatui::style::Color;
+
+    /// The detail of a block with `text` as its script, drawn in 30 columns.
+    fn detail(text: &str, dialect: Option<Dialect>) -> Text {
+        let before = "title         a block\n-- script as submitted --\n";
+        let (shown, region) = script(before, text, dialect);
+        let mut pane = Text::default();
+        pane.set_document(
+            &format!("{before}{shown}"),
+            &Arc::new(region.into_iter().collect()),
+        );
+        pane
+    }
+
+    fn colour_of(pane: &mut Text, word: &str) -> Color {
+        let theme = Theme::new(true, false);
+        let buffer = cells(30, 6, |f| pane.draw(f, f.area(), theme));
+        let all: String = buffer.content.iter().map(|c| c.symbol()).collect();
+        let at = all
+            .find(word)
+            .unwrap_or_else(|| panic!("no {word} in {all}"));
+        buffer.content[all[..at].chars().count()].fg
+    }
+
+    #[test]
+    fn the_script_as_submitted_has_numbers_from_one_and_the_colours_of_its_dialect_d207() {
+        // The last line has no end: it is a line of the script all the same.
+        let text = "echo \"$A\" # sh\nWrite-Host 'b'";
+        let mut sh = detail(text, Some(Dialect::Sh));
+        let seen = draw(30, 6, |f| sh.draw(f, f.area(), plain()));
+        assert!(seen.contains("\"   title         a block"), "{seen}");
+        assert!(seen.contains("\"1  echo \"$A\" # sh"), "{seen}");
+        assert!(seen.contains("\"2  Write-Host 'b'"), "{seen}");
+        assert_eq!(colour_of(&mut sh, "# sh"), Color::Green);
+        assert_eq!(colour_of(&mut sh, "$A"), Color::Cyan);
+        assert_eq!(colour_of(&mut sh, "'b'"), Color::Yellow);
+        assert_eq!(colour_of(&mut sh, "a block"), Color::Reset);
+        // The same text in another dialect: `#` behind a quote is a comment there too, and the
+        // characters are the same ones.
+        let mut pwsh = detail(text, Some(Dialect::Pwsh));
+        assert_eq!(draw(30, 6, |f| pwsh.draw(f, f.area(), plain())), seen);
+        assert_eq!(colour_of(&mut pwsh, "# sh"), Color::Green);
+    }
+
+    #[test]
+    fn a_script_for_an_executor_that_the_project_does_not_have_has_numbers_and_no_colours() {
+        let text = "echo \"$A\" # sh\nWrite-Host 'b'";
+        let mut unknown = detail(text, None);
+        let mut sh = detail(text, Some(Dialect::Sh));
+        let seen = draw(30, 6, |f| unknown.draw(f, f.area(), plain()));
+        assert_eq!(seen, draw(30, 6, |f| sh.draw(f, f.area(), plain())));
+        for word in ["# sh", "$A", "'b'", "echo"] {
+            assert_eq!(colour_of(&mut unknown, word), Color::Reset, "{word}");
+        }
+        // No script, no lines.
+        assert_eq!(script("a\n", "", Some(Dialect::Sh)), (String::new(), None));
     }
 }

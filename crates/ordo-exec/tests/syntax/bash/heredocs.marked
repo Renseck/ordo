@@ -1,0 +1,32 @@
+«C:# Heredocs of every kind. What is inside one is no comment and no string.»
+cat «O:<<EOF»
+plain body with a # and one ' and a "
+and $(echo "a substitution")
+«O:EOF»
+
+cat «O:<<'PY'» «O:|» python3 -  «C:# the program is data here»
+import sys  # python's own comment
+print("it's", len(sys.argv))
+«O:PY»
+
+        cat «O:<<-END»
+        indented with tabs # still the body
+«O:        END»
+echo after the tabs «C:# a comment again»
+
+cat «O:<<A» «O:<<"B"»   «C:# two on one line»
+first # body
+«O:A»
+second ' body
+«O:B»
+
+sql=«V:$(»cat «O:<<SQL»
+select '#' from t -- where x = "y"
+«O:SQL»
+«V:)»
+echo «S:"»«V:$sql»«S:"» «O:<<<» «S:"a here-string # no comment"» «C:# but this is one»
+«K:if» true«O:;» «K:then»
+    cat «O:>» «S:"»«V:$ORDO_ARTIFACTS»«S:/note.txt"» «O:<<EOF»
+    written $(date) # by the step
+«O:EOF»
+«K:fi» «C:# the end»

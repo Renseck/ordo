@@ -93,7 +93,7 @@ impl FlowPane {
             return;
         }
         self.full = None;
-        let view = supervisor.view(self.flow);
+        let view = supervisor.document(self.flow);
         if view.is_some() != self.document {
             self.document = view.is_some();
             self.text = Text::default();
@@ -105,8 +105,10 @@ impl FlowPane {
             return;
         }
         self.text.asks_for(hash);
-        self.text
-            .set(&view.unwrap_or_else(|| supervisor.text(self.flow)));
+        match &view {
+            Some(document) => self.text.set_document(&document.text, &document.scripts),
+            None => self.text.set(&supervisor.text(self.flow)),
+        }
         let area = pane(f, area, &head, !self.typing, theme);
         self.text.draw(f, area, theme);
     }

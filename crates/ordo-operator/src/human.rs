@@ -4,11 +4,13 @@
 //! an answer to another question is dropped, so a line typed for one run never approves
 //! another.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ordo_exec::stream::Stream;
-use ordo_model::ProjectConfig;
+use ordo_exec::syntax::Piece;
 use ordo_model::refresh::RefreshDocument;
+use ordo_model::{Dialect, ProjectConfig};
 use ordo_store::cancel::FinallyStep;
 
 use crate::requests::Cancelled;
@@ -24,6 +26,80 @@ pub trait Sink {
     fn document_hash(&mut self, label: &str, sha256: &str) {
         self.out(&format!("{label}: {sha256}\n"));
     }
+    /// Shows a script inside a document. A client may colour and number it; it changes no
+    /// character (D207). There is no default: a sink that hands the text on as plain text says so,
+    /// and one that wraps another sink cannot lose the script without anybody noticing (D210).
+    fn script(&mut self, script: &ScriptText<'_>);
+}
+
+/// A step text or a parser script text inside a document (D210): the code that prints the
+/// document says where it is and in which dialect, so that no client looks for it in the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptText<'a> {
+    /// The dialect of the executor that runs it.
+    pub dialect: Dialect,
+    /// The text as it runs, not yet safe for a terminal.
+    pub text: &'a str,
+    /// How many lines come before the script's line 1: those of the preamble.
+    pub numbered_from: usize,
+}
+
+impl<'a> ScriptText<'a> {
+    /// A step text as ordo makes it: the preamble, and the script behind its separator.
+    pub fn step(dialect: Dialect, text: &'a str) -> ScriptText<'a> {
+        ScriptText {
+            dialect,
+            text,
+            numbered_from: ordo_exec::preamble::lines_before_the_script(text),
+        }
+    }
+
+    /// The text as plain text, safe for a terminal (D110): what a client without colours shows.
+    pub fn shown(&self) -> String {
+        ordo_exec::visible::text(self.text)
+    }
+
+    /// The script as a region of a document that has `before` already, with the text that it adds
+    /// to the document. None when the script does not take whole lines there: then a client has
+    /// no rows that are the script's alone.
+    pub fn region(&self, before: &str) -> Option<(String, Region)> {
+        let shown = self.shown();
+        let whole_lines = before.is_empty() || before.ends_with('\n');
+        if !whole_lines || !shown.ends_with('\n') {
+            return None;
+        }
+        let mut lines = ordo_exec::syntax::lines(self.dialect, self.text);
+        // The text ends with a line end, so the last line is the empty one behind it.
+        lines.pop();
+        let region = Region {
+            at: before.len()..before.len() + shown.len(),
+            numbered_from: self.numbered_from,
+            lines,
+        };
+        Some((shown, region))
+    }
+}
+
+/// A script inside a document that a client keeps as text: where it is, and what its pieces are
+/// (D207, D210).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Region {
+    /// The bytes of the document's text that are the script: whole lines, each with its end.
+    pub at: Range<usize>,
+    /// How many of its lines come before the script's line 1.
+    pub numbered_from: usize,
+    /// Its lines as pieces. The pieces of a line, joined, are that line of the text.
+    pub lines: Vec<Vec<Piece>>,
+}
+
+/// The document that a question is about: its text exactly as line mode prints it without
+/// colours, and the scripts in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Document {
+    /// The text.
+    pub text: String,
+    /// The scripts in it, in their order.
+    pub scripts: std::sync::Arc<Vec<Region>>,
 }
 
 /// What a prompt got.
@@ -478,6 +554,10 @@ mod tests {
     }
 
     impl Sink for Script {
+        fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+            self.out(&script.shown());
+        }
+
         fn out(&mut self, text: &str) {
             self.shown.push_str(text);
         }

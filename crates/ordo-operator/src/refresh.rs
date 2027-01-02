@@ -222,6 +222,10 @@ pub fn approval_text(p: &PPrepared, project: &Project) -> String {
 struct Text(String);
 
 impl Sink for Text {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.0.push_str(text);
     }

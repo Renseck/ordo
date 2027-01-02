@@ -1,7 +1,10 @@
 //! A tab that is a list above what its selected entry is about, and what its keys ask for.
 
+use std::sync::Arc;
+
 use clap::ArgMatches;
 use ordo_exec::visible::field;
+use ordo_operator::human::Region;
 use ordo_operator::supervisor::{FlowKind, FlowView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -204,13 +207,24 @@ impl Board {
 
     /// The detail as it is now; the place in it stays while it is of the same entry.
     pub(crate) fn describe(&mut self, of: Option<&str>, text: &str) {
+        self.describe_document(of, text, &Arc::default());
+    }
+
+    /// The detail as it is now, with the scripts in it (D207). The scripts follow from the text
+    /// and from what the text was made of, so the same text has the same ones.
+    pub(crate) fn describe_document(
+        &mut self,
+        of: Option<&str>,
+        text: &str,
+        scripts: &Arc<Vec<Region>>,
+    ) {
         if self.of.as_deref() != of {
             self.of = of.map(str::to_owned);
             self.detail = Text::default();
             self.said.clear();
         }
         if self.said != text {
-            self.detail.set(text);
+            self.detail.set_document(text, scripts);
             self.said = text.to_owned();
         }
     }

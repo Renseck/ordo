@@ -31,6 +31,9 @@ Amended after P8 (2026-12-30): D196 in section 9.2; section 22.
 
 Amended after P8 (2026-12-31): D197 in sections 17.6, 17.8 (new) and 18; D198 in sections 13.1 and 17.5; section 22.
 
+Amended for P9 (2027-01-02): D207-D211 in sections 11.1, 13.1, 17.1, 17.2 and 17.5; section 22. Their spec is
+`2027-01-01-step-text-colours-design.md`.
+
 Terms: MUST and MUST NOT are requirements; "refuses" means the command exits with the stated code and changes nothing.
 
 ## 1. Purpose, scope, priorities
@@ -1291,6 +1294,11 @@ expectations, waivable gates, `outcomes`, lints (highlighted by severity), forbi
 `dirty_ignore` globs applied, HEAD per execution tree, each tree's gitlinks (submodules are not pinned, D61),
 unverified executors.
 
+A step text and a parser script text are shown with colours per kind of token, and in the console with the script's
+line numbers (D207). Neither is in the document: its text and its sha256 are what they were, and what runs is that
+text. The code that prints the document says where a script is and in which dialect (D210); nothing is found by
+looking for it in the text. ordo never changes the layout of a script (D211).
+
 The human approves by typing the first 8 hex digits of the document's sha256. The run is created with an `approved`
 journal event carrying the full hash. Execution uses the in-memory document; nothing is re-read.
 
@@ -1982,6 +1990,13 @@ the refresh document) is shown with its first 8 digits bold, underlined and in t
 56 dim (D198). The characters are the same as without it. With `NO_COLOR` (set and not empty) bold and underline stay
 and the colours go; with `TERM=dumb` no escape sequence is written.
 
+A step text and a parser script text in such a document have a colour per kind of token (D207): a comment green, a
+string yellow, a variable cyan, a keyword magenta, an operator light blue, everything else the colour of the terminal.
+The dialect is that of the executor. Where the lexer is not sure, the rest of the script has no colour (D209). Every
+line ends with a reset. There are no line numbers: what line mode prints is the document's text. The colours are
+written only when the standard output is a terminal that takes escape sequences and `NO_COLOR` is not set; otherwise
+the output is byte for byte what it was before D207.
+
 ### 13.2 Output
 
 - `--json` outputs are versioned with the record schema or carry `"schema": 1`.
@@ -2608,7 +2623,10 @@ runs several runs at once (D102). Line mode stays available (D100).
 3. Nothing hidden. The footer lists every key the focused pane takes; `?` lists every key of the console. Every view
    default shows its value and where it came from (`default`, `console.toml`, `session`).
 4. Colour is never the only signal: every state has a glyph and a word. The console works with `NO_COLOR` and with
-   16 colours. crossterm does not honour `NO_COLOR` (V41): the console handles and tests it itself.
+   16 colours. crossterm does not honour `NO_COLOR` (V41): the console handles and tests it itself. The exception
+   (D207): the kind of a token in a script has a colour and nothing else. It is a help for the eye and no state; the
+   characters are the signal, and they are the same without colours. No kind has the colour of an alarm, the dim of
+   the gutter, or the bold and underline of the digits to type (D209).
 5. The screen is a sink: panes render stored, redacted bytes (D114); untrusted text is escaped (D110); passthrough is
    the exception (section 9.2). Keystrokes in passthrough reach the PTY only.
 6. Disk is history. Lists are read from the state dir; acting on an entry always goes through a document built in
@@ -2643,6 +2661,12 @@ ordo │ <project id> <definitions tree> · ref <ref>@<short commit> │ state R
   rule 7); a note becomes part of the record only when it is accepted.
 - Footer: as many lines as the focused pane's keys need; no key is left out.
 - A line that does not fit in a text pane goes on in the next row, marked `+` in the pane's gutter.
+- A text pane that shows a script (the step texts and parser script texts of a document, and the script as submitted
+  in 2 Queue) has the script's line numbers in the gutter, before the two columns of the mark (D207). The gutter is
+  as wide as the highest number of the pane. Line 1 is the first line behind the preamble's separator, so the numbers
+  are those that a lint names; the preamble and everything that is no script have no number, and neither has a row
+  that goes on. The script as submitted counts from 1 and has the dialect of the executor that it names; with an
+  executor that the project does not have it has numbers and no colours.
 - Below 100×30 (D109) the console shows one screen: `terminal too small: <W>×<H>, needs 100×30`, the number of active
   runs and of items that need the human. Keys are discarded, not buffered; a half-typed prompt is cleared. Runs go
   on; passthrough is not affected; a run can be cancelled from another terminal with `ordo cancel`.
@@ -2803,6 +2827,10 @@ question's document is shown as in line mode (section 13.1): its first 8 digits 
 `needs you`, the other 56 dim. What is marked is the full hash that the question holds, all 64 digits, and never what
 follows a text such as `document sha256: `: a script can print that text with another hash, and gets no mark. The mark
 goes when the question does. The prompt line does not repeat the digits.
+
+The scripts in the document (D207, D210) are regions of it, which the flow keeps beside its text: the bytes of the
+text that are the script, the number of lines of its preamble, and its pieces. A region is drawn only while its pieces
+are the text of its lines. When the document is put away into the flow's messages, its regions go.
 
 ### 17.6 console.toml (D108)
 
@@ -3173,6 +3201,7 @@ a listed leftover (section 11.8).
 | V55 | whether a step's Linux process dies when ordo kills its `wsl.exe` | 9.5, 11.8 |
 | V56 | whether a terminal keeps in its scrollback what line feeds scroll off its main screen | 9.2 |
 | V57 | whether `PlaySoundW` plays a sound from memory in Windows Terminal, conhost and VS Code, also after D190's call, and what it returns without an audio device | 17.8 |
+| V58 | whether `declare -f` of the bash in CI on Linux prints a function without its comments and with the bodies of its heredocs | 11.1; the spec of 2027-01-01, 8 |
 
 Status and evidence per item are kept in `docs/roadmap.md`. Settled against this list: V3, V22 and V26 contradicted
 the original text and are amended by D15, D14 and D16; V6, V11, V20, V23, V24 and V30 held as written; V27, V28, V31

@@ -74,6 +74,25 @@ fn hash(o: &Operated) -> String {
     sha.unwrap_or_else(|| panic!("no document"))[..8].to_owned()
 }
 
+/// The numbers are those of the step text behind its preamble, the ones that a lint or an error
+/// of the shell names.
+#[test]
+fn the_approval_view_numbers_the_lines_of_the_step_text_d207() {
+    let Some(mut o) = Operated::new("numbered") else {
+        return;
+    };
+    let sub = o.f.queue(1, "echo one\n# two\necho three");
+    o.take(&sub);
+    let seen = o.until("approve: type");
+    for line in ["1  echo one", "2  # two", "3  echo three"] {
+        assert!(seen.contains(&format!("\"{line}")), "no {line} in\n{seen}");
+    }
+    // The preamble and the rest of the document have no number.
+    assert!(seen.contains("\"   step text:"), "{seen}");
+    // At the start of a row: a hash that ends in 4 has spaces behind it too.
+    assert!(!seen.contains("\"4  "), "{seen}");
+}
+
 #[test]
 fn a_form_asks_each_input_until_it_fits_and_its_values_are_in_the_document() {
     let Some(mut o) = Operated::with("form", form) else {

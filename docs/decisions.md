@@ -3545,3 +3545,71 @@ Rationale: `pwsh` processes that start side by side share that file, and a damag
 53116660940, per form 30 rounds of 8 starts side by side and 20 starts one after another, from an empty folder. With the
 protection: every start gave 0 and `7`, nothing on stderr, and nothing was written. Without it: `pwsh` wrote the profile, and every
 start gave 0 and `7` too. So the crash was not reproduced, and the probe shows only that `pwsh` works without the folder.
+
+## D207 Step texts have colours and line numbers
+
+Decision (Rens): a step text and a parser script text are shown with a colour per kind of token. The console also shows the script's
+line numbers in the gutter, in the approval view and for the script of a queue entry; line 1 is the first line after the preamble, so
+the numbers are those that a lint names. Line mode has the colours under the condition of D198 and no numbers. Colour and number are
+a view: they are in no document, hash, record or answer to an agent. (S11.1, S13.1, S17.1, S17.2)
+
+Rationale: the human reviews every script before it runs, and read it in one colour, without numbers, while a lint names a line.
+
+- Spec 17.1 rule 4 says that colour is never the only signal. The kind of a token has no glyph and no word. The signal is the text
+  itself, which is complete without colour, and the kind of a token is no state of ordo.
+- `NO_COLOR`, `colour = "never"` and a terminal without escapes give the characters of today; in line mode byte for byte.
+
+Rejected:
+
+- Numbers in line mode: what is printed would no longer be the text, and a human copies from it.
+- A key in `console.toml`: an older ordo refuses its console for as long as the file has a key that it does not know (spec 17.6).
+- Colours in the record view and the log panes now: they can follow, and nothing here prevents it.
+
+## D208 The lexers are written by hand, and the kinds are a closed set
+
+Decision: `ordo_exec::syntax` has one lexer for `sh` and `bash` and one for `pwsh`, without a dependency. The kinds are plain,
+comment, string, variable, keyword and operator. A new kind or a new dialect is a change of code with a decision line. The lexer
+is a pure function of dialect and text, and a text is lexed once, not per drawing.
+
+Rationale: ordo has three dialects, and the kinds that help a reviewer are few. The lexer reads the raw text, not the shown one: the
+shown text has a tab as spaces (D110), and bash ends a `<<-` heredoc on a delimiter behind tabs only.
+
+Rejected:
+
+- `syntect`: a regex engine and grammar files, for far more languages than ordo has dialects.
+- `tree-sitter`: C code per grammar, and a C compiler in the build.
+- An external program such as `bat`: its output depends on what is installed.
+- A kind for numbers, command names or options: a colour there tells a reviewer nothing that the text does not.
+
+## D209 Unsure means plain
+
+Decision: where a lexer cannot know how the shell reads the text, everything from that place to the end of the text is plain. The
+places are a closed list per dialect (the spec of 2027-01-01, 5.1 and 5.2). A comment has a colour of its own and is never dim. The
+body of a bash heredoc is plain. No kind is red, dark gray, or bold with underline.
+
+Rationale: a wrong colour can make a reviewer skip code. Plain cannot: it means "read this". A heredoc is often a script for
+another interpreter. Red is the alarm, dark gray is dim, and bold with underline are the digits to type (D198).
+
+The comments of a script are compared with what the shell itself takes for one, over a corpus: for `pwsh` with PowerShell's
+tokenizer, for bash with `declare -f`, which prints a function without its comments (V58).
+
+## D210 A script in a document is said, never found
+
+Decision: `Sink::script` shows a script, with its dialect and the line where the script's line 1 is. The code that prints a
+document calls it for a step text and a parser script text. The method has no default.
+
+Rationale: a client that looked for `step text:` and a rule would colour what a script prints behind those words (as for D198).
+Without a default, a sink that wraps another one cannot drop the region without anybody noticing: each sink says what it does.
+
+## D211 ordo never reformats a script
+
+Decision (Rens): the text that is shown is the text that runs, character for character. ordo never re-indents, re-wraps or
+reorders a script.
+
+Rationale: hard rule 3. The human would approve a text that is not the text that runs.
+
+Rejected:
+
+- Showing the output of `shfmt` or `Invoke-Formatter`: that, and two external programs with versions of their own.
+
+Left open as O35: a lint at the submission for a line with many commands or of great length.

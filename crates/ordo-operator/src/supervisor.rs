@@ -34,7 +34,7 @@ use crate::echeck::snapshot;
 pub use crate::echeck::{CheckResult, Checked};
 use crate::exit::{CmdResult, Exit, Fail};
 use crate::failure::message;
-use crate::human::{Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
+use crate::human::{Document, Human, Kind, Line, Phase, Question, Sink, Subject, question, yes};
 use crate::out::say;
 use crate::requests::{Attended, cancel_in_refresh, cancel_question};
 use crate::rrun::{Offer, refused};
@@ -209,6 +209,10 @@ pub struct Supervisor {
 struct Notes<'a>(&'a Supervisor);
 
 impl Sink for Notes<'_> {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         for line in text.lines() {
             self.0.note(line);
@@ -605,6 +609,16 @@ impl Supervisor {
         self.desk.read(|s| s.flows.get(&id)?.view.clone())
     }
 
+    /// That document with the scripts in it (D207).
+    pub fn document(&self, id: u64) -> Option<Document> {
+        self.desk.read(|s| {
+            let flow = s.flows.get(&id)?;
+            let text = flow.view.clone()?;
+            let scripts = Arc::clone(&flow.scripts);
+            Some(Document { text, scripts })
+        })
+    }
+
     /// The run of that document that the human opened in full: its title and its text.
     pub fn in_full(&self, id: u64) -> Option<(String, String)> {
         self.desk.read(|s| s.flows.get(&id)?.full.clone())
@@ -933,6 +947,10 @@ pub enum Refused {
 struct Said(String);
 
 impl Sink for Said {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, text: &str) {
         self.0.push_str(text);
     }
@@ -945,6 +963,10 @@ impl Sink for Said {
 struct Quietly;
 
 impl Sink for Quietly {
+    fn script(&mut self, script: &crate::human::ScriptText<'_>) {
+        self.out(&script.shown());
+    }
+
     fn out(&mut self, _text: &str) {}
     fn err(&mut self, _text: &str) {}
 }

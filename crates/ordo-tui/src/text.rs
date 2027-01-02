@@ -1,8 +1,14 @@
 //! A text pane that scrolls: a document, a stored output, a flow's messages. Every line of the
 //! text is there in full; one that does not fit goes on in the next row, marked in the gutter,
-//! so that it cannot pass for a line of its own.
+//! so that it cannot pass for a line of its own. The lines of a script in a document have the
+//! colours of their pieces, and the script's own lines their number in the gutter (D207).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ordo_exec::syntax::{Kind, Piece};
 use ordo_exec::visible;
+use ordo_operator::human::Region;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -16,12 +22,46 @@ use crate::theme::Theme;
 const GOES_ON: &str = "+ ";
 const STARTS: &str = "  ";
 
+/// A line of a script: its number when it is one of the script's own, and its pieces.
+#[derive(Debug)]
+struct Scripted {
+    number: Option<usize>,
+    pieces: Vec<Piece>,
+}
+
+/// The lines of `lines` that are lines of a script of `scripts`, by their index. A line that is
+/// not the text of its pieces is left out, and is drawn as the text has it: the text counts.
+fn scripted(text: &str, lines: &[String], scripts: &[Region]) -> BTreeMap<usize, Scripted> {
+    let mut out = BTreeMap::new();
+    for region in scripts {
+        let Some(before) = text.get(..region.at.start) else {
+            continue;
+        };
+        let first = before.matches('\n').count();
+        for (n, pieces) in region.lines.iter().enumerate() {
+            let shown: String = pieces.iter().map(|p| p.text.as_str()).collect();
+            if lines.get(first + n) != Some(&shown) {
+                continue;
+            }
+            let number = n.checked_sub(region.numbered_from).map(|n| n + 1);
+            let pieces = pieces.clone();
+            out.insert(first + n, Scripted { number, pieces });
+        }
+    }
+    out
+}
+
 /// A text as the human left it.
 #[derive(Debug, Default)]
 pub struct Text {
-    /// The text as it was set.
+    /// The text as it was set, and the scripts in it.
     whole: String,
+    regions: Arc<Vec<Region>>,
     lines: Vec<String>,
+    /// The lines of a script, by their index.
+    scripted: BTreeMap<usize, Scripted>,
+    /// The columns of the line numbers; none when no line has a number.
+    digits: usize,
     /// How many rows each line takes in `columns` columns. Counted once for a text and a width:
     /// a drawing wraps only the lines on the screen, however long the text is.
     counts: Vec<usize>,
@@ -60,11 +100,24 @@ fn spans(text: String, hash: Option<&str>, theme: Theme) -> Vec<Span<'static>> {
 impl Text {
     /// The text as it is now; the place in it stays.
     pub fn set(&mut self, text: &str) {
-        if self.whole == text {
+        if self.whole == text && self.regions.is_empty() {
+            return;
+        }
+        self.set_document(text, &Arc::default());
+    }
+
+    /// The text of a document as it is now, with the scripts in it (D207); the place stays.
+    pub fn set_document(&mut self, text: &str, scripts: &Arc<Vec<Region>>) {
+        let same = Arc::ptr_eq(&self.regions, scripts) || self.regions == *scripts;
+        if self.whole == text && same {
             return;
         }
         text.clone_into(&mut self.whole);
+        self.regions = Arc::clone(scripts);
         self.lines = visible::text(text).lines().map(str::to_owned).collect();
+        self.scripted = scripted(text, &self.lines, scripts);
+        let highest = self.scripted.values().filter_map(|s| s.number).max();
+        self.digits = highest.map_or(0, |n| n.to_string().len());
         self.columns = 0;
     }
 
@@ -98,7 +151,8 @@ impl Text {
 
     /// Draws the rows from its place on.
     pub fn draw(&mut self, f: &mut Frame, area: Rect, theme: Theme) {
-        let columns = usize::from(area.width).saturating_sub(STARTS.len()).max(1);
+        let gutter = self.digits + STARTS.len();
+        let columns = usize::from(area.width).saturating_sub(gutter).max(1);
         if self.columns != columns {
             self.columns = columns;
             let count = |line: &String| fit::count(line, columns);
@@ -118,17 +172,45 @@ impl Text {
             skip -= self.counts[first];
             first += 1;
         }
-        let rows = self.lines.iter().skip(first).flat_map(|line| {
-            let rows = fit::rows(line, columns).into_iter().enumerate();
-            rows.map(|(n, r)| (if n == 0 { STARTS } else { GOES_ON }, r))
-        });
-        for (n, (gutter, text)) in (0..area.height).zip(rows.skip(skip)) {
-            let gutter = Span::styled(gutter, theme.dim());
-            let mut line = Line::from(gutter);
-            line.extend(spans(text, self.hash.as_deref(), theme));
+        let rows = (first..self.lines.len()).flat_map(|n| self.rows(n, columns, theme));
+        for (n, line) in (0..area.height).zip(rows.skip(skip)) {
             f.render_widget(line, row(area, n));
         }
     }
+
+    /// The rows of line `n`, each with its gutter: the number of a script's line in its first
+    /// row, and the mark of a row that goes on.
+    fn rows(&self, n: usize, columns: usize, theme: Theme) -> Vec<Line<'static>> {
+        let scripted = self.scripted.get(&n);
+        let texts: Vec<Vec<Span<'static>>> = match scripted {
+            Some(s) => pieces(&s.pieces, columns, theme),
+            None => {
+                let line = self.lines.get(n).map(String::as_str).unwrap_or_default();
+                let rows = fit::rows(line, columns).into_iter();
+                rows.map(|r| spans(r, self.hash.as_deref(), theme))
+                    .collect()
+            }
+        };
+        let number = scripted.and_then(|s| s.number);
+        let row = |(at, spans): (usize, Vec<Span<'static>>)| {
+            let number = number.filter(|_| at == 0).map(|n| n.to_string());
+            let mark = if at == 0 { STARTS } else { GOES_ON };
+            let gutter = format!("{:>1$}{mark}", number.unwrap_or_default(), self.digits);
+            let mut line = Line::from(Span::styled(gutter, theme.dim()));
+            line.extend(spans);
+            line
+        };
+        texts.into_iter().enumerate().map(row).collect()
+    }
+}
+
+/// The rows of a script's line, each piece in the colour of its kind.
+fn pieces(pieces: &[Piece], columns: usize, theme: Theme) -> Vec<Vec<Span<'static>>> {
+    let pieces: Vec<(Kind, &str)> = pieces.iter().map(|p| (p.kind, p.text.as_str())).collect();
+    let span = |(kind, text): (Kind, String)| Span::styled(text, theme.kind(kind));
+    let rows = fit::rows_of(&pieces, columns).into_iter();
+    rows.map(|row| row.into_iter().map(span).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -175,6 +257,123 @@ mod tests {
 
     fn shown(text: &mut Text, width: u16, height: u16) -> String {
         draw(width, height, |f| text.draw(f, f.area(), plain()))
+    }
+
+    /// A document with one step text in it: two lines of preamble, then `script`.
+    fn document(script: &str) -> (String, Arc<Vec<Region>>) {
+        let before = "title\nstep text:\n";
+        let step = format!("export A='1'\n# --- step script ---\n{script}");
+        let step = ordo_operator::human::ScriptText::step(ordo_model::Dialect::Sh, &step);
+        let (shown, region) = step.region(before).unwrap();
+        (format!("{before}{shown}the end\n"), Arc::new(vec![region]))
+    }
+
+    /// The colours of the cells that have `word`, in a drawing of 40 columns.
+    fn colours(text: &mut Text, word: &str, theme: Theme) -> Vec<Color> {
+        let buffer = cells(40, 12, |f| text.draw(f, f.area(), theme));
+        let all: String = buffer.content.iter().map(|c| c.symbol()).collect();
+        let at = all
+            .find(word)
+            .unwrap_or_else(|| panic!("no {word} in {all}"));
+        let cells = buffer.content.iter().skip(all[..at].chars().count());
+        let mut colours: Vec<Color> = cells.take(word.chars().count()).map(|c| c.fg).collect();
+        colours.dedup();
+        colours
+    }
+
+    #[test]
+    fn a_script_has_its_line_numbers_and_a_row_that_goes_on_has_none_d207() {
+        let script = "echo one # c\nif x; then echo \"a long string here\"; fi\n";
+        let (whole, scripts) = document(script);
+        let mut text = Text::default();
+        text.set_document(&whole, &scripts);
+        // The preamble has no number, and line 1 is the first line behind its separator.
+        insta::assert_snapshot!("numbered", shown(&mut text, 26, 12));
+        // Ten lines and more: the gutter is as wide as the highest number.
+        let twelve: String = (1..=12).map(|n| format!("echo {n}\n")).collect();
+        let (whole, scripts) = document(&twelve);
+        text.set_document(&whole, &scripts);
+        insta::assert_snapshot!("two_digits", shown(&mut text, 26, 18));
+        // The same text without its scripts is as it was before there were any.
+        text.set(&whole);
+        assert!(shown(&mut text, 26, 18).contains("\"  echo 12  "));
+    }
+
+    #[test]
+    fn a_piece_has_the_colour_of_its_kind_and_without_colours_no_character_differs_d207() {
+        let script = "echo one # c\nif x; then echo \"a $b\"; fi\n";
+        let (whole, scripts) = document(script);
+        let mut text = Text::default();
+        text.set_document(&whole, &scripts);
+        let colour = Theme::new(true, false);
+        let of = |text: &mut Text, word: &str| colours(text, word, colour);
+        assert_eq!(of(&mut text, "# c"), [Color::Green]);
+        assert_eq!(of(&mut text, "'1'"), [Color::Yellow]);
+        assert_eq!(of(&mut text, "$b"), [Color::Cyan]);
+        assert_eq!(of(&mut text, "then"), [Color::Magenta]);
+        assert_eq!(of(&mut text, "; "), [Color::LightBlue, Color::Reset]);
+        assert_eq!(of(&mut text, "echo one"), [Color::Reset]);
+        // Outside the script nothing has a colour, also not what looks like one.
+        assert_eq!(of(&mut text, "step text:"), [Color::Reset]);
+        for word in ["# c", "'1'", "$b", "then", "echo one"] {
+            assert_eq!(colours(&mut text, word, plain()), [Color::Reset], "{word}");
+        }
+        let with = draw(40, 12, |f| text.draw(f, f.area(), colour));
+        assert_eq!(with, shown(&mut text, 40, 12));
+    }
+
+    /// A long script is lexed once, before it is a region: the pane has its pieces, and a drawing
+    /// far into it wraps only the lines that it shows.
+    #[test]
+    fn a_place_in_a_long_script_has_its_number_and_its_colours() {
+        let line = |i: usize| format!("echo {i} # {}\n", "漢x".repeat(i % 40));
+        let script: String = (1..=5000).map(line).collect();
+        let (whole, scripts) = document(&script);
+        let mut text = Text::default();
+        text.set_document(&whole, &scripts);
+        shown(&mut text, 30, 3);
+        for _ in 0..700 {
+            text.go(Move::PageDown);
+        }
+        let seen = shown(&mut text, 30, 3);
+        // Every row is of the script: a numbered line, or one that goes on.
+        let number = seen
+            .lines()
+            .find_map(|l| l.get(1..5)?.trim().parse::<usize>().ok());
+        let number = number.unwrap_or_else(|| panic!("no number in\n{seen}"));
+        assert!(
+            seen.contains(&format!("\"{number:>4}  echo {number} # ")),
+            "{seen}"
+        );
+        let theme = Theme::new(true, false);
+        let buffer = cells(30, 3, |f| text.draw(f, f.area(), theme));
+        let green = |c: &ratatui::buffer::Cell| c.fg == Color::Green;
+        assert!(buffer.content.iter().any(green));
+    }
+
+    /// The text counts: a region that does not fit it colours nothing and numbers nothing.
+    #[test]
+    fn a_region_that_is_not_the_text_of_its_lines_is_not_drawn() {
+        let piece = |text: &str| ordo_exec::syntax::Piece {
+            kind: ordo_exec::syntax::Kind::Comment,
+            text: text.to_owned(),
+        };
+        let region = Region {
+            at: 6..16,
+            numbered_from: 0,
+            lines: vec![vec![piece("# two")], vec![piece("other")]],
+        };
+        let mut text = Text::default();
+        text.set_document("# one\n# two\n# six\n", &Arc::new(vec![region]));
+        let colour = Theme::new(true, false);
+        assert_eq!(colours(&mut text, "# two", colour), [Color::Green]);
+        assert_eq!(colours(&mut text, "# six", colour), [Color::Reset]);
+        let seen = shown(&mut text, 12, 3);
+        assert!(
+            seen.contains("\"   # one") && seen.contains("\"1  # two"),
+            "{seen}"
+        );
+        assert!(seen.contains("\"   # six"), "{seen}");
     }
 
     #[test]

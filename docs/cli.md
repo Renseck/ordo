@@ -6,17 +6,17 @@ executes (spec section 14). Every command's `--help` ends with its agent mode.
 ## Installing
 
 There are releases for Windows and Linux on x86_64, at https://github.com/Renseck/ordo/releases. You always name the
-version; nothing installs "the newest". `0.1.0-rc.6` below is an example.
+version; nothing installs "the newest". `0.1.0-rc.7` below is an example.
 
 **With the script.** Take it from the tag of the release, read it, and run it:
 
     # Windows, PowerShell 7
-    curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.6/scripts/install.ps1
-    ./install.ps1 -Version 0.1.0-rc.6 [-Root <root>] [-NoClaude]
+    curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.7/scripts/install.ps1
+    ./install.ps1 -Version 0.1.0-rc.7 [-Root <root>] [-NoClaude]
 
     # Linux
-    curl -fsSLo install.sh https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.6/scripts/install.sh
-    sh install.sh --version 0.1.0-rc.6 [--root <root>] [--no-claude]
+    curl -fsSLo install.sh https://raw.githubusercontent.com/Renseck/ordo/v0.1.0-rc.7/scripts/install.sh
+    sh install.sh --version 0.1.0-rc.7 [--root <root>] [--no-claude]
 
 - The binary goes into `%LOCALAPPDATA%\Programs\ordo\bin` or `~/.local/bin`, or into `<root>/bin` (D175). The script checks
   the download first. When something is wrong it says so, exits 1, and an ordo that was there stays as it was.
@@ -25,18 +25,18 @@ version; nothing installs "the newest". `0.1.0-rc.6` below is an example.
   not change PATH itself. An open terminal keeps the PATH that it had, and so does VS Code until it is restarted.
 - Then the plugin for Claude Code, when `claude` is on PATH; see "Claude Code" below.
 
-A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.6`.
+A pre-release comes before its version: a project with `min_ordo = "0.1.0"` refuses `0.1.0-rc.7`.
 
 **With mise** (tried with `0.1.0-rc.1` and `0.1.0-rc.2` on Linux, with mise 2026.9.16; not tried on Windows):
 
     [tools]
-    "github:Renseck/ordo" = "0.1.0-rc.6"
+    "github:Renseck/ordo" = "0.1.0-rc.7"
 
 An exact version works for a pre-release too. `mise ls-remote` does not show it, and `latest` does not find it, unless the
 option `prerelease` is on. mise installs the binary only; the plugin is then three commands:
 
     claude plugin marketplace remove ordo
-    claude plugin marketplace add 'Renseck/ordo#v0.1.0-rc.6'
+    claude plugin marketplace add 'Renseck/ordo#v0.1.0-rc.7'
     claude plugin install ordo@ordo
 
 **From a clone**, with git and Rust:
@@ -53,7 +53,7 @@ shows that `ordo` comes from `Renseck/ordo`.
 
 **What the checksum does not prove.** The scripts compare the archive with `SHA256SUMS`. That shows that the download is
 whole. It does not show who made it: both files come from the same release, so whoever could replace one could replace the
-other. `gh release verify-asset v0.1.0-rc.6 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
+other. `gh release verify-asset v0.1.0-rc.7 <file> --repo Renseck/ordo` asks GitHub whether the file is the one that was
 published in that release. It needs a newer gh than 2.78.0: that one looks for an older form of GitHub's statement and says
 `no attestations found`, although there is one. Which version is new enough has not been tried (I) (V53). Neither shows from
 which source it was built.
@@ -109,7 +109,9 @@ enforcement (spec 14.3).
 full (preamble and script), the executor, the tree with HEAD and dirty status, locks, timeout, expected rc, gates,
 `no_gates`, outcomes, lints and the release requirement, then the document's sha256. The human types its first 8 hex
 digits to approve, or `n` to decline; they are bold and underlined in the hash, in line mode and in the console
-(D198). The run then executes in that terminal; pipe output is shown as it arrives, a `tty` block gets the terminal
+(D198). The step text has a colour per kind of token (comment, string, variable, keyword, operator), by the dialect of
+its executor, when the output is a terminal that takes escape sequences and `NO_COLOR` is not set; the characters are
+the same without them, and line mode prints no line numbers (D207). The run then executes in that terminal; pipe output is shown as it arrives, a `tty` block gets the terminal
 (raw mode; keystrokes go to the program and nowhere else). Ctrl-C during a pipe step asks
 `cancel the run? [y/N]`; in a `tty` step Ctrl-C belongs to the program and Ctrl-] asks (D24). A failed waivable gate
 asks for a note; an empty note does not waive. The command exits with the run's code, as `wait` would.

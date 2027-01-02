@@ -1,0 +1,21 @@
+«V:$env:ORDO_RUN_ID» = «S:'r-1'»
+«V:$env:ORDO_STEP_ID» = «S:'block'»
+«V:$env:ORDO_NONCE» = «S:'0123456789abcdef0123456789abcdef'»
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding «V:$false»
+«K:function» ordo__emit([string]«V:$Kind», [string]«V:$Name», [string]«V:$Value») {
+  «K:if» («V:$Name» -cnotmatch «S:'^[a-z][a-z0-9_.]*$'») { «K:throw» «S:"ordo: bad name »«V:$Name»«S:"» }
+  «K:if» («V:$Value».Contains(«S:"`n"»)) { «K:throw» «S:"ordo: newline in value of »«V:$Name»«S:"» }
+  [Console]::Out.WriteLine(«S:"::»«V:$Kind»«S: »«V:$env:ORDO_NONCE»«S: »«V:$Name»«S:=»«V:$Value»«S:"»)
+}
+«K:function» ordo_gate([string]«V:$Name», [string]«V:$Value») { ordo__emit gate «V:$Name» «V:$Value» }
+«K:function» ordo_info([string]«V:$Name», [string]«V:$Value») { ordo__emit info «V:$Name» «V:$Value» }
+«K:function» ordo_set([string]«V:$Name», [string]«V:$Value») { ordo__emit set «V:$Name» «V:$Value» }
+«V:$ErrorActionPreference» = «S:'Stop'»
+«V:$PSNativeCommandUseErrorActionPreference» = «V:$true»
+«C:# --- step script ---»
+Set-Location (Join-Path «V:$env:USERPROFILE» «S:'Documents\GitHub\ordo'»)
+ordo_gate branch (git branch --show-current)
+ordo_gate changed_files («V:@(»git status --porcelain«V:)».Count)
+ordo_gate main (git rev-parse main)
+ordo_gate main_by_git ((git ls-remote origin refs/heads/main) -split «S:'\s'»)[0]
+ordo_gate main_by_gh (gh api repos/owner/repo/branches/main --jq .commit.sha)
