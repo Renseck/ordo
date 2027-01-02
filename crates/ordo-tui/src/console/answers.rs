@@ -89,7 +89,8 @@ fn the_approval_view_numbers_the_lines_of_the_step_text_d207() {
     }
     // The preamble and the rest of the document have no number.
     assert!(seen.contains("\"   step text:"), "{seen}");
-    assert!(!seen.contains("4  "), "{seen}");
+    // At the start of a row: a hash that ends in 4 has spaces behind it too.
+    assert!(!seen.contains("\"4  "), "{seen}");
 }
 
 #[test]
